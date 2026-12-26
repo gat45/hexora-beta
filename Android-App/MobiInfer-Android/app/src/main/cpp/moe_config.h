@@ -54,6 +54,62 @@ inline constexpr char kQwen4Q2k16gDefaultLayerWindows[] =
     "33:132,34:132,35:132,36:132,"
     "37:156,38:156,39:152";
 
+// Q4_0 bundle ($432 MiB/layer) inherits the Q2_K non-uniform decode-window profile,
+// proportionally rescaled to its own cache width (generated for cache_slots=132,
+// target = 40 * 132 = 5280 slots, same early/mid boost + late-layer concentration).
+inline constexpr int32_t kQwen4Q2kLayerWindowsBase[40] = {
+    204,204,204,204, 196,196,196,196,196,196,196,196,
+    192,192,192,192,192,192,192,192, 184,184,164,164,
+    148,148,148,148, 136,136,136,136,136, 132,132,132,132,
+    156,156,152};
+inline constexpr int32_t kQwen4Q2kLayerWindowsBaseSum = 6880;
+
+// Build a Q2_K-shaped non-uniform per-layer window profile scaled to `total_slots`
+// (sum of cache widths across 40 layers), keeping every layer >= 8 slots.
+inline std::string scaled_qwen4_layer_windows(int total_slots, int n_layers = 40) {
+    if (total_slots <= 0 || n_layers <= 0) return {};
+    const int min_slot = 8;
+    if (total_slots < min_slot * n_layers) return {};
+    std::vector<int> widths(static_cast<size_t>(n_layers), min_slot);
+    int assigned = min_slot * n_layers;
+    const int extra = total_slots - assigned;
+    int sum_w = 0;
+    std::vector<int> raw(static_cast<size_t>(n_layers), 0);
+    for (int i = 0; i < n_layers; ++i) {
+        const int base = kQwen4Q2kLayerWindowsBase[i % 40];
+        raw[i] = base * total_slots;
+        sum_w += raw[i];
+        widths[i] += static_cast<int>((static_cast<long long>(extra) * base) / kQwen4Q2kLayerWindowsBaseSum);
+        assigned += widths[i] - min_slot;
+    }
+    // Distribute rounding remainder to the highest-base layers first (stable, deterministic).
+    int remainder = total_slots - assigned;
+    for (int guard = 0; remainder > 0 && guard < total_slots; ++guard) {
+        for (int i = 0; i < n_layers && remainder > 0; ++i) {
+            widths[i] += 1;
+            --remainder;
+        }
+    }
+    std::string out;
+    for (int i = 0; i < n_layers; ++i) {
+        if (i) out += ',';
+        out += std::to_string(i);
+        out += ':';
+        out += std::to_string(widths[i]);
+    }
+    return out;
+}
+
+// Path-based fallback for the Qwen4 Q4_0 Hexagon bundle (qwen4-35b-a3b-q40).
+inline bool is_qwen4_q40_bundle(const std::string & path) {
+    return path.find("qwen4-35b-a3b-q40") != std::string::npos;
+}
+
+// Q4_0 external experts (432 MiB/layer) use the same compact Qwen4 profile as Q2_K.
+inline bool use_q4_0_layer_defaults(bool manifest_q4_0, const std::string & model_path) {
+    return manifest_q4_0 || is_qwen4_q40_bundle(model_path);
+}
+
 // Entropy-aware chunk_paging prealloc/eviction weights calibrated from SM8850/SM8975
 // 40-layer per-layer UFS miss profiles:
 //   - Qwen4 (Q2_K & Q3_K): L00-L04, L12-L14, L17-L18, L22, and L39 carry the highest
@@ -85,15 +141,22 @@ struct LayerWindows {
     }
 
     std::string resolve(bool qwen4_q2k_16g, int benchmark_cache_slots, bool config_had_prefetch,
-                        int cache_slots, int prefetch, int n_htp, bool allow_builtin) const {
+                        int cache_slots, int prefetch, int n_htp, bool allow_builtin,
+                        bool is_q4_0 = false) const {
         if (specified) {
             // An explicit empty string requests uniform windows.
             return value;
         }
         if (allow_builtin && qwen4_q2k_16g && n_htp == 1 &&
-            benchmark_cache_slots == -1 && !config_had_prefetch &&
-            cache_slots == 172 && prefetch == 16) {
-            return kQwen4Q2k16gDefaultLayerWindows;
+            benchmark_cache_slots == -1 && !config_had_prefetch) {
+            if (is_q4_0) {
+                // Q4_0 inherits the Q2_K shape, rescaled to its actual decode window width.
+                if (cache_slots >= 8) {
+                    return scaled_qwen4_layer_windows(cache_slots * 40);
+                }
+            } else if (cache_slots == 172 && prefetch == 16) {
+                return kQwen4Q2k16gDefaultLayerWindows;
+            }
         }
         return {};
     }
@@ -156,7 +219,8 @@ inline bool use_gsq_sm8850_profile(bool gsq_q3k, std::string_view soc) {
 // uses prefetch=8 by default unless overridden in runtime config.
 inline bool use_v81_16g_q2k_prefetch_profile(
         bool qwen4_q2k_16g, bool is_16g_device, bool chunk_paging_on,
-        int memory_budget_mb, int context_size, int htp_arch) {
+        int memory_budget_mb, int context_size, int htp_arch, bool is_q4_0 = false) {
+    (void) is_q4_0; // Q4_0 inherits the compact profile via qwen4_q2k_16g.
     return qwen4_q2k_16g && is_16g_device && chunk_paging_on &&
            memory_budget_mb == 11200 && context_size == 4096 &&
            hexagon_htp_arch_from_version(htp_arch) == HexagonHtpArch::V81;
@@ -194,17 +258,22 @@ struct DraftDefaultsInput {
     bool minicpm5 = false;
     bool sage = false;
     bool is_q2k_layer = false;
+    // Q4_0 external experts inherit the compact Qwen4 DFlash default profile (same as Q2_K):
+    // fixed draft n_max=6, hc_group_norm=1, no adaptive shrink to 3 drafts on Q4_0.
+    bool is_q4_0_layer = false;
     int  cache_slots = 0;
     int  fallback_draft = 3;
+
+    bool compact_profile() const { return is_q2k_layer || is_q4_0_layer; }
 };
 
 inline int default_hc_group_norm(const DraftDefaultsInput & in) {
-    return in.is_dflash && in.qwen4 && in.is_q2k_layer ? 1 : 2;
+    return in.is_dflash && in.qwen4 && in.compact_profile() ? 1 : 2;
 }
 
 inline int default_draft_n_max(const DraftDefaultsInput & in) {
     if (in.is_dflash) {
-        return in.qwen4 ? (in.is_q2k_layer ? 6 : 3) : 5;
+        return in.qwen4 ? (in.compact_profile() ? 6 : 3) : 5;
     }
     if (in.is_dspark && (in.sage || in.qwen35 || in.minicpm5)) {
         return 5;
@@ -220,7 +289,7 @@ inline float default_draft_p_min(const DraftDefaultsInput & in) {
         return 0.30f;
     }
     if (in.is_dflash && in.qwen4 && in.cache_slots > 0) {
-        if (!in.is_q2k_layer && in.cache_slots <= 140) {
+        if (!in.compact_profile() && in.cache_slots <= 140) {
             return 0.30f;
         }
         if (in.cache_slots <= 64) {
@@ -250,7 +319,7 @@ inline bool default_adaptive_draft_enabled(const DraftDefaultsInput & in, bool g
     // Wider speculative verification repeatedly caused DSP queue error 0x27
     // on Hexagon v81 with GSQ-RCO. Use the Q3_K three-draft default there unless
     // the caller explicitly selects a draft depth or adaptive mode.
-    return (in.is_dflash && in.qwen4 && !in.is_q2k_layer && !gsq_v81) ||
+    return (in.is_dflash && in.qwen4 && !in.compact_profile() && !gsq_v81) ||
            (in.is_dspark && (in.qwen35 || in.minicpm5));
 }
 
@@ -265,7 +334,7 @@ inline int default_adaptive_draft_n_base(const DraftDefaultsInput & in, int budg
         }
         return 3;
     }
-    if (budget_mb >= 7000 && in.is_dflash && in.qwen4 && !in.is_q2k_layer) {
+    if (budget_mb >= 7000 && in.is_dflash && in.qwen4 && !in.compact_profile()) {
         // On 12 GB+ Q3_K (where p_min=0.30 already prunes uncertain tails per step),
         // starting at n_base=5 lets code/JSON/tables hit n=5..6 immediately while prose contracts to 3.
         return std::max(base, 5);
@@ -289,7 +358,7 @@ inline int default_adaptive_draft_n_max_cap(const DraftDefaultsInput & in, int b
         }
         return 3;
     }
-    if (budget_mb >= 7000 && in.is_dflash && in.qwen4 && !in.is_q2k_layer) {
+    if (budget_mb >= 7000 && in.is_dflash && in.qwen4 && !in.compact_profile()) {
         return std::max(base, 6);
     }
     if (budget_mb < 9000) {
@@ -306,7 +375,7 @@ inline int default_adaptive_draft_n_max_cap(const DraftDefaultsInput & in, int b
 
 inline float default_adaptive_draft_p_min_ext(const DraftDefaultsInput & in) {
     if (in.is_dflash && in.qwen4) {
-        return in.is_q2k_layer ? 0.55f : 0.25f;
+        return in.compact_profile() ? 0.55f : 0.25f;
     }
     if (in.is_dspark && (in.qwen35 || in.minicpm5)) {
         return 0.45f;

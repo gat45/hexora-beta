@@ -214,6 +214,9 @@ class ModelManagerActivity : AppCompatActivity() {
 
         setupLocalApiSettings()
         setupModelList()
+        findViewById<View>(R.id.btn_browse_model_folders).setOnClickListener {
+            startActivity(Intent(this, ModelFolderBrowserActivity::class.java))
+        }
         setupOrphanedModelStorage()
         setupVisionResolution()
         setupImageScale()

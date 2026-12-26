@@ -182,6 +182,7 @@ struct MoeProfilePlanInput {
     int sessions = 1;
     int explicit_prefill_banks = -1;
     bool qwen4_q2k_16g = false;
+    bool qwen4_q4_0_layer = false;
     bool sm8850_16g = false;
     bool allow_builtin_windows = false;
     bool draft_supported = false;
@@ -228,7 +229,8 @@ inline MoeProfilePlan resolve_moe_profile(MoeMemoryProbe probe, MoeProfileResult
         if (!candidate.chunk_paging) {
             request.layer_windows = input.layer_windows.resolve(input.qwen4_q2k_16g,
                     cache, explicit_values.prefetch.has_value() || values.prefetch.has_value(),
-                    request.cache, request.prefetch, input.sessions, input.allow_builtin_windows);
+                    request.cache, request.prefetch, input.sessions, input.allow_builtin_windows,
+                    input.qwen4_q4_0_layer);
         }
         auto reason = resolve_moe_window(candidate, plan, request);
         if (reason && request.nonuniform && candidate.chunk_paging) {

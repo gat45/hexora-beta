@@ -34,6 +34,13 @@
          Android 8+ additionally requires the user to allow "install unknown
          apps" for this package; ApkUpdater checks and sends them there. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Dev clone folder browser: allow navigating shared storage to pick a model bundle. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
 
     <application
         android:name=".MiniCPMApplication"
@@ -101,6 +108,12 @@
             android:label="@string/model_management"
             android:parentActivityName=".MainActivity"
             android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ModelFolderBrowserActivity"
+            android:screenOrientation="portrait"
+            android:exported="false"
+            android:label="@string/model_browser_title"
+            android:parentActivityName=".ModelManagerActivity" />
         <activity
             android:name=".TtsActivity"
             android:screenOrientation="portrait"

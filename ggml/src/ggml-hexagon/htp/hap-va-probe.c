@@ -131,12 +131,12 @@ static int hap_get_fd_info(int fd, uint64_t * pa, uint64_t * va, uint64_t * len,
 }
 
 static int hap_config_retention(uint64_t min_retain, uint64_t max_retain) {
-    HAP_mem_req_payload_t payload;
-    memset(&payload, 0, sizeof(payload));
-    payload.request_id = HAP_CONFIG_HEAP_RETENTION;
-    payload.heap_retention_config.min_retain_size = min_retain;
-    payload.heap_retention_config.max_retain_size = max_retain;
-    return HAP_mem_request(&payload);
+    // Local compatibility build with Hexagon SDK 6.6 headers, which do not
+    // declare HAP_CONFIG_HEAP_RETENTION. The optional HAP probe reports
+    // unsupported instead of using an unknown request id.
+    (void) min_retain;
+    (void) max_retain;
+    return AEE_EBADPARM;
 }
 
 // 每 4 KB 页写/验两个 32-bit 图案：page_index 与 ~page_index，加 seed。

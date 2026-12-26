@@ -4158,7 +4158,7 @@ class MainActivity : AppCompatActivity() {
         ) {
             imageStackCoordinator.releaseImageEngine()
         }
-        refreshImageModeUi()
+        updateUIForModelType()
         // The generate_image toggle changes the system prompt, which is only
         // read when a model is loaded: drop the resident model so the next
         // request picks the new prompt up.

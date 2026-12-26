@@ -974,6 +974,8 @@ static std::string probe_experts_bundle(const std::string & experts_dir,
                     // Mirror llama-model.cpp quant grouping: (tensor_family, bytes_per_expert, quant_type).
                     using group_key = std::tuple<std::string, int64_t, std::string>;
                     std::map<group_key, std::set<int>> group_layers;
+                    bool seen_quant = false;
+                    bool all_q4_0 = true;
                     for (const auto & item : j["entries"]) {
                         if (!item.is_object()) continue;
                         const std::string fam = item.value("tensor_family", std::string());
@@ -985,8 +987,11 @@ static std::string probe_experts_bundle(const std::string & experts_dir,
                         const int64_t bpe = item.value("bytes_per_expert", int64_t(0));
                         const std::string qtype = item.value("quant_type", std::string());
                         if (layer < 0 || bpe <= 0 || qtype.empty()) continue;
+                        seen_quant = true;
+                        if (qtype != "Q4_0") all_q4_0 = false;
                         group_layers[{fam, bpe, qtype}].insert(layer);
                     }
+                    probe.is_q4_0_experts = seen_quant && all_q4_0;
                     if (!group_layers.empty()) {
                         int min_cnt = INT32_MAX;
                         for (const auto & kv : group_layers) {
@@ -1658,6 +1663,8 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     }
     int min_quant_group_layers = 0;
     const std::string expert_arch = probe_experts_bundle(experts, probe, min_quant_group_layers);
+    // Q4_0 bundle detection: manifest quant_type plus canonical bundle-path fallback.
+    probe.is_q4_0_experts = mobiinfer::use_q4_0_layer_defaults(probe.is_q4_0_experts, model);
     const bool is_minicpm5 = (model_filename == "minicpm5-les-hexagon.gguf") ||
                              (expert_arch == "minicpm5_moe");
     const int requested_ctx = cfg_ctx_size > 0 ? cfg_ctx_size : (context_size > 0 ? context_size : kDefaultContextSize);
@@ -1803,8 +1810,12 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     const bool gsq_q3k = qwen4 && mobiinfer::is_qwen4_gsq_q3k(model);
     const bool gsq_v81 = mobiinfer::use_gsq_v81_profile(gsq_q3k, htp_arch);
     const bool is_q2k_layer = mobiinfer::use_q2k_layer_defaults(probe.layer0_bytes, gsq_q3k);
+    const bool is_q4_0_layer = qwen4 && probe.is_q4_0_experts &&
+        mobiinfer::use_q4_0_layer_defaults(probe.is_q4_0_experts, model);
+    const bool is_compact_qwen4_layer = is_q2k_layer || is_q4_0_layer;
     const bool is_16g_device = phys_bytes >= 14LL * 1024LL * 1024LL * 1024LL;
-    const bool qwen4_q2k_16g = qwen4 && !low_vmem && is_q2k_layer &&
+    // Q4_0 inherits the same 16 GB compact Qwen4 profile as Q2_K (DFlash + layer-windows).
+    const bool qwen4_q2k_16g = qwen4 && !low_vmem && is_compact_qwen4_layer &&
         (memory_budget_mb >= 12000 || (is_16g_device && memory_budget_mb >= 10200));
 
     // Resolve speculative type and draft_n_max so verify_rows enters the memory plan.
@@ -1845,6 +1856,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
             dft_in.minicpm5       = is_minicpm5;
             dft_in.sage           = sage;
             dft_in.is_q2k_layer   = is_q2k_layer;
+            dft_in.is_q4_0_layer  = is_q4_0_layer;
             dft_in.fallback_draft = kMoeDefaultDraft;
             if (!config.contains("hc_group_norm")) {
                 cfg_hc_group_norm = mobiinfer::default_hc_group_norm(dft_in);
@@ -1906,6 +1918,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         dft_dd.minicpm5     = is_minicpm5;
         dft_dd.sage         = sage;
         dft_dd.is_q2k_layer = is_q2k_layer;
+        dft_dd.is_q4_0_layer = is_q4_0_layer;
         probe.ddtree_enabled = has_cfg_spec_ddtree
             ? cfg_spec_ddtree
             : mobiinfer::default_spec_ddtree_enabled(dft_dd, low_vmem);
@@ -1935,7 +1948,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     // Keep 12 GB Qwen4 Q3_K adaptive speculative expansion gated on a healthy decode cache
     // (>= 48 cache slots) so long-context / tight-window setups never over-verify on narrow windows.
     if (resolved_adaptive && cfg_draft_n_max <= 0 &&
-        spec_type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH && qwen4 && !is_q2k_layer &&
+        spec_type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH && qwen4 && !is_compact_qwen4_layer &&
         plan.cache_slots < 48) {
         resolved_n_base = std::min(resolved_n_base, 3);
         resolved_n_max  = std::min(resolved_n_max, 3);
@@ -1948,7 +1961,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     // Explicit runtime overrides, including zero, always take precedence.
     const bool v81_prefetch_profile = mobiinfer::use_v81_16g_q2k_prefetch_profile(
         qwen4_q2k_16g, is_16g_device, chunk_paging_on,
-        memory_budget_mb, probe.context_size, htp_arch);
+        memory_budget_mb, probe.context_size, htp_arch, is_q4_0_layer);
     const int default_prefetch = v81_prefetch_profile ? 8 : plan.prefetch;
     int prefetch = config_had_prefetch ? cfg_prefetch : default_prefetch;
     if (prefetch != plan.prefetch) {
@@ -2155,6 +2168,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
                 dft_ddtree.minicpm5     = is_minicpm5;
                 dft_ddtree.sage         = sage;
                 dft_ddtree.is_q2k_layer = is_q2k_layer;
+                dft_ddtree.is_q4_0_layer = is_q4_0_layer;
                 const bool default_ddtree = mobiinfer::default_spec_ddtree_enabled(dft_ddtree, low_vmem);
                 p.speculative.draft.ddtree_enabled = has_cfg_spec_ddtree ? cfg_spec_ddtree : default_ddtree;
                 p.speculative.draft.ddtree_max_rows = mobiinfer::resolve_spec_ddtree_max_rows(
@@ -2380,6 +2394,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         dft_in.minicpm5    = is_minicpm5;
         dft_in.sage        = sage;
         dft_in.is_q2k_layer = is_q2k_layer;
+        dft_in.is_q4_0_layer = is_q4_0_layer;
         dft_in.cache_slots = physical_cache_slots;
         const float auto_p_min = mobiinfer::default_draft_p_min(dft_in);
         const float eff_p_min  = mobiinfer::resolve_draft_p_min(cfg_draft_p_min, auto_p_min);
@@ -2445,7 +2460,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     impl->custom_layer_windows = layer_windows.custom();
     const std::string resolved_layer_windows = layer_windows.resolve(
             qwen4_q2k_16g, benchmark_cache_slots, config_had_prefetch,
-            impl->cache_slots, prefetch, n_htp, allow_default_lw);
+            impl->cache_slots, prefetch, n_htp, allow_default_lw, is_q4_0_layer);
     if (mobiinfer::apply_layer_windows(env, resolved_layer_windows, chunk_paging_on)) {
         LOGi("MoE runtime: layer windows: %s (cache=%d prefetch=%d n_htp=%d)",
              impl->custom_layer_windows ? "custom" : "qwen4-16g-nonuniform",

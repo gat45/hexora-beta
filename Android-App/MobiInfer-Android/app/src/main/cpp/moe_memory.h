@@ -53,6 +53,7 @@ struct MoeMemoryProbe {
     int64_t mmproj_bytes = 0;            // Vision projector GGUF bytes (0 if none)
     int draft_n_max = 0;                 // Speculative draft length (0 if no draft)
     bool is_qwen4 = false;               // Qwen4 uses bounded RS ring + wider prefill ubatch on Q2_K
+    bool is_q4_0_experts = false;        // Qwen4 Q4_0 external expert bundle (same compact profile as Q2_K)
     bool is_minicpm5 = false;            // MiniCPM5-15B-A2.5B: 28 full-attn layers (1 dense + 27 MoE), 2x128=256 KV dim, no GDN
     bool is_hybrid_gdn = true;           // True for 75% GDN + 25% full-attn hybrids (Qwen4/Qwen3.5/MiniCPM-4.7); false for all-attn (Qwen3-30B/MiniCPM5)
     bool kv_q8_0 = false;                // True when target KV cache uses native Hexagon Q8_0 quantization
@@ -705,6 +706,9 @@ inline MoeMemoryPlan moe_plan_memory(const MoeMemoryProbe & probe) {
         ? (total_expert_bytes / n_layers)
         : layer0_bytes;
     const bool is_q2k_layer = avg_layer_bytes < 300LL * kMiB;
+    // Q4_0 (432 MiB/layer) inherits the same compact Q2_K planning profile: wide prefill
+    // ubatch/banks and the shared Qwen4 DFlash defaults (the explicit Q4_0 profile).
+    const bool is_compact_qwen4_layer = is_q2k_layer || (probe.is_qwen4 && probe.is_q4_0_experts);
     const bool high_budget_16g =
         !probe.eager_mmproj &&
         (probe.context_size <= 16384 ||
@@ -747,15 +751,15 @@ inline MoeMemoryPlan moe_plan_memory(const MoeMemoryProbe & probe) {
             (probe.context_size <= 16384 ||
              (probe.kv_paged && probe.context_size <= kUltraLongStreamingCtxThreshold)) &&
             probe.budget_mb >= 8000;
-        if (is_q2k_layer && high_budget_16g) {
+        if (is_compact_qwen4_layer && high_budget_16g) {
             ubatch = 1024;
             batch = 1024;
             prefill_banks = 2;
-        } else if ((!is_q2k_layer && high_budget_16g) || mid_budget_elastic_u512 || mid_budget_phase_reuse_u512) {
+        } else if ((!is_compact_qwen4_layer && high_budget_16g) || mid_budget_elastic_u512 || mid_budget_phase_reuse_u512) {
             ubatch = 512;
             batch = 1024;
             prefill_banks = 2;
-        } else if ((is_q2k_layer && probe.budget_mb >= 8000) || probe.budget_mb >= 10000) {
+        } else if ((is_compact_qwen4_layer && probe.budget_mb >= 8000) || probe.budget_mb >= 10000) {
             ubatch = 256;
             batch = 512;
             prefill_banks = 1;
@@ -764,7 +768,7 @@ inline MoeMemoryPlan moe_plan_memory(const MoeMemoryProbe & probe) {
             batch = 256;
             prefill_banks = 1;
         }
-    } else if (is_q2k_layer && probe.budget_mb >= 8000 && !probe.eager_mmproj) {
+    } else if (is_compact_qwen4_layer && probe.budget_mb >= 8000 && !probe.eager_mmproj) {
         ubatch = 256;
         batch = 512;
         prefill_banks = 1;
