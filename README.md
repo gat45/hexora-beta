@@ -118,3 +118,13 @@ Aucun code des projets tiers n'est copié. Les projets cités (Operit, Pi, Droid
 DeepSeek Harness Phone, Omni, ToolFunnel) ont des licences différentes : vérifier chaque licence
 avant toute réutilisation de code. Ici seuls des principes et protocoles publics (OpenAI chat
 completions, SSE, uiautomator XML, HTTP, MCP) sont implémentés.
+
+## APK autonome (backend embarque sur le telephone)
+
+L'APK `hexora-harness.apk` embarque desormais :
+- le **backend Node complet** (fichiers `backend/src` + `frontend` synchronises en assets Gradle), servi sur `127.0.0.1:4317` par le telephone lui-meme ;
+- le **runtime Node** (`libnode.so` + bibliotheques dans `assets/nodelibs`), lance automatiquement par `BridgeService` au demarrage de l'app ;
+- le **pont natif 8790** (AICore/Gemini Nano ML Kit Prompt, root su local, TTS, thermique, vibration, notification, getprop, capture ecran, ecriture root) ;
+- les outils backend passent par le pont natif (`HEXORA_DEVICE_BRIDGE=1`) : plus besoin d'adb ni de PC pour l'app.
+
+Prerequis : root Magisk autorise pour l'UID de l'app (`com.hexora.harness`), et pour Qwen4 le clone MobiInfer (moteur 8080) tant que son runtime n'est pas embarque dans l'APK.

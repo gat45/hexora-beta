@@ -22,6 +22,30 @@ export class Adb {
   constructor({ adb, deviceId = process.env.DEVICE_ID || '' } = {}) {
     this.adb = resolveAdb(adb);
     this.deviceId = deviceId;
+    // Mode embarque dans l'app Android : pas d'adb sur le telephone, tout passe par le pont natif
+    // loopback 8790 de BridgeService (root su local, screencap, ecriture root).
+    this.bridge = process.env.HEXORA_DEVICE_BRIDGE === '1' ? (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '') : '';
+  }
+
+  async bridgePost(path, body, timeoutMs = 20000) {
+    const r = await fetch(`${this.bridge}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const t = await r.text();
+    if (!r.ok) throw new Error(`pont natif HTTP ${r.status} : ${t.slice(0, 200)}`);
+    return t;
+  }
+
+  async bridgeHealth() {
+    try {
+      const r = await fetch(`${this.bridge}/health`, { signal: AbortSignal.timeout(1500) });
+      return r.ok;
+    } catch {
+      return false;
+    }
   }
 
   args(list) {
@@ -29,6 +53,25 @@ export class Adb {
   }
 
   async run(list, { timeout = 15000, binary = false } = {}) {
+    if (this.bridge) {
+      if (list[0] === 'shell') {
+        return await this.bridgePost('/root/exec', { cmd: list.slice(1).join(' ') }, timeout);
+      }
+      if (list[0] === 'exec-out' && list[1] === 'cat') {
+        return await this.bridgePost('/root/exec', { cmd: `cat ${list[2]}` }, timeout);
+      }
+      if (list[0] === 'exec-out' && list[1] === 'screencap') {
+        const r = await fetch(`${this.bridge}/screen/frame`, { signal: AbortSignal.timeout(timeout) });
+        const ab = await r.arrayBuffer();
+        return Buffer.from(ab);
+      }
+      if (list[0] === 'push') {
+        const content = fs.readFileSync(list[1]);
+        await this.bridgePost('/root/write', { path: list[2], contentBase64: content.toString('base64') }, timeout);
+        return '';
+      }
+      return '';
+    }
     const { stdout } = await execFileAsync(this.adb, this.args(list), {
       timeout,
       maxBuffer: 16 * 1024 * 1024,
@@ -38,6 +81,7 @@ export class Adb {
   }
 
   async devices() {
+    if (this.bridge) return (await this.bridgeHealth()) ? ['hexora-local'] : [];
     try {
       const out = await this.run(['devices'], { timeout: 5000 });
       return out
@@ -52,6 +96,10 @@ export class Adb {
   }
 
   async available() {
+    if (this.bridge) {
+      const ok = await this.bridgeHealth();
+      return ok ? { ok: true, reason: '' } : { ok: false, reason: 'pont natif Hexora (8790) injoignable' };
+    }
     const devices = await this.devices();
     if (!devices.length) return { ok: false, reason: 'aucun appareil adb connecte' };
     if (this.deviceId && !devices.includes(this.deviceId)) {
@@ -61,12 +109,30 @@ export class Adb {
   }
 
   shell(cmd) {
+    if (this.bridge) return this.bridgePost('/root/exec', { cmd: String(cmd) }, 15000);
     return this.run(['shell', cmd]);
   }
 
   /** Execute une commande en root (uid 0) sur le telephone via su (Magisk). */
   rootShell(cmd, { timeout = 20000 } = {}) {
+    if (this.bridge) return this.bridgePost('/root/exec', { cmd: String(cmd) }, timeout + 5000);
     return this.run(['shell', `su -c ${shq(String(cmd))}`], { timeout });
+  }
+
+  /** Ecrit un fichier distant (push adb ou /root/write via pont natif). */
+  async writeRemoteFile(remotePath, content) {
+    if (this.bridge) {
+      await this.bridgePost('/root/write', { path: String(remotePath), contentBase64: Buffer.from(String(content), 'utf8').toString('base64') }, 15000);
+      return 'ok';
+    }
+    const tmp = `/tmp/hexora_push_${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, String(content));
+    try {
+      await this.run(['push', tmp, remotePath], { timeout: 10000 });
+    } finally {
+      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    }
+    return 'ok';
   }
 
   async rootAvailable() {
@@ -98,6 +164,11 @@ export class Adb {
   }
 
   async screencap() {
+    if (this.bridge) {
+      const r = await fetch(`${this.bridge}/screen/frame`, { signal: AbortSignal.timeout(15000) });
+      if (!r.ok) throw new Error(`capture HTTP ${r.status}`);
+      return Buffer.from(await r.arrayBuffer());
+    }
     return this.run(['exec-out', 'screencap', '-p'], { binary: true, timeout: 20000 });
   }
 

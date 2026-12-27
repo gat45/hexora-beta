@@ -3,9 +3,18 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val syncHarnessAssets = tasks.register<Copy>("syncHarnessAssets") {
+    from("../../backend/src") { into("harness/backend/src") }
+    from("../../backend/package.json") { into("harness/backend") }
+    from("../../frontend") { into("harness/frontend") }
+    into(layout.buildDirectory.dir("generated/harnessAssets"))
+}
+tasks.named("preBuild") { dependsOn(syncHarnessAssets) }
+
 android {
     namespace = "com.hexora.harness"
     compileSdk = 35
+    sourceSets.getByName("main").assets.srcDir("build/generated/harnessAssets")
 
     defaultConfig {
         applicationId = "com.hexora.harness"
@@ -20,6 +29,12 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/libnode.so"
+        }
+    }
 }
 
 dependencies {

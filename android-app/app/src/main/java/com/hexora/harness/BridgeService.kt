@@ -68,6 +68,7 @@ class BridgeService : Service() {
             }
         } catch (_: Exception) { ttsInitLatch.countDown() }
         startServer()
+        ensureBackend()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -121,6 +122,18 @@ class BridgeService : Service() {
             val body = String(bodyBytes, Charsets.UTF_8)
             val args = try { if (body.isBlank()) JSONObject() else JSONObject(body) } catch (_: Exception) { JSONObject() }
 
+            // Capture ecran PNG brute (miroir /api/screen/frame du backend)
+            if (method == "GET" && path == "/screen/frame") {
+                val png = captureScreen()
+                if (png == null) {
+                    val msg = "capture indisponible".toByteArray(Charsets.UTF_8)
+                    out.write("HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nContent-Length: ${msg.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                    out.write(msg); out.flush(); return
+                }
+                out.write("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${png.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.write(png); out.flush(); return
+            }
+
             var status = "200 OK"
             var type = "text/plain; charset=utf-8"
             var text: String
@@ -133,6 +146,7 @@ class BridgeService : Service() {
                 method == "POST" && path == "/aicore/rewrite" -> text = aiCoreGenerate("Reformule ce texte français sans changer le sens ni les faits. Réponds uniquement par le texte reformulé :\n\n" + args.optString("text", ""))
                 method == "GET" && path == "/root/status" -> text = rootExec("id; getenforce; (magisk -v 2>/dev/null || true)", 8000)
                 method == "POST" && path == "/root/exec" -> text = rootExec(args.optString("cmd", ""), 20000)
+                method == "POST" && path == "/root/write" -> text = rootWrite(args.optString("path", ""), args.optString("contentBase64", ""))
                 method == "POST" && path == "/oem/speak" -> text = oemSpeak(args.optString("text", ""))
                 method == "GET" && path == "/oem/thermal" -> text = oemThermal()
                 method == "POST" && path == "/oem/vibrate" -> text = oemVibrate(args.optLong("ms", 400))
@@ -308,6 +322,76 @@ class BridgeService : Service() {
             p.waitFor(3, TimeUnit.SECONDS)
             if (out.isEmpty()) "(propriete vide)" else out
         } catch (e: Exception) { "Erreur getprop : ${e.message}" }
+    }
+
+    // ---------- root local (su) / fichiers / capture ----------
+    private fun rootWrite(path: String, b64: String): String {
+        if (path.isBlank()) return "chemin vide"
+        val esc = path.replace("'", "'\\''")
+        return rootExec("printf '%s' '$b64' | base64 -d > '$esc' && chmod 644 '$esc' && ls -l '$esc'", 15000)
+    }
+
+    private fun captureScreen(): ByteArray? {
+        return try {
+            val tmp = File(cacheDir, "hexora_cap.png")
+            try { tmp.delete() } catch (_: Exception) {}
+            rootExec("screencap -p ${tmp.absolutePath} && chmod 644 ${tmp.absolutePath}", 8000)
+            if (!tmp.exists()) return null
+            val b = tmp.readBytes()
+            try { tmp.delete() } catch (_: Exception) {}
+            if (b.size > 8) b else null
+        } catch (_: Exception) { null }
+    }
+
+    // ---------- backend embarque (Node) ----------
+    private fun copyAssetDir(assetPath: String, dest: File) {
+        val children = assets.list(assetPath) ?: emptyArray()
+        if (children.isEmpty()) {
+            dest.parentFile?.mkdirs()
+            assets.open(assetPath).use { input -> dest.outputStream().use { out -> input.copyTo(out) } }
+            return
+        }
+        dest.mkdirs()
+        for (c in children) copyAssetDir(if (assetPath.isEmpty()) c else "$assetPath/$c", File(dest, c))
+    }
+
+    private fun httpOk(url: String): Boolean = try {
+        val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        c.connectTimeout = 800
+        c.readTimeout = 800
+        val ok = c.responseCode == 200
+        c.disconnect()
+        ok
+    } catch (_: Exception) { false }
+
+    private fun ensureBackend() {
+        Thread({
+            try {
+                if (httpOk("http://127.0.0.1:4317/api/health")) return@Thread
+                val extDir = getExternalFilesDir(null) ?: filesDir
+                val runtime = File(extDir, "runtime")
+                try { runtime.deleteRecursively() } catch (_: Exception) {}
+                copyAssetDir("harness", File(runtime, "harness"))
+                copyAssetDir("nodelibs", File(runtime, "nodelibs"))
+                val nodeSrc = File(applicationInfo.nativeLibraryDir, "libnode.so")
+                if (!nodeSrc.exists()) { Log.e(TAG, "libnode.so absent de nativeLibraryDir"); return@Thread }
+                nodeSrc.copyTo(File(runtime, "libnode.so"), overwrite = true)
+                val rt = runtime.absolutePath
+                val cmd = "R=/data/local/tmp/hexora-runtime; " +
+                    "rm -rf \$R; mkdir -p \$R/data; " +
+                    "cp -r \"$rt/.\" \$R/; " +
+                    "chmod 755 \$R/libnode.so; chmod 644 \$R/nodelibs/*; " +
+                    "cd \$R/harness/backend/src && LD_LIBRARY_PATH=\$R:\$R/nodelibs OPENSSL_CONF=/dev/null " +
+                    "SSL_CERT_FILE=/system/etc/security/cacerts SSL_CERT_DIR=/system/etc/security/cacerts " +
+                    "HEXORA_DEVICE_BRIDGE=1 DATA_DIR=\$R/data PORT=4317 HOST=127.0.0.1 HOME=\$R TMPDIR=\$R " +
+                    "nohup \$R/libnode.so \$R/harness/backend/src/server.mjs < /dev/null > \$R/backend.log 2>&1 & " +
+                    "sleep 2; head -c 300 \$R/backend.log"
+                val out = rootExec(cmd, 30000)
+                Log.i(TAG, "backend embarque: ${out.replace('\n', ' ').take(160)}")
+            } catch (e: Exception) {
+                Log.e(TAG, "backend embarque: ${e.message}")
+            }
+        }, "hexora-backend-start").start()
     }
 
     // ---------- root local (su) ----------

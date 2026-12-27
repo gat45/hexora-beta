@@ -33,6 +33,8 @@ class MainActivity : Activity() {
     private lateinit var urlInput: EditText
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private val fileRequestCode = 1001
+    private var retryCount = 0
+    private var lastUrl = ""
     private val prefs by lazy { getSharedPreferences("hexora", MODE_PRIVATE) }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -70,11 +72,19 @@ class MainActivity : Activity() {
         }
         web.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
+                retryCount = 0
                 overlay.visibility = View.GONE
             }
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                if (request?.isForMainFrame == true) showOverlay()
+                if (request?.isForMainFrame != true) return
+                // Le backend embarque demarre en quelques centaines de ms : on reessaie avant d'afficher l'ecran de secours.
+                if (retryCount < 8) {
+                    retryCount++
+                    web.postDelayed({ if (lastUrl.isNotEmpty()) web.loadUrl(lastUrl) }, 1200)
+                } else {
+                    showOverlay()
+                }
             }
         }
         root.addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -121,10 +131,11 @@ class MainActivity : Activity() {
         setContentView(root)
 
         val startUrl = normalize(intent?.getStringExtra("url") ?: prefs.getString("url", "http://127.0.0.1:4317") ?: "http://127.0.0.1:4317")
-        web.loadUrl(startUrl)
+        lastUrl = startUrl
         try {
             startForegroundService(Intent(this, BridgeService::class.java))
         } catch (_: Exception) { /* pont natif optionnel si refus OS */ }
+        web.loadUrl(startUrl)
     }
 
     private fun normalize(raw: String): String {
