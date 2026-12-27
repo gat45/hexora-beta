@@ -1,5 +1,27 @@
 const $ = (s) => document.querySelector(s);
 
+// Jeton d'installation (injecté dans l'URL au chargement par MainActivity, mémorisé localement).
+const HEXORA_TOKEN = (() => {
+  try {
+    const fromUrl = new URLSearchParams(location.search).get('token');
+    if (fromUrl) {
+      localStorage.setItem('hexora.token', fromUrl);
+      history.replaceState(null, '', location.pathname + location.hash);
+      return fromUrl;
+    }
+    return localStorage.getItem('hexora.token') || '';
+  } catch { return ''; }
+})();
+function authHeaders(extra = {}) {
+  const h = { ...extra };
+  if (HEXORA_TOKEN) h.Authorization = `Bearer ${HEXORA_TOKEN}`;
+  return h;
+}
+function authUrl(url) {
+  if (!HEXORA_TOKEN) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(HEXORA_TOKEN);
+}
+
 const state = {
   sessions: [],
   sessionId: null,
@@ -56,8 +78,8 @@ function mdToHtml(src) {
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     ...opts,
+    headers: authHeaders({ 'Content-Type': 'application/json', ...(opts.headers || {}) }),
   });
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
@@ -71,7 +93,7 @@ async function api(path, opts = {}) {
 async function streamPost(path, body, onEvent, signal) {
   const res = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
     signal,
   });
@@ -208,7 +230,7 @@ function makeToolCard(toolId, args, status = 'running', result = '', durationMs 
       const img = document.createElement('img');
       img.className = 'shot';
       img.alt = 'Capture ecran';
-      img.src = `/files/screenshots/${shot[1]}`;
+      img.src = authUrl(`/files/screenshots/${shot[1]}`);
       resEl.appendChild(img);
     }
   };
@@ -847,14 +869,14 @@ function startOp15() {
   loadOp15();
   op15Timer = setInterval(() => {
     if (state.view === 'op15' && !document.hidden) loadOp15();
-  }, 2000);
+  }, 8000);
 }
 
 async function loadOp15() {
   if (op15Busy) return;
   op15Busy = true;
   try {
-    const res = await fetch('/api/op15/status');
+    const res = await fetch(authUrl('/api/op15/status'));
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     renderOp15(data);
@@ -1026,7 +1048,7 @@ async function killProc(pid, name, btn) {
   try {
     const res = await fetch('/api/op15/kill', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ pid, name }),
     });
     const data = await res.json().catch(() => ({ error: 'réponse invalide' }));
@@ -1062,7 +1084,7 @@ async function runTerm(cmd) {
   try {
     const res = await fetch('/api/op15/terminal', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ cmd: clean, root }),
     });
     const data = await res.json().catch(() => ({ error: 'réponse invalide' }));
@@ -1088,13 +1110,13 @@ function stopMirror() {
 }
 
 function refreshMirror() {
-  if (state.view !== 'screen' || mirrorBusy) return;
+  if (state.view !== 'screen' || document.hidden || mirrorBusy) return;
   const auto = $('#mirror-auto');
   if (auto && !auto.checked) return;
   const img = $('#screen-mirror');
   if (!img) return;
   mirrorBusy = true;
-  img.src = `/api/screen/frame?t=${Date.now()}`;
+  img.src = authUrl(`/api/screen/frame?t=${Date.now()}`);
 }
 
 function startMirror() {
@@ -1113,7 +1135,7 @@ function startMirror() {
     };
   }
   refreshMirror();
-  mirrorTimer = setInterval(refreshMirror, 1200);
+  mirrorTimer = setInterval(refreshMirror, 2500);
 }
 
 async function loadEngines() {
@@ -1636,36 +1658,34 @@ function toggleSpeak() {
   if (!state.tts && 'speechSynthesis' in window) speechSynthesis.cancel();
 }
 
-function toggleMic() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) {
-    alert('Reconnaissance vocale non supportee par ce navigateur (utilise Chrome/Edge sur localhost ou HTTPS).');
-    return;
+let micBusy = false;
+async function toggleMic() {
+  if (micBusy) return;
+  const btn = $('#mic-btn');
+  const input = $('#input');
+  micBusy = true;
+  btn?.setAttribute('aria-pressed', 'true');
+  try {
+    // STT natif Android via le pont (SpeechRecognizer), fonctionne dans la WebView.
+    const res = await api('/api/oem/listen', { method: 'POST', body: JSON.stringify({ language: 'fr-FR', timeout_ms: 6000 }) });
+    if (res && res.ok && res.text) {
+      const base = (input?.value || '').trim();
+      if (input) {
+        input.value = base ? `${base} ${res.text}` : res.text;
+        autoGrow();
+        input.focus();
+      }
+    } else if (res && res.text && /Aucune parole/i.test(res.text)) {
+      if (input) input.placeholder = 'Aucune parole reconnue — réessaie et parle plus près du micro.';
+    } else {
+      alert((res && (res.error || res.text)) || 'Aucune parole reconnue');
+    }
+  } catch (e) {
+    alert(`Micro indisponible : ${e.message}`);
+  } finally {
+    micBusy = false;
+    btn?.setAttribute('aria-pressed', 'false');
   }
-  if (recog) {
-    recog.stop();
-    recog = null;
-    $('#mic-btn').setAttribute('aria-pressed', 'false');
-    return;
-  }
-  recog = new SR();
-  recog.lang = 'fr-FR';
-  recog.interimResults = true;
-  recog.continuous = false;
-  recog.onresult = (ev) => {
-    let t = '';
-    for (let i = ev.resultIndex; i < ev.results.length; i++) t += ev.results[i][0].transcript;
-    $('#input').value = t;
-    autoGrow();
-  };
-  const end = () => {
-    recog = null;
-    $('#mic-btn').setAttribute('aria-pressed', 'false');
-  };
-  recog.onend = end;
-  recog.onerror = end;
-  recog.start();
-  $('#mic-btn').setAttribute('aria-pressed', 'true');
 }
 
 function init() {

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -48,19 +49,38 @@ import java.util.concurrent.TimeUnit
 class BridgeService : Service() {
     private var server: ServerSocket? = null
     private var running = false
-    private val workers = Executors.newCachedThreadPool()
+    private val workers = java.util.concurrent.ThreadPoolExecutor(
+        4, 16, 60L, TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue<Runnable>(128)
+    )
+    private val clients = java.util.Collections.synchronizedSet(mutableSetOf<Socket>())
     private val suLock = Object()
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
     private val ttsInitLatch = CountDownLatch(1)
+    private var authToken: String = ""
 
     companion object {
         const val PORT = 8790
         private const val TAG = "HexoraBridge"
+        private const val AUTH_PREFS = "hexora_auth"
+        private const val AUTH_KEY = "device_token"
+
+        /** Jeton secret par installation : exigé par le pont 8790 ET le backend 4317. */
+        fun getOrCreateToken(context: Context): String {
+            val prefs = context.getSharedPreferences(AUTH_PREFS, Context.MODE_PRIVATE)
+            var t = prefs.getString(AUTH_KEY, null)
+            if (t.isNullOrBlank() || t.length < 32) {
+                t = java.util.UUID.randomUUID().toString().replace("-", "") +
+                    java.util.UUID.randomUUID().toString().replace("-", "")
+                prefs.edit().putString(AUTH_KEY, t).apply()
+            }
+            return t
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
+        authToken = getOrCreateToken(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("bridge", "Pont natif Hexora", NotificationManager.IMPORTANCE_LOW))
         val notif = Notification.Builder(this, "bridge")
@@ -90,6 +110,10 @@ class BridgeService : Service() {
         running = false
         try { tts?.shutdown() } catch (_: Exception) {}
         try { server?.close() } catch (_: Exception) {}
+        synchronized(clients) {
+            for (c in clients) { try { c.close() } catch (_: Exception) {} }
+            clients.clear()
+        }
         workers.shutdownNow()
         super.onDestroy()
     }
@@ -103,7 +127,15 @@ class BridgeService : Service() {
                 server = ss
                 while (running) {
                     val client = try { ss.accept() } catch (_: Exception) { break }
-                    workers.execute { handle(client) }
+                    try {
+                        clients.add(client)
+                        workers.execute {
+                            try { handle(client) } finally { clients.remove(client) }
+                        }
+                    } catch (_: Exception) {
+                        clients.remove(client)
+                        try { client.close() } catch (_: Exception) {}
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "serveur: ${e.message}")
@@ -123,11 +155,22 @@ class BridgeService : Service() {
             val method = first[0].uppercase()
             val path = first[1].substringBefore('?')
             var contentLength = 0
+            var suppliedToken = ""
             for (i in 1 until lines.size) {
                 val idx = lines[i].indexOf(':')
-                if (idx > 0 && lines[i].substring(0, idx).trim().equals("content-length", true)) {
-                    contentLength = lines[i].substring(idx + 1).trim().toIntOrNull() ?: 0
+                if (idx <= 0) continue
+                val name = lines[i].substring(0, idx).trim()
+                val value = lines[i].substring(idx + 1).trim()
+                if (name.equals("content-length", true)) {
+                    contentLength = value.toIntOrNull() ?: 0
+                } else if (name.equals("x-hexora-token", true)) {
+                    suppliedToken = value
                 }
+            }
+            if (suppliedToken != authToken) {
+                val msg = "token requis".toByteArray(Charsets.UTF_8)
+                out.write("HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${msg.size}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.write(msg); out.flush(); return
             }
             val bodyBytes = if (contentLength > 0) readN(input, contentLength.coerceAtMost(1_000_000)) else ByteArray(0)
             val body = String(bodyBytes, Charsets.UTF_8)
@@ -535,8 +578,10 @@ class BridgeService : Service() {
                     "rm -rf \$R; mkdir -p \$R/data; " +
                     "cp -r \"$rt/.\" \$R/; " +
                     "chmod 755 \$R/libnode.so; chmod 644 \$R/nodelibs/*; " +
+                    "printf '%s' '$authToken' > /data/local/tmp/hexora-bridge.token; chmod 600 /data/local/tmp/hexora-bridge.token; " +
                     "cd \$R/harness/backend/src && LD_LIBRARY_PATH=\$R:\$R/nodelibs OPENSSL_CONF=/dev/null " +
                     "HEXORA_DEVICE_BRIDGE=1 DATA_DIR=\$R/data PORT=4317 HOST=127.0.0.1 HOME=\$R TMPDIR=\$R " +
+                    "NATIVE_BRIDGE_TOKEN='$authToken' HARNESS_TOKEN='$authToken' " +
                     "nohup \$R/libnode.so \$R/harness/backend/src/server.mjs < /dev/null > \$R/backend.log 2>&1 & " +
                     "sleep 2; head -c 300 \$R/backend.log"
                 val out = rootExecGlobal(cmd, 30000)

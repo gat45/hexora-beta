@@ -124,8 +124,13 @@ export function createHarness(options = {}) {
         return await handleApi({ req, res, url, pathname, method, store, tools, agent, adb });
       }
 
-      // Fichiers de captures produits par les outils.
+      // Fichiers de captures produits par les outils (proteges par le jeton si actif).
       if (pathname.startsWith('/files/screenshots/')) {
+        if (token) {
+          const auth = req.headers.authorization || '';
+          const supplied = auth.startsWith('Bearer ') ? auth.slice(7).trim() : (url.searchParams.get('token') || '');
+          if (supplied !== token) return sendJson(res, 401, { error: 'token requis' });
+        }
         const name = path.basename(pathname);
         const file = path.join(store.dir, 'screenshots', name);
         if (!fs.existsSync(file)) return sendJson(res, 404, { error: 'fichier introuvable' });
@@ -153,15 +158,20 @@ export function createHarness(options = {}) {
 }
 
 let op15Cache = { at: 0, data: null };
+let healthCache = { at: 0, val: null };
 
 async function handleApi({ req, res, url, pathname, method, store, tools, agent, adb }) {
   // --- sante ---
   if (method === 'GET' && pathname === '/api/health') {
-    const adbState = await adb.available();
+    const now = Date.now();
+    if (!healthCache.val || now - healthCache.at > 1000) {
+      const adbState = await adb.available();
+      healthCache = { at: now, val: { ok: adbState.ok, reason: adbState.reason, devices: await adb.devices() } };
+    }
     return sendJson(res, 200, {
       ok: true,
       node: process.version,
-      adb: { ok: adbState.ok, reason: adbState.reason, devices: await adb.devices() },
+      adb: healthCache.val,
       providers: Object.keys(loadProviders(store)),
       time: Date.now(),
     });
@@ -170,7 +180,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   // --- OP15 : tableau de bord materiel (CPU/NPU/RAM/GPU/charge/temperature/root) + terminal ---
   if (method === 'GET' && pathname === '/api/op15/status') {
     const now = Date.now();
-    if (op15Cache.data && now - op15Cache.at < 700) return sendJson(res, 200, op15Cache.data);
+    if (op15Cache.data && now - op15Cache.at < 3000) return sendJson(res, 200, op15Cache.data);
     try {
       const data = await collectOp15Status(adb);
       op15Cache = { at: Date.now(), data };
@@ -243,12 +253,13 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       engines.push({ key: 'op15_toolkit', label: 'OP15 Toolkit (API 8766)', kind: 'oem', ok: false, detail: 'injoignable (app/port 8766)', baseUrl: tkUrl });
     }
     const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+    const bridgeH = () => (process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {});
     for (const [key, label, bridgePath] of [
       ['aicore', 'AICore / Gemini Nano', '/aicore/status'],
       ['aiunit', 'AI Unit (com.oplus.aiunit)', '/aiunit/status'],
     ]) {
       try {
-        const r = await fetch(`${bridge}${bridgePath}`, { signal: AbortSignal.timeout(1200) });
+        const r = await fetch(`${bridge}${bridgePath}`, { headers: bridgeH(), signal: AbortSignal.timeout(1200) });
         const txt = (await r.text()).replace(/\s+/g, ' ').slice(0, 140);
         engines.push({ key, label, kind: 'on-device', ok: r.ok, detail: r.ok ? `pont natif connecte — ${txt}` : `pont natif HTTP ${r.status}`, baseUrl: bridge });
       } catch {
@@ -526,7 +537,10 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     try {
       const r = await fetch(`${bridge}/ocr`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {}),
+        },
         body: JSON.stringify({ imageBase64: image }),
         signal: AbortSignal.timeout(30000),
       });
@@ -535,6 +549,30 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       return sendJson(res, 200, { ok: true, text: txt });
     } catch (e) {
       return sendJson(res, 503, { ok: false, error: e.message });
+    }
+  }
+
+  // --- STT natif via le pont (SpeechRecognizer Android) pour le bouton micro ---
+  if (method === 'POST' && pathname === '/api/oem/listen') {
+    const body = await readJson(req);
+    const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+    const timeout = Math.max(1500, Math.min(30000, Number(body.timeout_ms) || 6000));
+    try {
+      const r = await fetch(`${bridge}/oem/listen`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {}),
+        },
+        body: JSON.stringify({ timeout_ms: timeout, language: body.language || 'fr-FR' }),
+        signal: AbortSignal.timeout(timeout + 8000),
+      });
+      const txt = (await r.text()).trim();
+      if (!r.ok) return sendJson(res, 502, { ok: false, error: `pont natif HTTP ${r.status}`, text: txt });
+      const bad = /^(Erreur|Permission micro|Reconnaissance vocale|Aucune parole)/i.test(txt);
+      return sendJson(res, 200, { ok: !bad, text: txt, error: bad ? txt : '' });
+    } catch (e) {
+      return sendJson(res, 503, { ok: false, error: `STT indisponible : ${e.message}`, text: '' });
     }
   }
 
@@ -673,7 +711,7 @@ async function handleMcp(req, res, { tools }) {
     return ok({
       tools: list.filter((t) => t.enabled && t.available).map((t) => ({
         name: t.id,
-        description: t.description + (t.confirm ? ' [confirmation requise : renvoyer avec __confirmed=true apres accord utilisateur]' : ''),
+        description: t.description + (t.confirm ? ' [action sensible : confirmation utilisateur requise dans l app, non executable via MCP]' : ''),
         inputSchema: {
           type: 'object',
           properties: Object.fromEntries(
@@ -690,11 +728,11 @@ async function handleMcp(req, res, { tools }) {
     const args = body.params?.arguments && typeof body.params.arguments === 'object' ? body.params.arguments : {};
     const tool = tools.get(name);
     if (!tool) return fail(-32602, `Outil inconnu : ${name}`);
-    if (tool.confirm && args.__confirmed !== true) {
+    if (tool.confirm) {
       return ok({
         content: [{
           type: 'text',
-          text: `Confirmation requise pour ${name}. Renvoyer l'appel avec "__confirmed": true après accord explicite de l'utilisateur.`,
+          text: `Action sensible (${name}) refusee via MCP : effectue-la depuis l'interface Hexora ou l'agent avec confirmation utilisateur.`,
         }],
         isError: true,
       });
@@ -716,6 +754,14 @@ export async function runAutomationNow(harness, id) {
   const list = store.read('automations', []);
   const a = list.find((x) => x.id === id);
   if (!a) return null;
+  // Purge : conserve au plus 40 sessions d'automatisation (les plus anciennes supprimees).
+  try {
+    const autoSessions = agent.listSessions().filter((s) => String(s.title || '').startsWith('Auto · ')).sort((x, y) => x.updatedAt - y.updatedAt);
+    while (autoSessions.length >= 40) {
+      const oldest = autoSessions.shift();
+      if (oldest) agent.deleteSession(oldest.id);
+    }
+  } catch { /* ignore */ }
   const session = agent.createSession({ provider: a.provider || 'qwen4', title: `Auto · ${a.name}` });
   let text = '';
   let error = '';
@@ -749,6 +795,17 @@ export async function runDueAutomations(harness) {
       await runAutomationNow(harness, a.id);
     } catch (e) {
       console.error(`[automation] ${a.name} : ${e.message}`);
+      // Avance l'echeance pour eviter une boucle de retry toutes les 30 s.
+      try {
+        const list = harness.store.read('automations', []);
+        const cur = list.find((x) => x.id === a.id);
+        if (cur) {
+          cur.lastRunAt = Date.now();
+          cur.nextRunAt = cur.lastRunAt + (cur.intervalMinutes || 60) * 60000;
+          cur.lastResult = `Erreur : ${e.message}`.slice(0, 300);
+          harness.store.write('automations', list);
+        }
+      } catch { /* ignore */ }
     }
   }
   return due.length;

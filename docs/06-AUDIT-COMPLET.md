@@ -318,3 +318,44 @@ téléchargeables.
 - Android UI après fix : 2 nœuds (content + WebView cliquable plein écran).
 - Stockage : 51 fichiers uniques > 1 GiB (~285,9 GiB), `/data/local/tmp` 255,4 Go,
   `/data/user/0` 124,4 Go, `/data/media/0` 32,2 Go ; 12 Go libres (98 %).
+
+---
+
+## 10. Addendum — durcissement et améliorations appliqués après l'audit
+
+- **P0 sécurité** :
+  - Jeton secret par installation (64 caractères hex, SharedPreferences `hexora_auth`) généré par
+    `BridgeService` ; le pont 8790 exige l'en-tête `X-Hexora-Token` (toute requête sans jeton
+    renvoie 401, y compris `/health` et `/root/exec`).
+  - Le backend 4317 reçoit `HARNESS_TOKEN` + `NATIVE_BRIDGE_TOKEN` au démarrage ; toutes les
+    routes `/api/*`, `/mcp` et `/files/screenshots/*` exigent `Authorization: Bearer` ou
+    `?token=`. MainActivity ajoute `?token=` à l'URL locale ; le frontend mémorise le jeton
+    (localStorage), l'ajoute aux fetch/SSE et aux URL d'images (miroir, captures).
+  - Contournement `__confirmed` supprimé : les outils sensibles (`confirm: true`) sont refusés
+    via MCP ; ils restent disponibles uniquement dans l'interface/agent avec confirmation.
+  - Pool de threads du pont borné (4–16, file 128), suivi/fermeture des sockets clients à
+    `onDestroy`.
+- **P1** :
+  - Bouton micro de l'UI chat branché sur `POST /api/oem/listen` → STT natif `SpeechRecognizer`
+    du pont (testé : timeout 1,2 s propre `Aucune parole reconnue`), plus de dépendance Web Speech API.
+- **P2** :
+  - Cache 5 s pour `/api/shared-models` (évite de relire/parser 310 Ko de manifeste à chaque appel)
+    et cache 1 s pour `/api/health`.
+  - Dashboard OP15 : polling 2 s → 8 s, cache serveur 0,7 s → 3 s ; miroir écran : 1,2 s → 2,5 s,
+    pause si onglet caché (`document.hidden`).
+  - Purge automatique des captures `data/screenshots` (max 50), purge des sessions
+    d'automatisation (max 40), avancement de `nextRunAt` en cas d'erreur (plus de retry toutes
+    les 30 s).
+- **Tests après durcissement** :
+  - Sans jeton : pont `/health` = 401, pont `/root/exec` = 401, backend `/api/health` = 401,
+    `/mcp` = 401.
+  - Avec jeton : pont `/health` 200, backend `/api/health` 200, `/api/shared-models` OK
+    (namespace global), OCR `OP15 PHOTO TEST`, `/api/oem/listen` timeout 1,2 s, capture PNG OK.
+  - MCP avec jeton : `shared_models` OK ; `root_write` (outil sensible) refusé
+    (« Action sensible ... refusee via MCP »).
+  - UI WebView chargée authentifiée (capture d'écran : NEXUS + « Qwen4 hors ligne », overlay OK).
+  - `node --test` : 17/17 OK ; APK SHA-256 `9017F90C5DBFC82682E9A5CCDAB29A3FB7259936402C88AB96013CE4F1574DF0`.
+- **Reste à faire** (non traité dans ce lot) : runtime Qwen4 embarqué / RAM, Gmail OAuth réel,
+  extraction du texte traduit OEM, re-test visuel photo, wake lock + notification de téléchargement
+  + suppression d'un modèle depuis l'UI, rendu `android_ui` du contenu WebView, découpage des gros
+  fichiers et tests downloader/frontend dédiés.

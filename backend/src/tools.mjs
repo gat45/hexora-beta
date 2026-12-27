@@ -15,6 +15,11 @@ const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // --- Pont natif Android (AICore / AI Unit) : contrat HTTP local, ex. app hote sur le telephone ---
 const bridgeBase = () => (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
 const bridgeCache = new Map();
+const bridgeHeaders = (extra = {}) => {
+  const h = { ...extra };
+  if (process.env.NATIVE_BRIDGE_TOKEN) h['X-Hexora-Token'] = process.env.NATIVE_BRIDGE_TOKEN;
+  return h;
+};
 
 async function bridgeAvailable(path) {
   const now = Date.now();
@@ -22,7 +27,7 @@ async function bridgeAvailable(path) {
   if (cached && now - cached.at < 3000) return cached.ok;
   let ok = false;
   try {
-    const r = await fetch(`${bridgeBase()}${path}`, { signal: AbortSignal.timeout(1200) });
+    const r = await fetch(`${bridgeBase()}${path}`, { headers: bridgeHeaders(), signal: AbortSignal.timeout(1200) });
     ok = r.ok;
   } catch {
     ok = false;
@@ -32,7 +37,7 @@ async function bridgeAvailable(path) {
 }
 
 async function bridgeGet(path) {
-  const r = await fetch(`${bridgeBase()}${path}`, { signal: AbortSignal.timeout(5000) });
+  const r = await fetch(`${bridgeBase()}${path}`, { headers: bridgeHeaders(), signal: AbortSignal.timeout(5000) });
   const t = await r.text();
   if (!r.ok) throw new Error(`pont natif HTTP ${r.status} : ${t.slice(0, 200)}`);
   return t.slice(0, 7000);
@@ -41,7 +46,7 @@ async function bridgeGet(path) {
 async function bridgePost(path, body, timeoutMs = 25000) {
   const r = await fetch(`${bridgeBase()}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: bridgeHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -786,6 +791,15 @@ export class ToolRegistry {
       execute: async () => {
         const dir = path.join(this.dataDir, 'screenshots');
         fs.mkdirSync(dir, { recursive: true });
+        // Purge : conserve au plus 50 captures (les plus recentes).
+        try {
+          const old = fs.readdirSync(dir)
+            .filter((f) => f.endsWith('.png'))
+            .map((f) => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs }))
+            .sort((a, b) => b.t - a.t)
+            .slice(50);
+          for (const o of old) { try { fs.unlinkSync(path.join(dir, o.f)); } catch { /* ignore */ } }
+        } catch { /* ignore */ }
         const file = path.join(dir, `shot-${Date.now()}.png`);
         const buf = await this.adb.screencap();
         fs.writeFileSync(file, buf);

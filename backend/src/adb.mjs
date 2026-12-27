@@ -27,10 +27,17 @@ export class Adb {
     this.bridge = process.env.HEXORA_DEVICE_BRIDGE === '1' ? (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '') : '';
   }
 
+  bridgeToken() {
+    return process.env.NATIVE_BRIDGE_TOKEN || '';
+  }
+
   async bridgePost(path, body, timeoutMs = 20000) {
+    const headers = { 'Content-Type': 'application/json' };
+    const tok = this.bridgeToken();
+    if (tok) headers['X-Hexora-Token'] = tok;
     const r = await fetch(`${this.bridge}${path}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(body || {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -41,7 +48,10 @@ export class Adb {
 
   async bridgeHealth() {
     try {
-      const r = await fetch(`${this.bridge}/health`, { signal: AbortSignal.timeout(1500) });
+      const headers = {};
+      const tok = this.bridgeToken();
+      if (tok) headers['X-Hexora-Token'] = tok;
+      const r = await fetch(`${this.bridge}/health`, { headers, signal: AbortSignal.timeout(1500) });
       return r.ok;
     } catch {
       return false;
@@ -61,7 +71,10 @@ export class Adb {
         return await this.bridgePost('/root/exec', { cmd: `cat ${list[2]}` }, timeout);
       }
       if (list[0] === 'exec-out' && list[1] === 'screencap') {
-        const r = await fetch(`${this.bridge}/screen/frame`, { signal: AbortSignal.timeout(timeout) });
+        const h = {};
+        const tok = this.bridgeToken();
+        if (tok) h['X-Hexora-Token'] = tok;
+        const r = await fetch(`${this.bridge}/screen/frame`, { headers: h, signal: AbortSignal.timeout(timeout) });
         const ab = await r.arrayBuffer();
         return Buffer.from(ab);
       }
@@ -164,8 +177,11 @@ export class Adb {
   }
 
   async screencap() {
+    const headers = {};
+    const tok = this.bridgeToken();
+    if (tok) headers['X-Hexora-Token'] = tok;
     if (this.bridge) {
-      const r = await fetch(`${this.bridge}/screen/frame`, { signal: AbortSignal.timeout(15000) });
+      const r = await fetch(`${this.bridge}/screen/frame`, { headers, signal: AbortSignal.timeout(15000) });
       if (!r.ok) throw new Error(`capture HTTP ${r.status}`);
       return Buffer.from(await r.arrayBuffer());
     }

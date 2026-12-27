@@ -182,8 +182,11 @@ function isModelDir(dir) {
   return safeList(dir).some((e) => e.isFile() && /\.gguf$/i.test(e.name));
 }
 
+let sharedCache = { at: 0, data: null };
+
 /** Sonde complète : roots candidats, modèles trouvés, lisibilité réelle (en-têtes GGUF). */
-export function inspectSharedModels() {
+export function inspectSharedModels({ force = false } = {}) {
+  if (!force && sharedCache.data && Date.now() - sharedCache.at < 5000) return sharedCache.data;
   const ns = mountNamespaceInfo();
   const roots = [];
   const models = [];
@@ -231,7 +234,7 @@ export function inspectSharedModels() {
       ? 'Dossiers introuvables ou illisibles : vérifie que le clone MobiInfer est installé (com.mobiinfer.demo.dev).'
       : 'Le processus n\'est pas dans le namespace de montage global (nsenter -t 1 -m / su -mm requis) : /data/user/0 des autres apps est masqué.';
   }
-  return {
+  const result = {
     ok: accessible,
     accessible,
     mountNamespace: ns,
@@ -241,6 +244,12 @@ export function inspectSharedModels() {
     note: 'Lecture directe root des poids du clone MobiInfer sur le même disque /data : aucune copie, aucun espace disque consommé.',
     at: Date.now(),
   };
+  sharedCache = { at: Date.now(), data: result };
+  return result;
+}
+
+export function clearSharedModelsCache() {
+  sharedCache = { at: 0, data: null };
 }
 
 export function summarizeSharedModels(info = inspectSharedModels()) {

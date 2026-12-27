@@ -119,10 +119,10 @@ class MainActivity : Activity() {
         val openBtn = Button(this).apply {
             text = "Ouvrir"
             setOnClickListener {
-                val u = normalize(urlInput.text.toString())
-                prefs.edit().putString("url", u).apply()
+                val base = normalize(urlInput.text.toString())
+                prefs.edit().putString("url", base).apply()
                 this@MainActivity.overlay.visibility = View.GONE
-                web.loadUrl(u)
+                web.loadUrl(withLocalToken(base))
             }
         }
         overlay.addView(title)
@@ -132,7 +132,8 @@ class MainActivity : Activity() {
         root.addView(overlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         setContentView(root)
 
-        val startUrl = normalize(intent?.getStringExtra("url") ?: prefs.getString("url", "http://127.0.0.1:4317") ?: "http://127.0.0.1:4317")
+        val startBase = normalize(intent?.getStringExtra("url") ?: prefs.getString("url", "http://127.0.0.1:4317") ?: "http://127.0.0.1:4317")
+        val startUrl = withLocalToken(startBase)
         lastUrl = startUrl
         try {
             startForegroundService(Intent(this, BridgeService::class.java))
@@ -147,6 +148,15 @@ class MainActivity : Activity() {
         var u = raw.trim()
         if (!u.startsWith("http://") && !u.startsWith("https://")) u = "http://$u"
         return u.trimEnd('/')
+    }
+
+    /** Ajoute le jeton d'installation au backend local (127.0.0.1:4317) uniquement. */
+    private fun withLocalToken(base: String): String {
+        val local = base.startsWith("http://127.0.0.1:4317") || base.startsWith("http://localhost:4317")
+        if (!local) return base
+        val token = BridgeService.getOrCreateToken(this)
+        val sep = if (base.contains('?')) "&" else "?"
+        return "$base${sep}token=$token"
     }
 
     private fun showOverlay() {
