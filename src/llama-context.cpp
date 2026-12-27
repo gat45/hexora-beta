@@ -2817,10 +2817,12 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     }
 
     struct kv_stream_cb_ctx {
-        llama_kv_cache *                 kv      = nullptr;
-        ggml_backend_sched_eval_callback prev_cb = nullptr;
-        void *                           prev_ud = nullptr;
-        llama_moe::step_result *         step    = nullptr;
+        llama_kv_cache *                 kv        = nullptr;
+        ggml_backend_sched_eval_callback prev_cb   = nullptr;
+        void *                           prev_ud   = nullptr;
+        llama_moe::step_result *         step      = nullptr;
+        bool                             trace_q40 = false;
+        int                              limit     = 0;
     };
     struct kv_stream_hook_guard {
         ggml_backend_sched_t             sched   = nullptr;
@@ -2879,6 +2881,38 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         };
         if (ctx && ctx->kv && ctx->kv->stream_has_io_error()) {
             return finish_answer(false, true);
+        }
+        // HX40 TOP (07 §5.2) : capture les 8 experts produits par le routeur avant leur
+        // lecture par MoE. Actif uniquement si HEXORA_TRACE_TOP8=1 et Qwen4exp.
+        if (t && ctx && ctx->trace_q40 && ctx->step) {
+            constexpr char hx[] = "ffn_moe_topk-";
+            int32_t layer = -1;
+            if (std::strncmp(t->name, hx, sizeof(hx) - 1) == 0 &&
+                parse_layer_suffix(t->name + sizeof(hx) - 1, layer)) {
+                if (ask) return finish_answer(true);
+                const auto epoch = (unsigned long long) ctx->step->epoch;
+                const auto rows = (long long) t->ne[1];
+                if (layer >= 40 || t->type != GGML_TYPE_I32 ||
+                    t->ne[0] != 8 || rows <= 0 || t->ne[2] != 1 || t->ne[3] != 1 ||
+                    t->nb[0] != sizeof(int32_t) || t->nb[1] < 8 * sizeof(int32_t)) {
+                    LLAMA_LOG_ERROR("HX40 SHAPE epoch=%llu layer=%d\n", epoch, layer);
+                    return finish_answer(true);
+                }
+                for (long long r = 0; r < rows; ++r) {
+                    int32_t x[8];
+                    ggml_backend_tensor_get(t, x, size_t(r) * t->nb[1], sizeof(x));
+                    int bad = -1;
+                    for (int k = 0; k < 8; ++k) {
+                        if (x[k] < 0 || x[k] >= ctx->limit) { bad = k; break; }
+                    }
+                    LLAMA_LOG_ERROR("HX40 TOP epoch=%llu layer=%d rows=%lld row=%lld "
+                        "ids=%d,%d,%d,%d,%d,%d,%d,%d rank=%d id=%d limit=%d\n",
+                        epoch, layer, rows, r,
+                        x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7],
+                        bad, bad < 0 ? 0 : x[bad], ctx->limit);
+                }
+                return finish_answer(true);
+            }
         }
         if (t && ctx && ctx->kv) {
             int32_t il = -1;
@@ -2962,8 +2996,13 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     auto * step = moe_slots ? moe_step_ledger.begin() : nullptr;
     GGML_ASSERT(!moe_slots || step != nullptr);
     kv_stream_cb_ctx stream_cb_ctx{ streaming ? stream_kv : nullptr, active_cb, active_cb_ud, step };
+    const char * flag40 = std::getenv("HEXORA_TRACE_TOP8");
+    stream_cb_ctx.limit = int(model.hparams.n_expert);
+    stream_cb_ctx.trace_q40 = step && model.arch == LLM_ARCH_QWEN4EXP &&
+        stream_cb_ctx.limit > 0 && flag40 && std::strcmp(flag40, "1") == 0 &&
+        (!active_cb || active_cb == q4_target_split_fence);
     kv_stream_hook_guard stream_guard;
-    if (streaming || (step && active_cb)) {
+    if (streaming || (step && active_cb) || stream_cb_ctx.trace_q40) {
         stream_guard.install(sched.get(), stream_cb_ctx.kv, kv_stream_eval_cb, &stream_cb_ctx, active_cb, active_cb_ud);
     } else if (q4_fence_override) {
         ggml_backend_sched_set_eval_callback(sched.get(), active_cb, active_cb_ud);
