@@ -378,8 +378,11 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     const emit = sseStart(res);
     const ac = new AbortController();
     res.on('close', () => { if (!res.writableEnded) ac.abort(); });
-    await fn(emit, ac.signal);
-    sseEnd(res);
+    try {
+      await fn(emit, ac.signal);
+    } finally {
+      sseEnd(res);
+    }
   };
   const msgMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/messages$/);
   if (method === 'POST' && msgMatch) {

@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Handler
@@ -168,6 +170,8 @@ class BridgeService : Service() {
                 method == "POST" && path == "/oem/listen" -> text = oemListen(args.optLong("timeout_ms", 12000), args.optString("language", "fr-FR"))
                 method == "POST" && path == "/oem/boost" -> text = oemBoost(args.optBoolean("enable", true))
                 method == "POST" && path == "/oem/overlay" -> text = oemOverlay(args.optBoolean("enable", true))
+                (method == "GET" || method == "POST") && path == "/oem/clipboard/get" -> text = oemClipboardGet()
+                method == "POST" && path == "/oem/clipboard/set" -> text = oemClipboardSet(args.optString("text", ""))
                 else -> { status = "404 Not Found"; text = "endpoint inconnu" }
             }
             val bytes = text.toByteArray(Charsets.UTF_8)
@@ -360,6 +364,27 @@ class BridgeService : Service() {
         }
     }
 
+    private fun oemClipboardGet(): String {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return "ClipboardManager indisponible"
+        val clip = cm.primaryClip ?: return "(presse-papiers vide)"
+        val sb = StringBuilder()
+        for (i in 0 until clip.itemCount) {
+            val t = try { clip.getItemAt(i).coerceToText(this)?.toString() ?: "" } catch (_: Exception) { "" }
+            if (t.isNotEmpty()) { if (sb.isNotEmpty()) sb.append('\n'); sb.append(t) }
+        }
+        return if (sb.isEmpty()) "(presse-papiers vide)" else sb.toString()
+    }
+
+    private fun oemClipboardSet(text: String): String {
+        val cm = getSystemService(ClipboardManager::class.java) ?: return "ClipboardManager indisponible"
+        return try {
+            cm.setPrimaryClip(ClipData.newPlainText("Hexora", text))
+            "Presse-papiers mis a jour."
+        } catch (e: Exception) {
+            "Erreur presse-papiers : ${e.message}"
+        }
+    }
+
     // ---------- STT natif (SpeechRecognizer) + boost performance ----------
     private fun oemListen(timeoutMs: Long, language: String): String {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -440,11 +465,14 @@ class BridgeService : Service() {
             val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
             val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return "image illisible"
             val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
-            val input = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
-            val res = com.google.android.gms.tasks.Tasks.await(recognizer.process(input), 25, TimeUnit.SECONDS)
-            try { recognizer.close() } catch (_: Exception) {}
-            val text = res.text.trim()
-            if (text.isEmpty()) "(aucun texte reconnu)" else text
+            try {
+                val input = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
+                val res = com.google.android.gms.tasks.Tasks.await(recognizer.process(input), 25, TimeUnit.SECONDS)
+                val text = res.text.trim()
+                if (text.isEmpty()) "(aucun texte reconnu)" else text
+            } finally {
+                try { recognizer.close() } catch (_: Exception) {}
+            }
         } catch (e: Exception) {
             "Erreur OCR : ${e.javaClass.simpleName}: ${e.message}"
         }

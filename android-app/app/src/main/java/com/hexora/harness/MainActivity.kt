@@ -173,7 +173,11 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        web.destroy()
+        try { filePathCallback?.onReceiveValue(null) } catch (_: Exception) {}
+        filePathCallback = null
+        try { web.stopLoading() } catch (_: Exception) {}
+        try { (web.parent as? ViewGroup)?.removeView(web) } catch (_: Exception) {}
+        try { web.destroy() } catch (_: Exception) {}
         super.onDestroy()
     }
 }

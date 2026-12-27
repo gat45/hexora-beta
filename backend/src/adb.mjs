@@ -175,7 +175,7 @@ export class Adb {
   /** Arbre d'accessibilite simplifie : [{index,text,desc,id,clickable,bounds,center}] */
   async uiTree() {
     await this.run(['shell', 'uiautomator dump /sdcard/hexora_ui.xml'], { timeout: 15000 }).catch(() => '');
-    const xml = await this.run(['exec-out', 'cat /sdcard/hexora_ui.xml'], { timeout: 15000 });
+    const xml = await this.run(['exec-out', 'cat', '/sdcard/hexora_ui.xml'], { timeout: 15000 });
     const nodes = [];
     const re = /<node\b([^>]*)\/?>/g;
     let m;
@@ -262,10 +262,18 @@ export class Adb {
   }
 
   async clipboardGet() {
+    if (this.bridge) {
+      try {
+        return (await this.bridgePost('/oem/clipboard/get', {}, 8000)).trim();
+      } catch (e) {
+        return `presse-papiers indisponible : ${e.message}`;
+      }
+    }
     return (await this.shell('cmd clipboard get-primary-clip')).trim();
   }
 
   async clipboardSet(text) {
+    if (this.bridge) return this.bridgePost('/oem/clipboard/set', { text: String(text) }, 8000);
     return this.shell(`cmd clipboard set-primary-clip ${shq(text)}`);
   }
 
