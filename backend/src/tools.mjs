@@ -181,6 +181,22 @@ export class ToolRegistry {
     });
 
     this.register({
+      id: 'tool_docs',
+      description: 'Documentation complete d\'un outil (parametres, type, confirmation). A appeler pour obtenir les details d\'un outil avant de l\'utiliser.',
+      kind: 'diagnostic',
+      confirm: false,
+      params: { tool_id: { type: 'string', description: 'Identifiant de l\'outil', required: true } },
+      execute: async ({ tool_id }) => {
+        const t = this.get(String(tool_id));
+        if (!t) return `Outil inconnu : ${tool_id}`;
+        const params = Object.entries(t.params || {})
+          .map(([k, v]) => `- ${k} (${v.type || 'string'}${v.required ? ', requis' : ''}) : ${v.description || ''}`)
+          .join('\n');
+        return `${t.id}\n${t.description}\nType : ${t.kind}${t.confirm ? ' — confirmation utilisateur requise' : ''}\nParametres :\n${params || '(aucun)'}`;
+      },
+    });
+
+    this.register({
       id: 'android_ui',
       description: 'Lit l\'arbre d\'accessibilite de l\'ecran Android courant (textes, descriptions, ids, coordonnees). A utiliser avant de taper. Retourne un JSON compact.',
       kind: 'device-read',

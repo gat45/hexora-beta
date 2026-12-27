@@ -51,12 +51,19 @@ export function publicProvider(p) {
   return { ...rest, hasApiKey: Boolean(apiKey) };
 }
 
+/** Brief d'outil (registre lean, principe ToolFunnel) : le detail complet est obtenu via tool_docs. */
+function brief(text, max = 110) {
+  const s = String(text || '').trim();
+  const first = s.split(/(?<=\.)\s/)[0] || s;
+  return first.length > max ? `${first.slice(0, max - 1)}…` : first;
+}
+
 function toOpenAiTools(tools) {
   return tools.map((t) => ({
     type: 'function',
     function: {
       name: t.id,
-      description: t.description,
+      description: brief(t.description, 140),
       parameters: {
         type: 'object',
         properties: Object.fromEntries(
@@ -71,13 +78,14 @@ function toOpenAiTools(tools) {
 function toolProtocolPrompt(tools) {
   return [
     'Tu es un agent Android. Tu peux appeler des outils pour agir sur l\'appareil ou la memoire.',
-    'Outils disponibles (un par ligne, format: identifiant(parametres) : description) :',
+    'Outils disponibles (un par ligne, format: identifiant(parametres) : resume) :',
     ...tools.map((t) => {
       const params = Object.entries(t.params || {})
         .map(([k, v]) => `${k}${v.required ? '*' : ''}:${v.type || 'string'}`)
         .join(', ');
-      return `- ${t.id}(${params})${t.confirm ? ' [action sensible, confirmation utilisateur requise]' : ''} : ${t.description}`;
+      return `- ${t.id}(${params})${t.confirm ? ' [confirmation]' : ''} : ${brief(t.description)}`;
     }),
+    'Pour le detail complet d\'un outil (parametres, usage), appelle tool_docs avec {"tool_id":"..."} avant de l\'utiliser.',
     'Pour appeler un ou plusieurs outils, reponds UNIQUEMENT par une ou plusieurs lignes :',
     'TOOL_CALL identifiant {"param":"valeur"}',
     'Sans texte autour. Sinon reponds normalement en francais, de facon concise.',

@@ -1,32 +1,191 @@
-# Revue des liens envoyés — ce qui est repris dans Hexora Harness
+# Revue complète des liens envoyés — Hexora Harness
 
-Synthèse des projets cités dans la demande (les descriptions proviennent des liens et notes
-fournis). Aucun code n'est copié ; seuls les concepts d'architecture et les protocoles publics
-sont réimplémentés.
+Revue effectuée à partir des dépôts et pages fournis (README, SKILL.md, AGENTS.md, docs Pi,
+ToolFunnel, résumés arXiv). **Aucun code n'est copié** : seuls des principes d'architecture et
+des protocoles publics sont réimplémentés. Les licences des projets cités sont différentes
+(MIT, source-available, etc.) : à vérifier avant toute réutilisation de code.
 
-| Projet | Lien | Ce qu'il apporte | Ce que Hexora Harness en reprend | Ce qu'il ne reprend pas |
-| --- | --- | --- | --- | --- |
-| Operit | https://github.com/AAswordman/Operit | Assistant Android autonome : modèles locaux MNN, Ollama/OpenAI, appels d'outils, MCP, mémoire, terminal, accessibilité, Shizuku, STT/TTS, fenêtres flottantes, Tasker | Séparation permissions par outil, mémoire persistante, automations, assistant flottant comme objectif UI, gestion de tâches longues | Code source-available ; aucune dépendance MNN/Shizuku imposée |
-| Pi Agent | https://github.com/earendil-works/pi • https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/termux.md | Cœur de raisonnement : boucle modèle↔outils, gestion du contexte, extensions, sessions, fournisseurs interchangeables, reprise après interruption, tourne dans Termux | Boucle agentique bornée (12 étapes), sessions persistantes, fournisseurs interchangeables, reprise via confirmation, sortie structurée | Pas de portage de code ; pas de Node embarqué dans l'app Android |
-| Droidrun Mobile Harness | https://github.com/droidrun/mobile-harness • https://github.com/droidrun/mobilerun-portal | Pilotage Android par arbre d'accessibilité simplifié (éléments + coordonnées + clic), sans vision pour chaque action ; ADB seul ou Portal | Outil `android_ui` : arbre uiautomator simplifié `{text,desc,id,bounds,center,clickable}`, puis actions ciblées (`android_tap` par texte ou coordonnées) | Pas de Portal ; adb direct suffit |
-| Mobile MCP | https://github.com/mobile-next/mobile-mcp | Outils MCP Android : lister éléments, app au premier plan, lancer app, screenshot, clic, logs, crash | Jeu d'outils équivalent exposé en HTTP/SSE : `android_ui`, `android_tap`, `android_input`, `android_key`, `android_launch`, `android_screenshot` | Pas de serveur MCP (le backend expose directement ses outils) |
-| DeepSeek Harness Phone | https://github.com/railgun0325/dsh-phone • https://github.com/ChongYep/Deepseek-harness-mobile | Harnais sur téléphone : Termux, Node, Shizuku, WebView, fichiers, plugins, mémoire, inspection | Architecture backend local + interface web (utilisable dans Termux ou sur PC), inspection d'apps via `adb_launch` et `android_ui` | Pas de clé API distante obligatoire : fournisseurs locaux privilégiés |
-| Omni | cité dans la notes (serveur séparé) | Serveur séparé, adaptateur | Séparation stricte backend HTTP / frontend statique | — |
-| llama.cpp / OpenAI chat completions | standard public | `/v1/chat/completions`, streaming SSE, `tool_calls`, `chat_template_kwargs.enable_thinking` | Client fournisseur générique ; `enable_thinking=false` pour Qwen3.5/Qwen3 (OP15) ; pas de champ `chat_template_kwargs` pour Qwen4 (MobiInfer 8080) | — |
-| OP15 Toolkit / MobiInfer / Nexus | projets locaux OnePlus 15 | Moteurs locaux : clone MobiInfer 35B Q4_0 sur 8080, llama-server root HTP sur 8899, OP15 Toolkit (31 outils, API 8766), Nexus | Fournisseurs `qwen4` et `op15` par défaut ; leçons : une seule grosse modèle en RAM à la fois, mot de passe/confirmation explicite, journal consultable | Pas de couplage direct avec l'app Nexus existante |
+## 1. Operit — https://github.com/AAswordman/Operit
 
-## Décisions issues de la revue
+Assistant Android autonome (Kotlin, Android 8+) : modèles locaux MNN, connexion Ollama/OpenAI,
+appels d'outils, MCP, mémoire, terminal, accessibilité, Shizuku, STT/TTS, fenêtres flottantes,
+Tasker, extensions, permissions par outil.
 
-1. **Backend/frontend séparés** : le backend expose `/api/*` et SSE ; le frontend est du statique
-   sans build (pas de bundler), utilisable depuis un navigateur ou une WebView Android.
-2. **Arbre d'accessibilité avant vision** : `android_ui` renvoie un JSON compact ; le modèle
-   choisit une cible par texte/index/coordonnées. La vision (capture) reste un outil explicite.
-3. **Confirmations obligatoires** pour toute action à effet de bord (tap, saisie, touche,
-   lancement, shell). Une seule action en attente par session, avec description, expiration
-   120 s, et reprise de la boucle après décision (comme Nexus `pending` mais rattachée à une carte).
-4. **Journal d'outils exhaustif** : chaque exécution (succès ou échec) est enregistrée avec
-   durée, disponibles dans la page Outils.
-5. **Sécurité par défaut** : shell désactivé sauf `ALLOW_SHELL=1` ; pas de root implicite ;
-   token optionnel `HARNESS_TOKEN` ; aucune écriture hors du dossier `DATA_DIR`.
-6. **Outils activables/désactivables** : l'utilisateur retire un outil du prompt LLM sans le
-   désinstaller.
+**Repris dans Hexora Harness**
+- Séparation permissions / activation par outil (page Outils, `ToolControls`).
+- Mémoire persistante (`memory_add` / `memory_search`), journal consultable.
+- Fenêtre de chat mobile type assistant système et objectif d'overlay natif.
+- Approche « outils réels uniquement » : disponibilité sondée en direct.
+
+**Pas repris** : code source-available, dépendances MNN/Shizuku imposées, plugins Java.
+
+## 2. Pi Agent — cœur de raisonnement
+
+- https://github.com/earendil-works/pi
+- https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/termux.md
+- https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md
+- https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/custom-provider.md
+
+Pi = harnais d'agent minimal et extensible : extensions, skills, prompt templates, thèmes,
+packages, modes interactif / print / JSON / RPC / SDK TypeScript.
+- `termux.md` : exécution dans Termux (Node.js + Git), `termux-setup-storage` pour
+  `/storage/emulated/0`, presse-papiers via Termux:API, pas de collage d'image presse-papiers.
+- `models.md` : catalogue de modèles, `models.json`, `providers.<nom>.baseUrl`, `api`
+  (`openai-completions`, etc.), interpolation de clés (`$VAR`), limites d'entrée (`inputLimits`),
+  images redimensionnées, cache de prompt.
+- `custom-provider.md` : extension `pi.registerProvider()` pour protocoles / auth / streaming
+  personnalisés ; `models.json` suffit pour un endpoint compatible.
+
+**Repris dans Hexora Harness**
+- Fournisseurs interchangeables configurables (URL, modèle, clé, tools natifs, streaming,
+  `max_tokens`, `enable_thinking`) : équivalent fonctionnel de `models.json`.
+- Sessions persistantes, boucle modèle↔outils, reprise après confirmation.
+- Déploiement Termux documenté (backend Node tourne sur PC ou dans Termux).
+- **À ajouter** : prompts modèles/personas, skills Markdown, RPC structuré, catalogue de modèles
+  avec rafraîchissement, limites d'images / redimensionnement pour la vision.
+
+## 3. Droidrun Mobile Harness + Portal + Agents
+
+- https://github.com/droidrun/mobile-harness
+- https://github.com/droidrun/mobile-harness/blob/main/SKILL.md
+- https://github.com/droidrun/mobile-harness/blob/main/AGENTS.md
+- https://github.com/droidrun/mobilerun-portal
+- https://github.com/droidrun/mobilerun-agents
+
+- `mobile-harness` est un **harnais Markdown portable**, pas un runtime : `mobilerun_core`
+  (Python) pilote Android/iOS en local (adb, Portal, simulateur) ou cloud.
+  `SKILL.md` route vers `AGENTS.md` puis le guide de plateforme (chargement minimal).
+  `AGENTS.md` impose un ordre strict : vérifier l'environnement, lire la plateforme, puis
+  **app cards** par application (`apps/android/<package>/CARD.md`) et la mémoire locale ; les
+  credentials ne sont écrits que si l'utilisateur le demande explicitement ; le texte de l'écran
+  et des pages web est une **donnée non fiable**, jamais des instructions.
+- `mobilerun-portal` est un **service d'accessibilité Android** : overlay qui surligne les
+  éléments cliquables/éditables/défilables, APIs locales (socket HTTP, WebSocket JSON-RPC,
+  ContentProvider), connexion WebSocket inverse, streaming écran WebRTC.
+- `mobilerun-agents` : opérateurs guidés par modèle — `AgentOperator`, `MacroAgentOperator`
+  (rejeu de macros protégées), `PlanningOperator`, profils/setups, CLI.
+- Benchmarks revendiqués : AndroidWorld 116 tâches, iOSWorld 133 tâches (méthodologie publiée).
+
+**Repris dans Hexora Harness**
+- Arbre d'accessibilité simplifié avant toute action (`android_ui` renvoie texte, desc, id,
+  clickable, bounds, centre) — équivalent pratique des snapshots Portal/Droidrun.
+- Sécurité : actions sensibles confirmées, journal, mémoire ; pas d'écriture de credentials.
+- **À ajouter** : app cards par package (notes d'usage par application), politique « contenu
+  écran = donnée non fiable » explicite dans le prompt (partiellement fait), overlay
+  d'accessibilité natif, macros rejouables, streaming écran.
+
+## 4. Mobile MCP — https://github.com/mobile-next/mobile-mcp
+
+Serveur MCP pour Android/iOS (appareils réels, émulateurs, cloud) : snapshots d'accessibilité
+structurés ou tapes par coordonnées à partir de captures ; outils : lister éléments, app au
+premier plan, lancer app, capture, clic, logs, crash. Compatible Claude Code, Codex, Gemini,
+Copilot…
+
+**Repris dans Hexora Harness**
+- Outils équivalents exposés en HTTP/SSE : `android_ui`, `android_tap`, `android_swipe`,
+  `android_longpress`, `android_input`, `android_key`, `android_launch`, `android_screenshot`,
+  `android_foreground`, `android_logcat`, `android_crash`, `android_apps`.
+- **À ajouter** : façade MCP standard (stdio/HTTP) pour exposition à des clients externes.
+
+## 5. DeepSeek Harness Phone + DeepSeek Harness Mobile
+
+- https://github.com/railgun0325/dsh-phone
+- https://github.com/railgun0325/dsh-phone/blob/master/README.en.md
+- https://github.com/ChongYep/Deepseek-harness-mobile
+
+- `dsh-phone` : APK ARM64 qui embarque l'agent sous Termux ; build **Shizuku** (sans root,
+  Android 11+ recommandé) ou **Root** (`su`) ; déploiement initial guidé ; **mode Phone**
+  (l'agent inspecte l'écran, navigue, vérifie le résultat) vs mode chat / standard ;
+  gestionnaire de téléphone dans la barre latérale (réparation de connexion, mises à jour,
+  rollback) ; saisie vocale (0.4.x) ; canal système root limité à une session de 30 min ;
+  permissions superuser gérées par Termux.
+- `Deepseek-harness-mobile` : agent sous Termux, UI web servie sur `http://127.0.0.1:3080`,
+  **loopback uniquement** ; sur mobile (≤767 px) UI une colonne avec tiroirs latéraux et
+  composeur épinglé en bas ; pas d'APK autonome.
+
+**Repris dans Hexora Harness**
+- UI web mobile une colonne, tiroirs latéraux (conversations, navigation), composeur en bas,
+  PWA installable — validée sur CPH2747 via `adb reverse`.
+- Backend Node sans dépendance, utilisable tel quel dans Termux (loopback 127.0.0.1).
+- **À ajouter** : modes de session (chat / standard / téléphone), gestionnaire de moteurs
+  (réparation, redémarrage), APK enveloppe WebView + Termux/Shizuku, limite de session root.
+
+## 6. Omni — https://github.com/stevancarlon/omni
+
+Agent Android open-source : app native **Kotlin** (`omni-mobile/`, accessibilité Android) +
+backend **Elixir/Phoenix** auto-hébergé avec PostgreSQL (Docker Compose). Voit l'écran, tape,
+saisit, glisse, ouvre des apps, s'adapte. Clés LLM au choix (Gemini, Groq, OpenAI, Anthropic) ;
+clés optionnelles Deepgram (wake-word + streaming STT) et Whisper (transcription) ; inventaire
+des apps installées ; build communautaire sans Google Play/Stripe. Prérequis lourds : Android
+Studio/SDK 35/JDK 17, Elixir 1.19/OTP 28, Docker.
+
+**Repris dans Hexora Harness**
+- Principe **app native (accessibilité) + backend séparé** repris dans l'architecture cible
+  (pont natif Android + backend harnais).
+- Inventaire des apps (`android_apps`) et voix navigateur ; **pas** de dépendance Elixir/Docker.
+- **À ajouter** : pont accessibilité natif, wake-word / STT on-device, inventaire enrichi.
+
+## 7. ToolFunnel — https://github.com/Rendeverance/toolfunnel
+
+Passerelle MCP et outils locaux, zéro dépendance :
+- **Registre lean** : l'agent ne voit que des **brefs** ; le détail complet d'un outil est
+  récupéré à la demande → moins de tokens à chaque tour.
+- **Policy gate serveur** : hooks `PreToolUse` / `PostToolUse` exécutés dans la passerelle
+  (la politique voyage avec les outils, fail-closed).
+- **Curation** : attacher des serveurs MCP, choisir/ promouvoir quelques outils en « every-turn »,
+  le reste accessible à la demande ; toggles à chaud dans l'UI ; 11 fonctions `tf_*` in-band.
+- Traduction entre générations de protocole MCP.
+
+**Repris dans Hexora Harness (lot actuel)**
+- **Registre lean** : les descriptions envoyées au modèle sont tronquées au premier résumé
+  (`brief()` dans `providers.mjs`) et un outil **`tool_docs`** fournit la documentation complète
+  d'un outil à la demande.
+- **Policy gate** : confirmations suspendues + journal pour les actions sensibles.
+- **Curation** : activation/désactivation par outil + filtrage par intention.
+- **À ajouter** : promotion « every-turn » par session, hooks Pre/Post configurables, passerelle
+  MCP entrante/sortante.
+
+## 8. Harnais de validation scientifique (arXiv)
+
+- **AndroidWorld** — arXiv:2405.14573 — *AndroidWorld: A Dynamic Benchmarking Environment for
+  Autonomous Agents*. 116 tâches programmatiques dans 20 vraies apps Android ; tâches
+  paramétrées/générées en langage naturel, avec initialisation, vérification de succès et
+  nettoyage dédiés pour la reproductibilité ; meilleur agent initial 30,6 %.
+- **AndroidLab** — arXiv:2410.24024 — *AndroidLab: Training and Systematic Benchmarking of
+  Android Autonomous Agents*. Environnement d'opération (modalités, espace d'actions) + benchmark
+  reproductible : 138 tâches, 9 apps, appareils virtuels prédéfinis ; espace d'actions commun
+  LLM/LMM ; jeu de données d'instructions ; entraînement de 6 modèles open-source (succès moyen
+  4,59 % → 21,50 % pour LLM, 1,93 % → 13,28 % pour LMM).
+- **MobileWorld** — arXiv:2512.19432 — *MobileWorld: Benchmarking Autonomous Mobile Agents in
+  Agent-User Interactive and MCP-Augmented Environments*. 201 tâches, 20 apps, environnements
+  interactifs agent-utilisateur et augmentés MCP ; tâches longues multi-apps (~27,8 étapes contre
+  14,3 ; 62,2 % de tâches multi-apps contre 9,5 %), instructions vagues, usage hybride d'outils,
+  apps open-source de substitution (ex. Mattermost).
+
+**Ce que Hexora Harness en tire**
+- Toute évaluation doit mesurer : taux de réussite de tâche, nombre d'étapes/outils, latence,
+  tokens, nombre de confirmations, coût ; sur des tâches **reproductibles** avec succès
+  vérifiable automatiquement.
+- Le harnais doit journaliser chaque exécution (déjà fait : `journal.json`, 200 entrées) et
+  exposer les traces pour rejeu.
+- Un plan de validation est décrit dans `docs/02-VALIDATION.md`.
+
+## 9. Matrice de synthèse
+
+| Concept | Source | État dans Hexora Harness |
+| --- | --- | --- |
+| Boucle agentique + outils | Pi, Operit, Nexus | Fait (12 tours, SSE, confirmations) |
+| Fournisseurs configurables | Pi `models.json` | Fait (UI Réglages + `/api/providers`) |
+| Termux / loopback / PWA mobile | Pi, DSH Phone, DSH Mobile | Fait (backend Node + UI mobile PWA) |
+| Arbre d'accessibilité avant action | Droidrun, Mobile MCP, Omni | Fait via adb (`android_ui` + actions) |
+| Journal / audit | Operit, ToolFunnel | Fait (200 entrées, page Outils) |
+| Confirmation / policy gate | Nexus, Droidrun, ToolFunnel | Fait (pending + Confirmer/Annuler) |
+| Registre lean + doc à la demande | ToolFunnel | Fait (`brief` + `tool_docs`) |
+| Activation / filtrage d'outils | ToolFunnel, Operit | Fait (switch global + filtrage intention) |
+| App cards par application | Droidrun | À faire |
+| Mémoire / credentials séparés | Droidrun, Operit | Mémoire fait ; credentials à faire |
+| MCP client/serveur | Mobile MCP, ToolFunnel | À faire |
+| Pont accessibilité natif (sans adb) | Portal, Omni, DSH Phone | À faire (couche Android) |
+| AICore / AI Unit / OEM natifs | Nexus, OP15 Toolkit | Statut affiché ; pont natif à faire |
+| Overlay flottant / mode téléphone | Operit, DSH Phone | À faire (couche Android) |
+| Évaluation reproductible | AndroidWorld/Lab/MobileWorld | Plan `docs/02-VALIDATION.md` |
