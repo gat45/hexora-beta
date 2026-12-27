@@ -1099,6 +1099,90 @@ static void test_buft_get_alloc_size_n_does_not_allocate() {
     GGML_ASSERT(x[1]->data == nullptr);
 }
 
+// Test adverse (recupere de htp-npu-runtime/ab-wt, adapte au realloc force) :
+// graphe A reserve, graphe B avec memes compteurs/tailles mais durees de vie
+// differentes. Sans empreinte d'identite, le plan de A est reutilise pour B et
+// m0/m1 (vivants ensemble) partagent le meme slot. Avec le correctif, le mismatch
+// d'empreinte force un realloc : m0 et m1 ne se chevauchent plus.
+static void test_adversarial_topology_change() {
+    dummy_backend backend = dummy_backend_init(SIZE_MAX);
+    ggml_gallocr_ptr galloc;
+
+    // Graphe A (reservation) : n1 consomme n0 (n0 meurt a pos1), n2 independant.
+    {
+        auto [ctx, graph, ctx_ptr] = make_context();
+        ggml_tensor * x[5];
+        for (int i = 0; i < 5; i++) x[i] = make_input_with_size(ctx, 16);
+        ggml_tensor * n0 = ggml_add(ctx, x[0], x[1]);   // pos0
+        ggml_tensor * n1 = ggml_mul(ctx, n0, x[2]);     // pos1 (reutilise n0)
+        ggml_tensor * n2 = ggml_add(ctx, x[3], x[4]);   // pos2
+        assign_names(ctx);
+        ggml_set_output(n2);
+        ggml_build_forward_expand(graph, n0);
+        ggml_build_forward_expand(graph, n1);
+        ggml_build_forward_expand(graph, n2);
+        GGML_ASSERT(graph->n_nodes == 3);
+        GGML_ASSERT(graph->n_leafs == 5);
+        int ids[3] = { 0, 0, 0 };
+        int lids[5] = { 0, 0, 0, 0, 0 };
+        galloc = ggml_gallocr_ptr(ggml_gallocr_new(&backend.buffer_type));
+        GGML_ASSERT(ggml_gallocr_reserve_n(galloc.get(), graph, ids, lids));
+    }
+
+    // Graphe B (calcul) : memes compteurs/tailles, mais m0 reste vivant jusqu'a pos2.
+    {
+        auto [ctx, graph, ctx_ptr] = make_context();
+        ggml_tensor * y[5];
+        for (int i = 0; i < 5; i++) y[i] = make_input_with_size(ctx, 16);
+        ggml_tensor * m0 = ggml_add(ctx, y[0], y[1]);   // pos0 (vivant jusqu'a pos2)
+        ggml_tensor * m1 = ggml_mul(ctx, y[2], y[3]);   // pos1 (ne consomme pas m0)
+        ggml_tensor * m2 = ggml_add(ctx, m0, y[4]);     // pos2 (consomme m0)
+        assign_names(ctx);
+        ggml_set_output(m2);
+        ggml_build_forward_expand(graph, m0);
+        ggml_build_forward_expand(graph, m1);
+        ggml_build_forward_expand(graph, m2);
+        GGML_ASSERT(graph->n_nodes == 3);
+        GGML_ASSERT(graph->n_leafs == 5);
+
+        bool result = ggml_gallocr_alloc_graph(galloc.get(), graph);
+        GGML_ASSERT(result);
+        ggml_tensor * n0 = ggml_graph_node(graph, 0);
+        ggml_tensor * n1 = ggml_graph_node(graph, 1);
+        ggml_tensor * n2 = ggml_graph_node(graph, 2);
+
+        bool m0_alive_at_pos1 = false;
+        for (int s = 0; s < GGML_MAX_SRC; s++) {
+            if (n2->src[s] == n0) m0_alive_at_pos1 = true;
+        }
+        GGML_ASSERT(m0_alive_at_pos1);
+        // Le realloc force par le mismatch d'empreinte change le plan : pas de
+        // chevauchement entre deux tenseurs simultanement vivants.
+        GGML_ASSERT(n0->data != n1->data);
+        GGML_ASSERT(!memory_overlap(n0, n1));
+    }
+
+    // Non-regression : un graphe identique a celui du plan ne declenche rien.
+    {
+        auto [ctx, graph, ctx_ptr] = make_context();
+        ggml_tensor * x[5];
+        for (int i = 0; i < 5; i++) x[i] = make_input_with_size(ctx, 16);
+        ggml_tensor * n0 = ggml_add(ctx, x[0], x[1]);
+        ggml_tensor * n1 = ggml_mul(ctx, n0, x[2]);
+        ggml_tensor * n2 = ggml_add(ctx, x[3], x[4]);
+        assign_names(ctx);
+        ggml_set_output(n2);
+        ggml_build_forward_expand(graph, n0);
+        ggml_build_forward_expand(graph, n1);
+        ggml_build_forward_expand(graph, n2);
+        int ids[3] = { 0, 0, 0 };
+        int lids[5] = { 0, 0, 0, 0, 0 };
+        GGML_ASSERT(ggml_gallocr_reserve_n(galloc.get(), graph, ids, lids));
+        GGML_ASSERT(ggml_gallocr_alloc_graph(galloc.get(), graph));
+        GGML_ASSERT(ggml_gallocr_debug_mismatch_count(galloc.get()) == 0);
+    }
+}
+
 static void run(const char * name, void (*f)()) {
     printf("%s ", name);
     fflush(stdout);
@@ -1139,5 +1223,6 @@ int main() {
     run("test_buft_get_alloc_size_n_custom_override", test_buft_get_alloc_size_n_custom_override);
     run("test_buft_get_alloc_size_n_custom_override_ctx_size", test_buft_get_alloc_size_n_custom_override_ctx_size);
     run("test_buft_get_alloc_size_n_does_not_allocate", test_buft_get_alloc_size_n_does_not_allocate);
+    run("test_adversarial_topology_change", test_adversarial_topology_change);
     return 0;
 }
