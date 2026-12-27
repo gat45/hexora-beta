@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JsonStore } from './store.mjs';
 import { Adb } from './adb.mjs';
-import { ToolRegistry } from './tools.mjs';
+import { ToolRegistry, BUILTIN_APP_CARDS } from './tools.mjs';
 import { Agent } from './agent.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
 
@@ -100,6 +100,17 @@ export function createHarness(options = {}) {
       const url = new URL(req.url, 'http://localhost');
       const pathname = decodeURIComponent(url.pathname);
       const method = req.method || 'GET';
+
+      if (pathname === '/mcp') {
+        if (token) {
+          const auth = req.headers.authorization || '';
+          const supplied = auth.startsWith('Bearer ') ? auth.slice(7).trim() : (url.searchParams.get('token') || '');
+          if (supplied !== token) return sendJson(res, 401, { error: 'token requis' });
+        }
+        if (method === 'GET') return sendJson(res, 200, { name: 'hexora-harness', mcp: 'streamable-http', endpoint: '/mcp', protocol: 'JSON-RPC 2.0' });
+        if (method !== 'POST') return sendJson(res, 405, { error: 'POST JSON-RPC attendu' });
+        return await handleMcp(req, res, { tools });
+      }
 
       if (pathname.startsWith('/api/')) {
         if (token) {
@@ -361,15 +372,44 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   const toolMatch = pathname.match(/^\/api\/tools\/([A-Za-z0-9_-]+)$/);
   if (method === 'POST' && toolMatch) {
     const body = await readJson(req);
-    return tools.setEnabled(toolMatch[1], body.enabled !== false)
-      ? sendJson(res, 200, { ok: true })
-      : sendJson(res, 404, { error: 'outil inconnu' });
+    let ok = false;
+    if (body.enabled !== undefined) ok = tools.setEnabled(toolMatch[1], Boolean(body.enabled)) || ok;
+    if (body.pinned !== undefined) ok = tools.setPinned(toolMatch[1], Boolean(body.pinned)) || ok;
+    return ok ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: 'outil inconnu' });
   }
   if (method === 'GET' && pathname === '/api/tools/journal') {
     return sendJson(res, 200, tools.journal());
   }
   if (method === 'DELETE' && pathname === '/api/tools/journal') {
     tools.clearJournal();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // --- cartes d'applications (Droidrun app cards) ---
+  if (method === 'GET' && pathname === '/api/app-cards') {
+    const custom = store.read('app_cards', {});
+    const merged = {};
+    for (const [k, v] of Object.entries({ ...BUILTIN_APP_CARDS, ...custom })) {
+      merged[k] = { package: k, note: v, builtin: !(k in custom) && k in BUILTIN_APP_CARDS };
+    }
+    return sendJson(res, 200, Object.values(merged).sort((a, b) => a.package.localeCompare(b.package)));
+  }
+  if (method === 'POST' && pathname === '/api/app-cards') {
+    const body = await readJson(req);
+    const pkg = String(body.package || '').trim();
+    const note = String(body.note || '').trim();
+    if (!pkg || !note) return sendJson(res, 400, { error: 'package et note requis' });
+    const cards = store.read('app_cards', {});
+    cards[pkg] = note.slice(0, 2000);
+    store.write('app_cards', cards);
+    return sendJson(res, 201, { package: pkg, note: cards[pkg], builtin: false });
+  }
+  const cardMatch = pathname.match(/^\/api\/app-cards\/([^/]+)$/);
+  if (method === 'DELETE' && cardMatch) {
+    const pkg = decodeURIComponent(cardMatch[1]);
+    const cards = store.read('app_cards', {});
+    delete cards[pkg];
+    store.write('app_cards', cards);
     return sendJson(res, 200, { ok: true });
   }
 
@@ -398,6 +438,71 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   }
 
   return sendJson(res, 404, { error: `route inconnue : ${method} ${pathname}` });
+}
+
+/** Façade MCP (Streamable HTTP, JSON-RPC 2.0) : expose les outils du harnais aux clients MCP. */
+async function handleMcp(req, res, { tools }) {
+  let body;
+  try {
+    body = await readJson(req);
+  } catch (e) {
+    return sendJson(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+  }
+  const id = body?.id ?? null;
+  const method = body?.method;
+  const ok = (result) => sendJson(res, 200, { jsonrpc: '2.0', id, result });
+  const fail = (code, message) => sendJson(res, 200, { jsonrpc: '2.0', id, error: { code, message } });
+  if (method === 'notifications/initialized' || (id === null && method?.startsWith('notifications/'))) {
+    res.writeHead(202);
+    return res.end();
+  }
+  if (method === 'initialize') {
+    return ok({
+      protocolVersion: body.params?.protocolVersion || '2025-06-18',
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: 'hexora-harness', version: '1.0.0' },
+    });
+  }
+  if (method === 'ping') return ok({});
+  if (method === 'tools/list') {
+    const list = await tools.list();
+    return ok({
+      tools: list.filter((t) => t.enabled && t.available).map((t) => ({
+        name: t.id,
+        description: t.description + (t.confirm ? ' [confirmation requise : renvoyer avec __confirmed=true apres accord utilisateur]' : ''),
+        inputSchema: {
+          type: 'object',
+          properties: Object.fromEntries(
+            Object.entries(t.params || {}).map(([k, v]) => [k, { type: v.type || 'string', description: v.description || '' }]),
+          ),
+          required: Object.entries(t.params || {}).filter(([, v]) => v.required).map(([k]) => k),
+        },
+      })),
+    });
+  }
+  if (method === 'tools/call') {
+    const name = body.params?.name;
+    const args = body.params?.arguments && typeof body.params.arguments === 'object' ? body.params.arguments : {};
+    const tool = tools.get(name);
+    if (!tool) return fail(-32602, `Outil inconnu : ${name}`);
+    if (tool.confirm && args.__confirmed !== true) {
+      return ok({
+        content: [{
+          type: 'text',
+          text: `Confirmation requise pour ${name}. Renvoyer l'appel avec "__confirmed": true après accord explicite de l'utilisateur.`,
+        }],
+        isError: true,
+      });
+    }
+    const clean = { ...args };
+    delete clean.__confirmed;
+    const result = await tools.execute(name, clean, { mcp: true });
+    return ok({
+      content: [{ type: 'text', text: result.ok ? result.text : `ERREUR: ${result.text}` }],
+      isError: !result.ok,
+    });
+  }
+  return fail(-32601, `Methode non supportee : ${method}`);
 }
 
 /** Execute une automatisation tout de suite (cree une session dediee, retourne le resume). */

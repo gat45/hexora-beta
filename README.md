@@ -20,11 +20,14 @@ DeepSeek Harness Phone, Omni, ToolFunnel) et de l'expérience Nexus / OP15 / Mob
 - Agent loop (12 tours max), sessions persistantes, compaction du contexte (~24k caractères), mémoire injectée.
 - Fournisseurs OpenAI-compatibles : `qwen4` (8080, protocole texte `TOOL_CALL`, pas de `chat_template_kwargs`),
   `op15` (8899, SSE + tools natifs + `enable_thinking=false`), `custom` ; test de moteur (`/api/providers/:key/test`).
-- **31 outils** : mémoire, contrôle Android complet (UI, tap, swipe, appui long, saisie, touches, lancement,
+- **32 outils** : mémoire, contrôle Android complet (UI, tap, swipe, appui long, saisie, touches, lancement,
   apps, app au premier plan, presse-papiers, notifications, logcat, crash, infos appareil, matériel,
   fichiers lecture/écriture, contacts, calendrier, ouverture URL, capture écran), OP15 Toolkit (GET/POST/DELETE),
-  `device_shell` optionnel, `tool_docs` pour la documentation complète d'un outil.
-- Confirmations suspendues + reprise pour toute action sensible ; journal de 200 exécutions ; activation par outil.
+  `device_shell` optionnel, `tool_docs` (doc complète d'un outil), `app_card` (cartes d'usage par application).
+- Confirmations suspendues + reprise pour toute action sensible ; journal de 200 exécutions ; activation par outil ;
+  **épinglage** d'outils (toujours proposés au modèle) et **filtrage par intention** des outils proposés.
+- **Façade MCP** (`POST /mcp`, JSON-RPC 2.0 Streamable HTTP) : `initialize`, `tools/list`, `tools/call` —
+  expose les outils du harnais aux clients MCP (confirmation via `__confirmed: true`).
 - Régénérer / éditer un message ; plugins locaux (`plugins/*.mjs`) ; automatisations périodiques persistantes.
 - Pont adb avec détection automatique du bon binaire (évite le conflit de versions adb).
 - `/api/engines` : état live Qwen4, OP15, OP15 Toolkit, AICore/AI Unit (ponts natifs déclarés).
@@ -33,7 +36,8 @@ DeepSeek Harness Phone, Omni, ToolFunnel) et de l'expérience Nexus / OP15 / Mob
 - Chat streaming token par token, Markdown, Stop, Copier, Régénérer, Modifier un message.
 - Cartes d'outils avec rendu des captures écran, carte Confirmer / Annuler.
 - Dictée vocale (Web Speech Recognition) et lecture vocale des réponses (SpeechSynthesis).
-- Onglets Outils (groupés + switch + journal), Mémoire, Automatisations, Moteurs & IA.
+- Pièce jointe texte (📎, fichiers texte/JSON/code jusqu'à 20 000 caractères) envoyée au modèle ; **★ épingler** un outil dans la page Outils ; cartes d'applications éditables dans Mémoire.
+- Onglets Outils (groupés + switch + journal), Mémoire (souvenirs + cartes d'applications), Automatisations, Moteurs & IA.
 - Sélecteur moteur, réglages fournisseur + bouton « Tester le moteur ».
 - PWA `manifest.webmanifest` + icône, installable sur l'écran d'accueil.
 

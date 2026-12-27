@@ -216,6 +216,54 @@ test('agent : regenerer, editer et compacter le contexte', async () => {
   assert.match(built.at(-1).content, /reponse 59/);
 });
 
+test('outils : app_card, epinglage et filtrage par intention', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, dataDir: dir });
+  const builtin = await tools.execute('app_card', { package: 'com.android.settings' });
+  assert.equal(builtin.ok, true);
+  assert.match(builtin.text, /Parametres Android/);
+  const set = await tools.execute('app_card', { package: 'com.test.app', action: 'set', note: 'aller dans l\'onglet B' });
+  assert.equal(set.ok, true);
+  const got = await tools.execute('app_card', { package: 'com.test.app' });
+  assert.match(got.text, /onglet B/);
+
+  assert.equal(await tools.setPinned('memory_search', true), true);
+  const rows = await tools.list();
+  assert.equal(rows.find((r) => r.id === 'memory_search').pinned, true);
+  const selected = await tools.availableForModel('liste les outils disponibles');
+  assert.ok(selected.some((t) => t.id === 'memory_search'), 'outil epingle toujours propose');
+  assert.ok(selected.some((t) => t.id === 'list_tools'), 'outil correspondant a l intention propose');
+  assert.ok(!selected.some((t) => t.id === 'memory_add'), 'outil hors intention filtre');
+  const all = await tools.availableForModel('bonjour');
+  assert.ok(all.some((t) => t.id === 'memory_add'), 'sans mot-cle reconnu, tout est propose');
+});
+
+test('MCP : facade JSON-RPC (initialize, tools/list, tools/call)', async () => {
+  const dir = tempDir();
+  const harness = createHarness({ dataDir: dir, frontendDir: path.join(dir, 'no-front'), adb: noAdb, completeImpl: async () => ({ content: 'x', toolCalls: [] }) });
+  await new Promise((resolve) => harness.server.listen(0, '127.0.0.1', resolve));
+  const { port } = harness.server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const rpc = async (method, params) => (await fetch(`${base}/mcp`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
+  try {
+    const init = await rpc('initialize', { protocolVersion: '2025-06-18' });
+    assert.equal(init.result.serverInfo.name, 'hexora-harness');
+    const list = await rpc('tools/list', {});
+    const names = list.result.tools.map((t) => t.name);
+    assert.ok(names.includes('memory_add'));
+    assert.ok(names.includes('app_card'));
+    assert.ok(names.includes('tool_docs'));
+    const call = await rpc('tools/call', { name: 'memory_add', arguments: { text: 'via mcp' } });
+    assert.equal(call.result.isError, false);
+    assert.match(call.result.content[0].text, /via mcp/);
+    const denied = await rpc('tools/call', { name: 'android_tap', arguments: { x: 1, y: 1 } });
+    assert.equal(denied.result.isError, true);
+  } finally {
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
 test('outils : plugins locaux charges dynamiquement', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);

@@ -136,6 +136,13 @@ code { font-family: "Cascadia Code", Consolas, monospace; font-size: .92em; }
 .quick-row::-webkit-scrollbar { display: none; }
 .chip { border: 1px solid var(--border); background: var(--glass); color: #cfe6ff; border-radius: 99px; padding: 6px 11px; font-size: 11.5px; white-space: nowrap; cursor: pointer; }
 .chip:active { border-color: var(--accent); }
+.attachment-chip { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 6px; padding: 5px 10px; border-radius: 10px; background: rgba(131, 229, 255, .12); border: 1px solid var(--border); font-size: 11.5px; color: #cfe6ff; }
+.attachment-chip button { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 0 2px; }
+.pin-btn { border: 1px solid var(--border); background: transparent; color: var(--muted); border-radius: 8px; padding: 2px 7px; font-size: 12px; cursor: pointer; flex: none; align-self: flex-start; }
+.pin-btn.active { color: #ffd479; border-color: rgba(255, 212, 121, .5); background: rgba(255, 212, 121, .08); }
+.card .title-row { display: flex; align-items: center; gap: 6px; }
+.card .title-row .title { flex: 1; min-width: 0; }
+#appcard-pkg { max-width: 46%; }
 .input-row { display: flex; align-items: flex-end; gap: 6px; background: var(--glass); border: 1px solid var(--border-strong); border-radius: 26px; padding: 5px 6px; backdrop-filter: blur(12px); }
 .round-btn { border: 0; background: transparent; width: 36px; height: 36px; border-radius: 50%; font-size: 16px; cursor: pointer; flex: none; display: grid; place-items: center; color: #cfe6ff; }
 .round-btn[aria-pressed="true"] { background: rgba(131, 229, 255, .2); color: var(--accent); }

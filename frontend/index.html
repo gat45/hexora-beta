@@ -41,7 +41,10 @@
                 <button type="button" class="chip" data-quick="ui">👁 Lire l'écran</button>
                 <button type="button" class="chip" data-quick="settings">⚙ Paramètres</button>
               </div>
+              <div id="attachment-chip" class="attachment-chip" hidden></div>
               <div class="input-row">
+                <button type="button" id="attach-btn" class="round-btn" title="Joindre un fichier texte">📎</button>
+                <input id="file-input" type="file" accept=".txt,.md,.json,.csv,.log,.xml,.yaml,.yml,.js,.ts,.kt,.py" hidden />
                 <button type="button" id="mic-btn" class="round-btn" title="Dicter" aria-pressed="false">🎤</button>
                 <textarea id="input" rows="1" placeholder="Message…"></textarea>
                 <button type="button" id="speak-btn" class="round-btn" title="Lecture vocale" aria-pressed="false">🔊</button>
@@ -85,6 +88,14 @@
                 <button type="submit" class="btn primary">Ajouter</button>
               </form>
               <div id="memory-list" class="cards"></div>
+              <div class="panel-head"><h2>Cartes d'applications</h2></div>
+              <p class="muted">Conseils de navigation par package Android (cartes Droidrun), lus par l'agent via <code>app_card</code>.</p>
+              <form id="appcard-form" class="memory-form">
+                <input id="appcard-pkg" type="text" placeholder="com.android.settings" />
+                <input id="appcard-note" type="text" placeholder="Note d'usage…" />
+                <button type="submit" class="btn primary">Enregistrer</button>
+              </form>
+              <div id="appcards-list" class="cards"></div>
             </div>
           </section>
 

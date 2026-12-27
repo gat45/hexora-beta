@@ -51,11 +51,18 @@ Autres routes : `POST /api/sessions/:id/regenerate`, `POST /api/sessions/:id/edi
 Le client peut annuler un flux en fermant la requête : le serveur propage l'abandon au
 fournisseur (`AbortController`).
 
-## Outils (31)
+## Outils (32)
+
+**Façade MCP** : `POST /mcp` (JSON-RPC 2.0 Streamable HTTP) expose `initialize`, `tools/list`,
+`tools/call` aux clients MCP ; un outil sensible exige `__confirmed: true` dans les arguments
+après accord explicite de l'utilisateur. **Épinglage** : les outils `pinned` sont toujours
+proposés au modèle ; les autres sont filtrés par intention (mots-clés) et sans correspondance
+tout est proposé. **Cartes d'applications** : `app_card` (get/set/list) + éditions dans l'UI
+Mémoire (`/api/app-cards`), avec cartes intégrées pour Paramètres, Chrome, Fichiers, Téléphone, Appareil photo.
 
 | Domaine | Outils |
 | --- | --- |
-| Mémoire / diagnostic | `memory_add`, `memory_search`, `list_tools`, `tool_docs` |
+| Mémoire / diagnostic | `memory_add`, `memory_search`, `list_tools`, `tool_docs`, `app_card` |
 | Lecture Android | `android_ui`, `android_screenshot`, `android_foreground`, `android_apps`, `android_clipboard_get`, `android_notifications`, `android_logcat`, `android_crash`, `android_device_info`, `android_hardware`, `android_contacts`, `android_calendar_events` |
 | Fichiers Android | `android_files` (`list`/`read`), `android_write_file` (confirmé) |
 | Actions Android (confirmées) | `android_tap`, `android_swipe`, `android_longpress`, `android_input`, `android_key`, `android_launch`, `android_open_url`, `android_clipboard_set` |

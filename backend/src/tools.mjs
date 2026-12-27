@@ -24,21 +24,42 @@ export class ToolRegistry {
     this.tools.set(tool.id, tool);
   }
 
+  controls() {
+    const c = this.store.read('tool-controls', {});
+    return { disabled: Array.isArray(c.disabled) ? c.disabled : [], pinned: Array.isArray(c.pinned) ? c.pinned : [] };
+  }
+
   disabled() {
-    return new Set(this.store.read('tool-controls', { disabled: [] }).disabled || []);
+    return new Set(this.controls().disabled);
+  }
+
+  pinned() {
+    return new Set(this.controls().pinned);
   }
 
   setEnabled(toolId, enabled) {
     if (!this.tools.has(toolId)) return false;
-    const set = this.disabled();
+    const c = this.controls();
+    const set = new Set(c.disabled);
     if (enabled) set.delete(toolId);
     else set.add(toolId);
-    this.store.write('tool-controls', { disabled: [...set] });
+    this.store.write('tool-controls', { disabled: [...set], pinned: c.pinned });
+    return true;
+  }
+
+  setPinned(toolId, pinned) {
+    if (!this.tools.has(toolId)) return false;
+    const c = this.controls();
+    const set = new Set(c.pinned);
+    if (pinned) set.add(toolId);
+    else set.delete(toolId);
+    this.store.write('tool-controls', { disabled: c.disabled, pinned: [...set] });
     return true;
   }
 
   async list() {
     const disabled = this.disabled();
+    const pinned = this.pinned();
     const rows = [];
     for (const tool of this.tools.values()) {
       let avail = { ok: true, reason: '' };
@@ -54,6 +75,7 @@ export class ToolRegistry {
         confirm: Boolean(tool.confirm),
         params: tool.params || {},
         enabled: !disabled.has(tool.id),
+        pinned: pinned.has(tool.id),
         available: avail.ok,
         reason: avail.reason || '',
       });
@@ -61,10 +83,12 @@ export class ToolRegistry {
     return rows;
   }
 
-  /** Sous-ensemble propose au modele : actifs + disponibles. */
-  async availableForModel() {
+  /** Sous-ensemble propose au modele : actifs + disponibles, filtres par intention si query
+   * (les outils epingles restent toujours presents ; sans correspondance, tout est propose). */
+  async availableForModel(query = '') {
     const disabled = this.disabled();
-    const out = [];
+    const pinned = this.pinned();
+    const all = [];
     for (const tool of this.tools.values()) {
       if (disabled.has(tool.id)) continue;
       let avail = { ok: true };
@@ -73,9 +97,17 @@ export class ToolRegistry {
       } catch (e) {
         avail = { ok: false, reason: e.message };
       }
-      if (avail.ok) out.push(tool);
+      if (avail.ok) all.push(tool);
     }
-    return out;
+    const q = String(query || '').toLowerCase();
+    if (!q) return all;
+    const matched = all.filter((t) => {
+      if (pinned.has(t.id)) return true;
+      if (q.includes(t.id)) return true;
+      const words = [...t.id.split('_'), ...(TOOL_KEYWORDS[t.id] || [])];
+      return words.some((w) => w.length > 2 && q.includes(w));
+    });
+    return matched.some((t) => !pinned.has(t.id)) ? matched : all;
   }
 
   get(toolId) {
@@ -192,7 +224,39 @@ export class ToolRegistry {
         const params = Object.entries(t.params || {})
           .map(([k, v]) => `- ${k} (${v.type || 'string'}${v.required ? ', requis' : ''}) : ${v.description || ''}`)
           .join('\n');
-        return `${t.id}\n${t.description}\nType : ${t.kind}${t.confirm ? ' — confirmation utilisateur requise' : ''}\nParametres :\n${params || '(aucun)'}`;
+        return `${t.id}\n${t.description}\nType : ${t.kind}${t.confirm ? ' - confirmation utilisateur requise' : ''}\nParametres :\n${params || '(aucun)'}`;
+      },
+    });
+
+    this.register({
+      id: 'app_card',
+      description: 'Carte d\'usage d\'une application Android (conseils de navigation par package). action=get (defaut) lit la carte, action=set avec note l\'enregistre, action=list liste toutes les cartes.',
+      kind: 'diagnostic',
+      confirm: false,
+      params: {
+        package: { type: 'string', description: 'Package Android, ex: com.android.settings' },
+        action: { type: 'string', description: 'get (defaut), set ou list' },
+        note: { type: 'string', description: 'Note a enregistrer (action=set)' },
+      },
+      execute: async ({ package: pkg, action, note }) => {
+        const cards = this.store.read('app_cards', {});
+        const key = String(pkg || '').trim();
+        const act = String(action || (note ? 'set' : 'get')).toLowerCase();
+        if (act === 'list') {
+          const merged = { ...BUILTIN_APP_CARDS, ...cards };
+          return Object.entries(merged).map(([k, v]) => `${k} : ${v}`).join('\n') || 'Aucune carte.';
+        }
+        if (!key) return 'Parametre package requis.';
+        if (act === 'set') {
+          if (!note) return 'Parametre note requis pour action=set.';
+          cards[key] = String(note).slice(0, 2000);
+          this.store.write('app_cards', cards);
+          return `Carte enregistree pour ${key}.`;
+        }
+        const text = cards[key] || BUILTIN_APP_CARDS[key];
+        return text
+          ? `${key} : ${text}`
+          : `Aucune carte pour ${key}. Explore avec android_ui puis enregistre une note avec app_card(action=set).`;
       },
     });
 
@@ -629,6 +693,51 @@ export class ToolRegistry {
     return loaded;
   }
 }
+
+/** Cartes d'usage par defaut (Droidrun app cards) : point de depart, enrichies par app_card(action=set). */
+export const BUILTIN_APP_CARDS = {
+  'com.android.settings': 'Parametres Android : recherche en haut ; Wi-Fi/Bluetooth dans Reseau et Internet ; affichage dans Affichage ; applications dans Applications.',
+  'com.android.chrome': 'Chrome : barre d\'adresse en haut ; nombre d\'onglets en haut a droite ; menu trois points en haut a droite.',
+  'com.android.documentsui': 'Fichiers : menu lateral (Fichiers recents, Telechargements, stockage interne) ; recherche en haut.',
+  'com.android.dialer': 'Telephone : clavier en bas, onglets Recents/Contacts ; bouton d\'appel vert.',
+  'com.android.camera': 'Appareil photo : declencheur en bas au centre ; bascule photo/video ; selecteur de mode.',
+};
+
+/** Mots-cles d'intention utilises pour le filtrage des outils proposes au modele. */
+const TOOL_KEYWORDS = {
+  memory_add: ['souvenir', 'memoire', 'retiens', 'retenir', 'note'],
+  memory_search: ['souvenir', 'memoire', 'cherche', 'sait'],
+  list_tools: ['outils', 'liste', 'capacites'],
+  tool_docs: ['outil', 'documentation', 'aide', 'comment'],
+  app_card: ['app', 'application', 'carte', 'package', 'usage'],
+  android_ui: ['ecran', 'ui', 'elements', 'interface', 'lis', 'lire'],
+  android_screenshot: ['capture', 'screenshot', 'ecran', 'photo'],
+  android_tap: ['tap', 'tape', 'clique', 'cliquer', 'appuie'],
+  android_swipe: ['swipe', 'glisse', 'defile', 'scroll'],
+  android_longpress: ['appui', 'long', 'maintenir'],
+  android_input: ['saisis', 'saisir', 'ecris', 'ecrire', 'texte', 'champ'],
+  android_key: ['touche', 'retour', 'back', 'home', 'enter', 'clavier'],
+  android_launch: ['lance', 'ouvre', 'ouvrir', 'application', 'app'],
+  android_wait: ['attends', 'attente', 'wait'],
+  android_foreground: ['premier', 'plan', 'foreground'],
+  android_apps: ['applications', 'installees', 'packages', 'apps'],
+  android_clipboard_get: ['presse', 'papier', 'clipboard', 'copie'],
+  android_clipboard_set: ['presse', 'papier', 'clipboard', 'copie', 'copier'],
+  android_notifications: ['notification', 'notifications'],
+  android_logcat: ['log', 'logcat', 'journaux', 'debug'],
+  android_crash: ['crash', 'plante', 'erreur', 'bug'],
+  android_device_info: ['appareil', 'modele', 'android', 'version', 'infos'],
+  android_hardware: ['memoire', 'ram', 'batterie', 'temperature', 'thermique', 'cpu', 'materiel'],
+  android_open_url: ['url', 'navigateur', 'web', 'site'],
+  android_files: ['fichier', 'dossier', 'stockage'],
+  android_write_file: ['fichier', 'ecris', 'ecrire', 'enregistre', 'dossier'],
+  android_contacts: ['contact', 'contacts', 'telephone', 'numero'],
+  android_calendar_events: ['calendrier', 'agenda', 'evenement', 'rendez'],
+  op15_toolkit_status: ['toolkit', 'op15', 'moteur'],
+  op15_toolkit_get: ['toolkit', 'op15', 'api'],
+  op15_toolkit_post: ['toolkit', 'op15', 'api', 'action'],
+  device_shell: ['shell', 'commande', 'terminal', 'adb'],
+};
 
 export function searchMemory(items, query) {
   const words = String(query || '').toLowerCase().split(/\W+/).filter((w) => w.length > 2);

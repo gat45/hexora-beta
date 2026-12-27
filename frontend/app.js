@@ -11,6 +11,7 @@ const state = {
   view: 'chat',
   abort: null,
   tts: localStorage.getItem('hexora.tts') === '1',
+  attachment: null,
 };
 
 // ---------- utilitaires ----------
@@ -413,17 +414,40 @@ async function ensureSession() {
   return created.id;
 }
 
-async function sendMessage(text) {
-  const clean = String(text || '').trim();
-  if (!clean || state.streaming) return;
-  if (state.pending) {
-    await decide(/^(confirmer|oui|ok)$/i.test(clean));
+function renderAttachmentChip() {
+  const el = $('#attachment-chip');
+  if (!el) return;
+  if (!state.attachment) {
+    el.hidden = true;
+    el.innerHTML = '';
     return;
   }
+  el.hidden = false;
+  el.innerHTML = `<span>📎 ${escapeHtml(state.attachment.name)} (${state.attachment.text.length} car.)</span><button type="button" title="Retirer">✕</button>`;
+  el.querySelector('button').onclick = () => { state.attachment = null; renderAttachmentChip(); };
+}
+
+async function sendMessage(text) {
+  const raw = String(text || '').trim();
+  const att = state.attachment;
+  if ((!raw && !att) || state.streaming) return;
+  if (state.pending) {
+    await decide(/^(confirmer|oui|ok)$/i.test(raw));
+    return;
+  }
+  const clean = raw || 'Analyse la pièce jointe.';
+  let outgoing = clean;
+  let shown = clean;
+  if (att) {
+    outgoing = `${clean}\n\n[Pièce jointe : ${att.name}]\n${att.text}`;
+    shown = `${clean}\n📎 ${att.name}`;
+    state.attachment = null;
+    renderAttachmentChip();
+  }
   hideEmpty();
-  addUserBubble(clean);
+  addUserBubble(shown);
   const id = await ensureSession();
-  await runStream(`/api/sessions/${id}/messages`, { text: clean, provider: state.provider });
+  await runStream(`/api/sessions/${id}/messages`, { text: outgoing, provider: state.provider });
 }
 
 // ---------- historique ----------
@@ -559,7 +583,7 @@ function switchView(view) {
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
   $('#view-title').textContent = { chat: 'NEXUS', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA' }[view] || view;
   if (view === 'tools') loadTools().catch((e) => alert(e.message));
-  if (view === 'memory') loadMemory().catch((e) => alert(e.message));
+  if (view === 'memory') { loadMemory().catch((e) => alert(e.message)); loadAppCards().catch((e) => alert(e.message)); }
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
   if (view === 'engines') loadEngines().catch((e) => alert(e.message));
 }
@@ -676,11 +700,18 @@ async function loadTools() {
       card.className = 'card';
       card.innerHTML = `
         <div class="grow">
-          <div class="title">${escapeHtml(t.id)}${t.confirm ? ' · confirmation' : ''}</div>
+          <div class="title-row">
+            <div class="title">${escapeHtml(t.id)}${t.confirm ? ' · confirmation' : ''}</div>
+            <button class="pin-btn${t.pinned ? ' active' : ''}" title="${t.pinned ? 'Ne plus épingler' : 'Épingler (toujours proposé au modèle)'}">${t.pinned ? '★' : '☆'}</button>
+          </div>
           <div class="desc">${escapeHtml(t.description)}</div>
           <div class="meta${t.available ? '' : ' err'}">${escapeHtml(t.kind)} · ${t.available ? 'disponible' : `indisponible (${escapeHtml(t.reason || '')})`}</div>
         </div>
         <label class="switch"><input type="checkbox" ${t.enabled ? 'checked' : ''} /><span></span></label>`;
+      card.querySelector('.pin-btn').onclick = async () => {
+        await api(`/api/tools/${t.id}`, { method: 'POST', body: JSON.stringify({ pinned: !t.pinned }) });
+        loadTools().catch(() => {});
+      };
       card.querySelector('input').onchange = async (ev) => {
         await api(`/api/tools/${t.id}`, { method: 'POST', body: JSON.stringify({ enabled: ev.target.checked }) });
         loadTools().catch(() => {});
@@ -724,6 +755,29 @@ async function loadMemory() {
     card.querySelector('button').onclick = async () => {
       await api(`/api/memory/${encodeURIComponent(m.id)}`, { method: 'DELETE' });
       loadMemory().catch(() => {});
+    };
+    list.appendChild(card);
+  }
+}
+
+async function loadAppCards() {
+  const list = $('#appcards-list');
+  if (!list) return;
+  const items = await api('/api/app-cards');
+  list.innerHTML = '';
+  if (!items.length) list.innerHTML = '<div class="muted">Aucune carte d\'application.</div>';
+  for (const c of items) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="grow">
+        <div class="title">${escapeHtml(c.package)}${c.builtin ? ' · intégrée' : ''}</div>
+        <div class="desc">${escapeHtml(c.note)}</div>
+      </div>
+      <button class="btn ghost" title="${c.builtin ? 'Carte intégrée (réinitialisable)' : 'Supprimer'}">✕</button>`;
+    card.querySelector('button').onclick = async () => {
+      await api(`/api/app-cards/${encodeURIComponent(c.package)}`, { method: 'DELETE' });
+      loadAppCards().catch(() => {});
     };
     list.appendChild(card);
   }
@@ -937,6 +991,28 @@ function init() {
   $('#mic-btn').onclick = toggleMic;
   $('#speak-btn').onclick = toggleSpeak;
   updateSpeakBtn();
+  $('#attach-btn').onclick = () => $('#file-input').click();
+  $('#file-input').onchange = async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    if (file.size > 200000) { alert('Fichier trop volumineux (max 200 Ko).'); return; }
+    const text = await file.text();
+    state.attachment = { name: file.name, text: text.slice(0, 20000) };
+    renderAttachmentChip();
+  };
+  $('#appcard-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const pkg = $('#appcard-pkg').value.trim();
+    const note = $('#appcard-note').value.trim();
+    if (!pkg || !note) return;
+    try {
+      await api('/api/app-cards', { method: 'POST', body: JSON.stringify({ package: pkg, note }) });
+      $('#appcard-pkg').value = '';
+      $('#appcard-note').value = '';
+      await loadAppCards();
+    } catch (e) { alert(e.message); }
+  };
 
   $('#auto-refresh').onclick = () => loadAutomations().catch((e) => alert(e.message));
   $('#auto-form').onsubmit = async (ev) => {
@@ -958,7 +1034,7 @@ function init() {
     ev.preventDefault();
     const input = $('#input');
     const text = input.value;
-    if (!text.trim() || state.streaming) return;
+    if ((!text.trim() && !state.attachment) || state.streaming) return;
     input.value = '';
     autoGrow();
     sendMessage(text);
