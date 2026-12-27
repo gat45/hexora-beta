@@ -72,3 +72,20 @@ Qwen4 déplacé dans nos données :
   démarrage (nettoyé par `pkill` dans `ensureBackend`).
 - Reste de l’audit : Gmail OAuth réel, extraction traduction OEM, re-test photo, wake lock/
   notification de téléchargement, `android_ui` WebView, découpage/tests.
+
+## Mise à jour tests Qwen (27/12)
+
+- **Température 0 (greedy) bloquait le worker** : requête streaming avec `temperature: 0` → timeout 90 s
+  et `Inference worker stopped; reload the model`. → `DEFAULT_PROVIDERS.qwen4.temperature = 0.6`
+  dans `backend/src/providers.mjs` (le backend utilisait 0 par défaut).
+- **RAM libérée** : force-stop des apps utilisateur non nécessaires (caméra, messages, Termux API,
+  AppManager, quicksearch, Moto/accessoires, etc.) ; les apps système persistantes redémarrent
+  d’elles-mêmes. Moteur chargé avec ~1,1 Go MemAvailable.
+- **Tests texte via le backend/UI** (fournisseur `qwen4`, SSE) :
+  - « Quelle est la capitale de la France ? » → **Paris** (8,2 s)
+  - « Donne trois mots commençant par B » → **Bonne, Belle, Bateau** (17,2 s)
+  - « Explique en une phrase ce que fait un NPU » → réponse française correcte (21,5 s)
+- **Test streaming direct** : « Paris » 2,0 s ; trois mots 2,8 s ; « OK » 3,3 s.
+- **Test vision réel dans notre app** : image 64×64 rouge + question → **« rouge »** en 4,0 s
+  (mmproj Q8 chargé, `capabilities: completion, multimodal`). Le moteur reste prêt après les tests.
+- APK testé : `825A832D7833E753F5ACE92A574E29B5E3C6DA7CDBBB3177A30FA83D7B2756B8`.

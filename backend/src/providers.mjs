@@ -13,7 +13,9 @@ export const DEFAULT_PROVIDERS = {
     supportsTools: false,
     supportsVision: true,
     // L'API locale du moteur Qwen4 (fork MobiInfer) ne répond correctement qu'en streaming SSE.
+    // Température 0 (greedy) déclenche un blocage du worker : garder 0.6 par défaut.
     stream: true,
+    temperature: 0.6,
     thinkingKwarg: false,
     maxTokens: 768,
   },
