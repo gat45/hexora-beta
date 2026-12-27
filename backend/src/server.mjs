@@ -6,7 +6,7 @@ import { JsonStore } from './store.mjs';
 import { Adb } from './adb.mjs';
 import { ToolRegistry, BUILTIN_APP_CARDS } from './tools.mjs';
 import { Agent } from './agent.mjs';
-import { collectOp15Status, runTerminal } from './op15.mjs';
+import { collectOp15Status, runTerminal, killProcess } from './op15.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -181,6 +181,16 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     const body = await readJson(req);
     try {
       const out = await runTerminal(adb, body.cmd, body.root === true);
+      return sendJson(res, 200, out);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+  if (method === 'POST' && pathname === '/api/op15/kill') {
+    const body = await readJson(req);
+    try {
+      const out = await killProcess(adb, body.pid, body.name);
+      op15Cache = { at: 0, data: null };
       return sendJson(res, 200, out);
     } catch (e) {
       return sendJson(res, 400, { ok: false, error: e.message });

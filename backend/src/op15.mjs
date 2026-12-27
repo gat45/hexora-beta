@@ -18,7 +18,8 @@ const SCRIPT = [
   "echo '@@DEVFREQ'", 'for d in /sys/class/devfreq/*; do echo "$(basename $d) cur=$(cat $d/cur_freq 2>/dev/null) max=$(cat $d/max_freq 2>/dev/null) load=$(cat $d/load 2>/dev/null)"; done',
   "echo '@@THERMAL'", 'for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type 2>/dev/null)=$(cat $z/temp 2>/dev/null)=$(cat $z/policy 2>/dev/null)"; done',
   "echo '@@BAT'", "dumpsys battery | grep -E 'level|status|temperature|voltage|scale|health'",
-  "echo '@@STO'", 'df -k /data 2>/dev/null',
+  "echo '@@STO'", 'df -k 2>/dev/null',
+  "echo '@@PROCS'", 'ps -A -o PID,RSS,NAME 2>/dev/null',
 ].join('\n');
 
 function splitSections(raw) {
@@ -245,24 +246,79 @@ export function parseOp15(raw, rootUsed) {
     health: batMap.health || '',
   };
 
-  // Storage (df -k /data : le point de montage peut etre un bind-mount exotique sous Magisk)
+  // Storage : /data + partitions systeme cles (df -k complet, pourcentages numeriques).
+  const STORAGE_LABELS = {
+    '/data': 'Données utilisateur',
+    '/': 'Système (racine)',
+    '/system': 'Système',
+    '/system_ext': 'Extension système',
+    '/product': 'Produit',
+    '/vendor': 'Vendeur',
+    '/vendor_dlkm': 'Modules vendeur',
+    '/odm': 'ODM',
+    '/my_product': 'My Product',
+    '/my_stock': 'Apps préinstallées',
+    '/my_heytap': 'HeyTap',
+    '/my_preload': 'Préchargement',
+    '/my_region': 'Région',
+    '/my_company': 'My Company',
+    '/my_carrier': 'Opérateur',
+    '/my_bigball': 'BigBall',
+    '/cache': 'Cache',
+    '/metadata': 'Métadonnées',
+  };
   const storage = [];
+  const seenMounts = new Set();
   for (const l of lines('STO')) {
-    const p = l.split(/\s+/);
-    if (p.length < 6 || p[0] === 'Filesystem') continue;
-    const totalKb = num(p[1]);
-    const usedKb = num(p[2]);
-    const availKb = num(p[3]);
-    if (totalKb && usedKb != null) {
-      storage.push({ mount: '/data', totalKb, usedKb, availKb: availKb || 0, usedPercent: p[4] || `${round1((usedKb / totalKb) * 100)}%` });
-      break;
-    }
+    const m = l.match(/^(\S+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(\S+)\s*$/);
+    if (!m) continue;
+    const fs = m[1];
+    const totalKb = Number(m[2]);
+    const usedKb = Number(m[3]);
+    const availKb = Number(m[4]);
+    const pct = Number(m[5]);
+    const mount = m[6];
+    if (!totalKb || !STORAGE_LABELS[mount] || seenMounts.has(mount)) continue;
+    if (/^(tmpfs|overlay|devtmpfs|proc|sysfs)$/.test(fs)) continue;
+    seenMounts.add(mount);
+    storage.push({
+      mount,
+      label: STORAGE_LABELS[mount],
+      fs,
+      totalKb,
+      usedKb,
+      availKb,
+      usedPercent: Number.isFinite(pct) ? pct : round1((usedKb / totalKb) * 100),
+      readOnly: mount !== '/data',
+    });
   }
+  // /data d'abord, puis les partitions dans l'ordre de la carte
+  const order = Object.keys(STORAGE_LABELS);
+  storage.sort((a, b) => {
+    if (a.mount === '/data') return -1;
+    if (b.mount === '/data') return 1;
+    return order.indexOf(a.mount) - order.indexOf(b.mount);
+  });
+
+  // Consommateurs de RAM (RSS par processus, tries decroissant)
+  const processes = [];
+  for (const l of lines('PROCS')) {
+    const m = l.match(/^(\d+)\s+(\d+)\s+(.+)$/);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    const rssKb = Number(m[2]);
+    const name = m[3].trim();
+    if (!pid || pid === 1 || rssKb <= 0) continue;
+    processes.push({ pid, rssKb, rssMb: round1(rssKb / 1024), name });
+  }
+  processes.sort((a, b) => b.rssKb - a.rssKb);
+  const topProcesses = processes.slice(0, 8);
 
   const temps = thermal.map((t) => t.tempC);
   return {
     collectedAt: Date.now(),
     rootUsed: Boolean(rootUsed),
+    processes: topProcesses,
     device,
     root,
     load,
@@ -303,6 +359,22 @@ export async function collectOp15Status(adb) {
     rootUsed = false;
   }
   return parseOp15(raw, rootUsed);
+}
+
+/** Arrete une application identifiee par son processus (force-stop du package, jamais de kill systeme brut). */
+export async function killProcess(adb, pid, name) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) throw new Error('PID invalide');
+  const base = String(name || '').split(':')[0].trim();
+  if (!/^[A-Za-z0-9_.]+$/.test(base) || !base.includes('.')) {
+    throw new Error('processus systeme/natif : arret refuse depuis le tableau de bord');
+  }
+  const installed = await adb.installedPackages();
+  if (!installed.includes(base)) {
+    throw new Error(`package ${base} introuvable (processus non applicatif)`);
+  }
+  await adb.shell(`am force-stop ${base}`);
+  return { ok: true, killed: base, pid: n, message: `Application ${base} arretee (force-stop).` };
 }
 
 export async function runTerminal(adb, cmd, useRoot = false) {

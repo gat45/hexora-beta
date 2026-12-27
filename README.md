@@ -44,8 +44,11 @@ DeepSeek Harness Phone, Omni, ToolFunnel) et de l'expérience Nexus / OP15 / Mob
 - **Écran du téléphone** : miroir live de l'appareil (captures adb renouvelées toutes les ~1,2 s) affiché dans l'UI
   (page `?view=screen`), sans scrcpy.
 - **Onglet OP15** (`?view=op15`) : tableau de bord temps réel (rafraîchi toutes les 2 s) — CPU (charge %,
-  fréquences par cluster), GPU (Adreno, MHz, charge, température), NPU/HTP (Hexagon, CDSP/ADSP), RAM/swap,
-  charge système/uptime, batterie, températures des zones thermiques, stockage `/data`, statut root/Magisk/SELinux.
+  fréquences par cluster), GPU (Adreno, MHz, charge, température), NPU/HTP (Hexagon, CDSP/ADSP), RAM avec
+  **top 8 des consommateurs** (Mo, barre, croix ✕ = force-stop de l'application via `POST /api/op15/kill`,
+  processus système/natifs refusés), charge système/uptime, batterie, **températures : les 3 zones les plus
+  chaudes puis liste complète dépliable au clic**, **stockage par partition** (/data, /system, /vendor, /product,
+  /odm, etc. avec % numérique), statut root/Magisk/SELinux.
   **Terminal intégré** (shell ou `su` root, presets, historique ↑/↓) via `GET /api/op15/status` et
   `POST /api/op15/terminal`.
 - **Outils gérés par l'agent** : groupe *Root* (`root_status`, `root_hardware`, `root_files` list/read/stat/find,

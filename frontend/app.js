@@ -676,10 +676,22 @@ function renderOp15(d) {
   const gpuPct = gpu.busyPercent != null ? gpu.busyPercent : (gpu.freqMhz && gpu.maxMhz ? Math.round((gpu.freqMhz / gpu.maxMhz) * 100) : null);
 
   const storage = (d.storage || []).map((s) => {
-    const pct = Math.min(100, Number(s.usedPercent) || 0);
+    const pct = Math.min(100, Math.max(0, Number(s.usedPercent) || 0));
     return `<div class="cluster">
-      <div class="cluster-row"><span>${escapeHtml(s.mount)}</span><span>${fmtGb(s.usedKb)} / ${fmtGb(s.totalKb)} Go (${pct}%)</span></div>
+      <div class="cluster-row"><span>${escapeHtml(s.label || s.mount)} <span class="muted">${escapeHtml(s.mount)}${s.readOnly ? ' · lecture seule' : ''}</span></span><span>${fmtSize(s.usedKb)} / ${fmtSize(s.totalKb)} · ${pct.toFixed(0)} %</span></div>
       <div class="bar ${barClass(pct)}"><i style="width:${pct}%"></i></div>
+    </div>`;
+  }).join('');
+  const dataSto = (d.storage || []).find((s) => s.mount === '/data') || (d.storage || [])[0];
+
+  const procs = d.processes || [];
+  const topRss = procs.length ? Math.max(1, procs[0].rssKb) : 1;
+  const procRows = procs.map((p) => {
+    const pct = Math.max(2, Math.round((p.rssKb / topRss) * 100));
+    return `<div class="proc-row">
+      <div class="proc-info"><span class="proc-name">${escapeHtml(p.name)}</span><span class="proc-mem">${p.rssMb} Mo</span></div>
+      <div class="bar proc-bar"><i style="width:${pct}%"></i></div>
+      <button class="proc-kill" data-pid="${p.pid}" data-name="${escapeHtml(p.name)}" title="Arrêter cette application (force-stop)">✕</button>
     </div>`;
   }).join('');
 
@@ -701,11 +713,11 @@ function renderOp15(d) {
       <div class="dash-value" style="font-size:15px">${escapeHtml((npu.summary || 'Hexagon HTP v81').split(' · ')[0])}</div>
       <div class="dash-sub">${escapeHtml(npu.summary || '')}${npuText ? `<br>${npuText}` : ''}</div>
     </div>`,
-    `<div class="dash-card">
-      <div class="dash-top"><span class="dash-label">RAM</span><span class="dash-unit">${memPct}%</span></div>
-      <div class="dash-value">${fmtGb(mem.usedKb)}<span class="dash-unit"> / ${fmtGb(mem.totalKb)} Go</span></div>
+    `<div class="dash-card span-2">
+      <div class="dash-top"><span class="dash-label">RAM · consommateurs</span><span class="dash-unit">${memPct}% · ${fmtGb(mem.usedKb)} / ${fmtGb(mem.totalKb)} Go</span></div>
       <div class="bar ${barClass(memPct)}"><i style="width:${Math.min(100, memPct)}%"></i></div>
-      <div class="dash-sub">dispo ${fmtGb(mem.availableKb)} Go${mem.swapTotalKb ? ` · swap ${fmtGb(mem.swapTotalKb - mem.swapFreeKb)}/${fmtGb(mem.swapTotalKb)} Go` : ''}</div>
+      <div class="dash-sub">dispo ${fmtGb(mem.availableKb)} Go${mem.swapTotalKb ? ` · swap ${fmtGb(mem.swapTotalKb - mem.swapFreeKb)}/${fmtGb(mem.swapTotalKb)} Go` : ''} · ✕ = arrêt de l'application (force-stop)</div>
+      <div class="proc-list">${procRows || '<div class="dash-sub">Processus indisponibles.</div>'}</div>
     </div>`,
     `<div class="dash-card">
       <div class="dash-top"><span class="dash-label">Charge</span><span class="dash-unit">${fmtUptime(load.uptimeSec)}</span></div>
@@ -727,30 +739,75 @@ function renderOp15(d) {
       </div>
     </div>`,
     storage ? `<div class="dash-card span-2">
-      <div class="dash-top"><span class="dash-label">Stockage</span><span class="dash-unit">/data</span></div>
+      <div class="dash-top"><span class="dash-label">Stockage · partitions</span><span class="dash-unit">${dataSto ? `/data ${Math.min(100, Number(dataSto.usedPercent) || 0).toFixed(0)} %` : ''}</span></div>
       ${storage}
     </div>` : '',
   ];
   const dash = $('#op15-dash');
-  if (dash) dash.innerHTML = cards.join('');
+  if (dash) {
+    dash.innerHTML = cards.join('');
+    dash.querySelectorAll('.proc-kill').forEach((b) => {
+      b.onclick = () => killProc(Number(b.dataset.pid), b.dataset.name, b);
+    });
+  }
 
   const tempsEl = $('#op15-temps');
   if (tempsEl) {
     const list = d.thermal || [];
     const max = d.maxTempC;
+    const top = list.slice(0, 3);
+    const chip = (t) => `<span class="temp-chip ${tempClass(t.tempC)}">${escapeHtml(t.type)} · ${t.tempC} °C</span>`;
+    tempsEl.classList.toggle('clickable', list.length > 0);
     tempsEl.innerHTML = `
       <div class="dash-top">
-        <span class="dash-label">Températures (zones thermiques)</span>
+        <span class="dash-label">Températures · les plus chaudes</span>
         <span class="pill ${max == null ? '' : max >= 60 ? 'err' : max >= 45 ? '' : 'ok'}">max ${max != null ? `${max} °C` : '—'}</span>
       </div>
-      <div class="temp-chips">
-        ${list.length ? list.map((t) => `<span class="temp-chip ${tempClass(t.tempC)}">${escapeHtml(t.type)} · ${t.tempC} °C</span>`).join('') : '<span class="dash-sub">Aucune zone thermique lisible.</span>'}
+      <div class="temp-chips">${top.length ? top.map(chip).join('') : '<span class="dash-sub">Aucune zone thermique lisible.</span>'}</div>
+      ${list.length > 3 ? `<div class="temp-toggle">${tempsExpanded ? '▴ Masquer la liste' : `▾ Voir les ${list.length} zones thermiques`}</div>` : ''}
+      <div class="temp-full" ${tempsExpanded ? '' : 'hidden'}>
+        <div class="temp-chips">${list.map(chip).join('')}</div>
       </div>`;
+    tempsEl.onclick = () => {
+      if (list.length <= 3) return;
+      tempsExpanded = !tempsExpanded;
+      const full = tempsEl.querySelector('.temp-full');
+      const toggle = tempsEl.querySelector('.temp-toggle');
+      if (full) full.hidden = !tempsExpanded;
+      if (toggle) toggle.textContent = tempsExpanded ? '▴ Masquer la liste' : `▾ Voir les ${list.length} zones thermiques`;
+    };
+  }
+}
+
+async function killProc(pid, name, btn) {
+  if (!pid || !name) return;
+  const old = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '…'; }
+  try {
+    const res = await fetch('/api/op15/kill', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid, name }),
+    });
+    const data = await res.json().catch(() => ({ error: 'réponse invalide' }));
+    if (!res.ok || data.ok === false) throw new Error(data.error || 'échec');
+    await loadOp15();
+  } catch (e) {
+    alert(`Impossible d'arrêter ${name} : ${e.message}`);
+    if (btn) { btn.disabled = false; btn.textContent = old || '✕'; }
   }
 }
 
 const termHistory = [];
 let termHistIdx = -1;
+let tempsExpanded = false;
+
+function fmtSize(kb) {
+  const n = Number(kb || 0);
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} Go`;
+  if (n >= 1024) return `${Math.round(n / 1024)} Mo`;
+  return `${Math.max(0, Math.round(n))} Ko`;
+}
 
 async function runTerm(cmd) {
   const clean = String(cmd || '').trim();

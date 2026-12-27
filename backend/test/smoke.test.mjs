@@ -281,7 +281,8 @@ test('OP15 : parsing du tableau de bord materiel', () => {
     '@@DEVFREQ', '3d00000.qcom,kgsl-3d0 cur=191000000 max=1200000000 load=5',
     '@@THERMAL', 'cpu-0=45000=none', 'cpu-hw-trip-0=95000=none', 'soc=52000=none',
     '@@BAT', '  level: 80', '  temperature: 335', '  voltage: 4200', '  status: 2',
-    '@@STO', 'Filesystem       1K-blocks      Used Available Use% Mounted on', '/dev/block/dm-91 479108156 465892724 13215432 98% /mnt/pass_through',
+    '@@STO', 'Filesystem       1K-blocks      Used Available Use% Mounted on', '/dev/block/dm-91 479108156 465892724 13215432 98% /data', '/dev/block/dm-39 438728 438000 0 100% /vendor',
+    '@@PROCS', '  PID    RSS NAME', ' 1234 1500000 com.big.app', ' 5678 900000 com.other.app:remote', '    1 7000 init',
   ].join('\n');
   const d = parseOp15(raw, true);
   assert.equal(d.device.model, 'CPH2747');
@@ -301,8 +302,15 @@ test('OP15 : parsing du tableau de bord materiel', () => {
   assert.equal(d.maxTempC, 52);
   assert.equal(d.battery.level, 80);
   assert.equal(d.battery.tempC, 33.5);
+  assert.equal(d.storage.length, 2);
   assert.equal(d.storage[0].mount, '/data');
-  assert.equal(d.storage[0].usedPercent, '98%');
+  assert.equal(d.storage[0].usedPercent, 98);
+  assert.equal(d.storage[0].label, 'Données utilisateur');
+  assert.equal(d.storage[1].mount, '/vendor');
+  assert.equal(d.processes[0].name, 'com.big.app');
+  assert.equal(d.processes[0].pid, 1234);
+  assert.equal(d.processes[0].rssMb, 1464.8);
+  assert.equal(d.processes.length, 2, 'init (pid 1) exclu');
 });
 
 test('outils : root, OEM, AICore et AI Unit geres par le registre', async () => {
