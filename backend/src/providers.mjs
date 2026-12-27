@@ -1,0 +1,263 @@
+/**
+ * Fournisseurs d'inference compatibles OpenAI (/v1/chat/completions).
+ * - streaming SSE (llama.cpp/OpenAI) ou reponse en bloc (clone MobiInfer 8080) ;
+ * - tool_calls natifs si supportsTools, sinon protocole texte TOOL_CALL ;
+ * - enable_thinking=false uniquement pour les fournisseurs qui le demandent (Qwen3.5/OP15).
+ */
+export const DEFAULT_PROVIDERS = {
+  qwen4: {
+    label: 'Qwen4 35B (MobiInfer 8080)',
+    baseUrl: 'http://127.0.0.1:8080/v1',
+    model: 'qwen4-les-hexagon.gguf',
+    apiKey: '',
+    supportsTools: false,
+    stream: false,
+    thinkingKwarg: false,
+    maxTokens: 768,
+  },
+  op15: {
+    label: 'OP15 HTP (Qwen3.5 4B 8899)',
+    baseUrl: 'http://127.0.0.1:8899/v1',
+    model: 'local',
+    apiKey: '',
+    supportsTools: true,
+    stream: true,
+    thinkingKwarg: true,
+    maxTokens: 768,
+  },
+  custom: {
+    label: 'Personnalise (compatible OpenAI)',
+    baseUrl: 'http://127.0.0.1:8000/v1',
+    model: 'local',
+    apiKey: '',
+    supportsTools: true,
+    stream: true,
+    thinkingKwarg: false,
+    maxTokens: 768,
+  },
+};
+
+export function loadProviders(store) {
+  const saved = store.read('providers', {});
+  const out = {};
+  for (const [key, def] of Object.entries(DEFAULT_PROVIDERS)) {
+    out[key] = { ...def, ...(saved[key] || {}) };
+  }
+  return out;
+}
+
+export function publicProvider(p) {
+  const { apiKey, ...rest } = p;
+  return { ...rest, hasApiKey: Boolean(apiKey) };
+}
+
+function toOpenAiTools(tools) {
+  return tools.map((t) => ({
+    type: 'function',
+    function: {
+      name: t.id,
+      description: t.description,
+      parameters: {
+        type: 'object',
+        properties: Object.fromEntries(
+          Object.entries(t.params || {}).map(([k, v]) => [k, { type: v.type || 'string', description: v.description || '' }]),
+        ),
+        required: Object.entries(t.params || {}).filter(([, v]) => v.required).map(([k]) => k),
+      },
+    },
+  }));
+}
+
+function toolProtocolPrompt(tools) {
+  return [
+    'Tu es un agent Android. Tu peux appeler des outils pour agir sur l\'appareil ou la memoire.',
+    'Outils disponibles (un par ligne, format: identifiant(parametres) : description) :',
+    ...tools.map((t) => {
+      const params = Object.entries(t.params || {})
+        .map(([k, v]) => `${k}${v.required ? '*' : ''}:${v.type || 'string'}`)
+        .join(', ');
+      return `- ${t.id}(${params})${t.confirm ? ' [action sensible, confirmation utilisateur requise]' : ''} : ${t.description}`;
+    }),
+    'Pour appeler un ou plusieurs outils, reponds UNIQUEMENT par une ou plusieurs lignes :',
+    'TOOL_CALL identifiant {"param":"valeur"}',
+    'Sans texte autour. Sinon reponds normalement en francais, de facon concise.',
+  ].join('\n');
+}
+
+const TOOL_LINE = /^\s*TOOL_CALL\s+([A-Za-z0-9_]+)\s+(\{[^\n]*\})\s*$/;
+
+export function parsePromptToolCalls(raw) {
+  const lines = String(raw || '').split(/\r?\n/);
+  const calls = [];
+  const kept = [];
+  for (const line of lines) {
+    const m = line.match(TOOL_LINE);
+    if (!m) {
+      kept.push(line);
+      continue;
+    }
+    let args = {};
+    try {
+      const parsed = JSON.parse(m[2]);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        args = Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+      }
+    } catch {
+      // ligne mal formee : ignoree comme appel, conservee en texte
+      kept.push(line);
+      continue;
+    }
+    calls.push({ id: `call_${calls.length}_${Date.now().toString(36)}`, toolId: m[1], args });
+  }
+  return { content: kept.join('\n').trim(), calls };
+}
+
+function endpointOf(provider) {
+  return `${String(provider.baseUrl || '').replace(/\/+$/, '')}/chat/completions`;
+}
+
+function parseArgs(raw) {
+  try {
+    const obj = JSON.parse(raw || '{}');
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+    }
+  } catch {
+    // arguments non JSON : ignore
+  }
+  return {};
+}
+
+/**
+ * Appelle le fournisseur. Retourne {content, toolCalls, usage, durationMs, tokensPerSecond}.
+ * onDelta(delta) est appele pour chaque fragment de texte.
+ */
+export async function complete(provider, messages, tools, onDelta = () => {}, opts = {}) {
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const started = Date.now();
+  const promptMode = !provider.supportsTools && tools.length > 0;
+  const outbound = promptMode
+    ? [{ role: 'system', content: toolProtocolPrompt(tools) }, ...messages]
+    : messages.slice();
+
+  const body = {
+    model: provider.model || 'local',
+    messages: outbound,
+    max_tokens: provider.maxTokens || 768,
+    temperature: provider.temperature ?? 0,
+  };
+  if (provider.supportsTools && tools.length) {
+    body.tools = toOpenAiTools(tools);
+    body.tool_choice = 'auto';
+  }
+  if (provider.thinkingKwarg) body.chat_template_kwargs = { enable_thinking: false };
+  if (provider.extraBody && typeof provider.extraBody === 'object') Object.assign(body, provider.extraBody);
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+
+  let content = '';
+  let nativeCalls = [];
+  let usage = null;
+  let timingTps = null;
+
+  if (provider.stream) {
+    const res = await fetchImpl(endpointOf(provider), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
+      signal: opts.signal,
+    });
+    if (!res.ok || !res.body) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status} : ${errText.slice(0, 300)}`);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const callsByIndex = new Map();
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice(5).trim();
+        if (!payload || payload === '[DONE]') continue;
+        let chunk;
+        try {
+          chunk = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        if (chunk.usage) usage = chunk.usage;
+        if (chunk.timings?.predicted_per_second) timingTps = Number(chunk.timings.predicted_per_second);
+        const delta = chunk.choices?.[0]?.delta;
+        if (!delta) continue;
+        if (typeof delta.content === 'string' && delta.content) {
+          content += delta.content;
+          onDelta(delta.content);
+        }
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = tc.index ?? 0;
+            const acc = callsByIndex.get(idx) || { id: '', name: '', arguments: '' };
+            if (tc.id) acc.id = tc.id;
+            if (tc.function?.name) acc.name += tc.function.name;
+            if (tc.function?.arguments) acc.arguments += tc.function.arguments;
+            callsByIndex.set(idx, acc);
+          }
+        }
+      }
+    }
+    nativeCalls = [...callsByIndex.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .filter(([, c]) => c.name)
+      .map(([idx, c]) => ({ id: c.id || `call_${idx}`, toolId: c.name, args: parseArgs(c.arguments) }));
+  } else {
+    const res = await fetchImpl(endpointOf(provider), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: opts.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status} : ${raw.slice(0, 300)}`);
+    let json;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      throw new Error(`Reponse non JSON : ${raw.slice(0, 200)}`);
+    }
+    const message = json.choices?.[0]?.message;
+    if (!message) throw new Error(`Reponse sans choices/message : ${raw.slice(0, 200)}`);
+    content = typeof message.content === 'string' ? message.content : '';
+    usage = json.usage || null;
+    if (json.timings?.predicted_per_second) timingTps = Number(json.timings.predicted_per_second);
+    if (Array.isArray(message.tool_calls)) {
+      nativeCalls = message.tool_calls
+        .filter((tc) => tc.function?.name)
+        .map((tc, i) => ({ id: tc.id || `call_${i}`, toolId: tc.function.name, args: parseArgs(tc.function.arguments) }));
+    }
+  }
+
+  let toolCalls = nativeCalls;
+  if (promptMode && !toolCalls.length) {
+    const parsed = parsePromptToolCalls(content);
+    if (parsed.calls.length) {
+      toolCalls = parsed.calls;
+      content = parsed.content;
+    }
+  }
+  if (content && !provider.stream) onDelta(content);
+
+  const durationMs = Date.now() - started;
+  let tokensPerSecond = timingTps;
+  if (!tokensPerSecond && usage?.completion_tokens && durationMs > 0) {
+    tokensPerSecond = usage.completion_tokens / (durationMs / 1000);
+  }
+  return { content, toolCalls, usage, durationMs, tokensPerSecond };
+}

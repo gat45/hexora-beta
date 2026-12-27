@@ -1,0 +1,275 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { JsonStore } from './store.mjs';
+import { Adb } from './adb.mjs';
+import { ToolRegistry } from './tools.mjs';
+import { Agent } from './agent.mjs';
+import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..', '..');
+const FRONTEND_DIR = path.join(ROOT, 'frontend');
+const DEFAULT_DATA_DIR = path.join(ROOT, 'data');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function sendJson(res, status, value) {
+  const body = JSON.stringify(value);
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > 1_000_000) {
+        reject(new Error('corps trop volumineux'));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('JSON invalide'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sseStart(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  });
+  res.flushHeaders?.();
+  return (event) => {
+    if (res.writableEnded || res.destroyed) return;
+    res.write(`data: ${JSON.stringify(event)}\n\n`);
+  };
+}
+
+function sseEnd(res) {
+  if (res.writableEnded || res.destroyed) return;
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+/**
+ * Construit le harnais complet (backend + service du frontend) sans l'ecouter,
+ * pour les tests et le demarrage.
+ */
+export function createHarness(options = {}) {
+  const dataDir = options.dataDir || process.env.DATA_DIR || DEFAULT_DATA_DIR;
+  const store = new JsonStore(dataDir);
+  const adb = options.adb || new Adb({ adb: process.env.ADB || 'adb', deviceId: process.env.DEVICE_ID || '' });
+  const allowShell = options.allowShell ?? process.env.ALLOW_SHELL === '1';
+  const tools = new ToolRegistry({ store, adb, allowShell, dataDir: store.dir });
+  const agent = new Agent({ store, tools, completeImpl: options.completeImpl });
+  const token = options.token ?? process.env.HARNESS_TOKEN ?? '';
+  const frontendDir = options.frontendDir || FRONTEND_DIR;
+
+  const handler = async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const pathname = decodeURIComponent(url.pathname);
+      const method = req.method || 'GET';
+
+      if (pathname.startsWith('/api/')) {
+        if (token) {
+          const auth = req.headers.authorization || '';
+          const supplied = auth.startsWith('Bearer ') ? auth.slice(7).trim() : (url.searchParams.get('token') || '');
+          if (supplied !== token) return sendJson(res, 401, { error: 'token requis' });
+        }
+        return await handleApi({ req, res, url, pathname, method, store, tools, agent, adb });
+      }
+
+      // Fichiers de captures produits par les outils.
+      if (pathname.startsWith('/files/screenshots/')) {
+        const name = path.basename(pathname);
+        const file = path.join(store.dir, 'screenshots', name);
+        if (!fs.existsSync(file)) return sendJson(res, 404, { error: 'fichier introuvable' });
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        return fs.createReadStream(file).pipe(res);
+      }
+
+      if (method !== 'GET' && method !== 'HEAD') return sendJson(res, 405, { error: 'methode non autorisee' });
+      // Frontend statique (SPA : toute route inconnue renvoie index.html).
+      const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      let file = path.resolve(frontendDir, rel);
+      if (!file.startsWith(path.resolve(frontendDir))) return sendJson(res, 403, { error: 'interdit' });
+      if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(frontendDir, 'index.html');
+      const data = fs.readFileSync(file);
+      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+      return res.end(data);
+    } catch (e) {
+      if (!res.headersSent) sendJson(res, 500, { error: e.message });
+      else if (!res.writableEnded) res.end();
+    }
+  };
+
+  const server = http.createServer(handler);
+  return { server, agent, tools, store, adb };
+}
+
+async function handleApi({ req, res, url, pathname, method, store, tools, agent, adb }) {
+  // --- sante ---
+  if (method === 'GET' && pathname === '/api/health') {
+    const adbState = await adb.available();
+    return sendJson(res, 200, {
+      ok: true,
+      node: process.version,
+      adb: { ok: adbState.ok, reason: adbState.reason, devices: await adb.devices() },
+      providers: Object.keys(loadProviders(store)),
+      time: Date.now(),
+    });
+  }
+
+  // --- fournisseurs ---
+  if (method === 'GET' && pathname === '/api/providers') {
+    const providers = loadProviders(store);
+    return sendJson(res, 200, Object.fromEntries(Object.entries(providers).map(([k, v]) => [k, publicProvider(v)])));
+  }
+  const provMatch = pathname.match(/^\/api\/providers\/([A-Za-z0-9_-]+)$/);
+  if (method === 'POST' && provMatch) {
+    const key = provMatch[1];
+    if (!DEFAULT_PROVIDERS[key]) return sendJson(res, 404, { error: 'fournisseur inconnu' });
+    const body = await readJson(req);
+    const saved = store.read('providers', {});
+    const current = { ...DEFAULT_PROVIDERS[key], ...(saved[key] || {}) };
+    const allowed = ['label', 'baseUrl', 'model', 'apiKey', 'supportsTools', 'stream', 'thinkingKwarg', 'maxTokens'];
+    for (const field of allowed) {
+      if (body[field] !== undefined) current[field] = body[field];
+    }
+    if (typeof current.maxTokens !== 'number' || current.maxTokens < 1) current.maxTokens = 768;
+    saved[key] = current;
+    store.write('providers', saved);
+    return sendJson(res, 200, publicProvider(current));
+  }
+
+  // --- sessions ---
+  if (method === 'GET' && pathname === '/api/sessions') {
+    return sendJson(res, 200, agent.listSessions());
+  }
+  if (method === 'POST' && pathname === '/api/sessions') {
+    const body = await readJson(req);
+    const session = agent.createSession({ provider: body.provider || 'qwen4', title: body.title || 'Nouvelle conversation' });
+    return sendJson(res, 201, session);
+  }
+  const sessionMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)$/);
+  if (sessionMatch) {
+    const id = sessionMatch[1];
+    if (method === 'GET') {
+      const s = agent.getSession(id);
+      return s ? sendJson(res, 200, s) : sendJson(res, 404, { error: 'session introuvable' });
+    }
+    if (method === 'DELETE') {
+      return agent.deleteSession(id) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: 'session introuvable' });
+    }
+  }
+  const modelMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/model$/);
+  if (method === 'POST' && modelMatch) {
+    const body = await readJson(req);
+    return agent.setModel(modelMatch[1], body.provider)
+      ? sendJson(res, 200, { ok: true, provider: body.provider })
+      : sendJson(res, 400, { error: 'session ou fournisseur invalide' });
+  }
+  const msgMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/messages$/);
+  if (method === 'POST' && msgMatch) {
+    const body = await readJson(req);
+    const emit = sseStart(res);
+    await agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider });
+    return sseEnd(res);
+  }
+  const confirmMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/confirm$/);
+  if (method === 'POST' && confirmMatch) {
+    const body = await readJson(req);
+    const emit = sseStart(res);
+    await agent.confirm(confirmMatch[1], body.approve === true, emit);
+    return sseEnd(res);
+  }
+  if (method === 'POST' && pathname === '/api/sessions/confirm') {
+    const body = await readJson(req);
+    const emit = sseStart(res);
+    await agent.confirm(body.sessionId, body.approve === true, emit);
+    return sseEnd(res);
+  }
+
+  // --- outils ---
+  if (method === 'GET' && pathname === '/api/tools') {
+    return sendJson(res, 200, await tools.list());
+  }
+  const toolMatch = pathname.match(/^\/api\/tools\/([A-Za-z0-9_-]+)$/);
+  if (method === 'POST' && toolMatch) {
+    const body = await readJson(req);
+    return tools.setEnabled(toolMatch[1], body.enabled !== false)
+      ? sendJson(res, 200, { ok: true })
+      : sendJson(res, 404, { error: 'outil inconnu' });
+  }
+  if (method === 'GET' && pathname === '/api/tools/journal') {
+    return sendJson(res, 200, tools.journal());
+  }
+  if (method === 'DELETE' && pathname === '/api/tools/journal') {
+    tools.clearJournal();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // --- memoire ---
+  if (method === 'GET' && pathname === '/api/memory') {
+    const items = store.read('memory', []);
+    const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+    const filtered = q ? items.filter((m) => m.text.toLowerCase().includes(q)) : items;
+    return sendJson(res, 200, filtered.slice().reverse());
+  }
+  if (method === 'POST' && pathname === '/api/memory') {
+    const body = await readJson(req);
+    const text = String(body.text || '').trim();
+    if (!text) return sendJson(res, 400, { error: 'texte vide' });
+    const items = store.read('memory', []);
+    const rec = { id: `m_${Date.now().toString(36)}`, text, source: body.source || 'utilisateur', createdAt: Date.now() };
+    items.push(rec);
+    store.write('memory', items);
+    return sendJson(res, 201, rec);
+  }
+  const memMatch = pathname.match(/^\/api\/memory\/([A-Za-z0-9_-]+)$/);
+  if (method === 'DELETE' && memMatch) {
+    const items = store.read('memory', []).filter((m) => m.id !== memMatch[1]);
+    store.write('memory', items);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  return sendJson(res, 404, { error: `route inconnue : ${method} ${pathname}` });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const port = Number(process.env.PORT || 4317);
+  const host = process.env.HOST || '127.0.0.1';
+  const { server } = createHarness();
+  server.listen(port, host, () => {
+    console.log(`Hexora Harness backend + frontend : http://${host}:${port}`);
+  });
+}

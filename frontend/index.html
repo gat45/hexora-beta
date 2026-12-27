@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Hexora Harness</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-dot"></div>
+        <div>
+          <div class="brand-name">HEXORA</div>
+          <div class="brand-sub">Harness Android · local</div>
+        </div>
+      </div>
+      <button id="new-chat" class="btn primary block">＋ Nouvelle conversation</button>
+      <nav class="tabs">
+        <button data-view="chat" class="tab active">Chat</button>
+        <button data-view="tools" class="tab">Outils</button>
+        <button data-view="memory" class="tab">Mémoire</button>
+      </nav>
+      <div class="section-label">Conversations</div>
+      <div id="session-list" class="session-list"></div>
+      <div class="sidebar-footer">
+        <span id="health-dot" class="dot"></span>
+        <span id="health-text">connexion…</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <span id="view-title">Chat</span>
+          <span id="session-title" class="muted"></span>
+        </div>
+        <div class="topbar-actions">
+          <label class="provider-label" for="provider-select">Moteur</label>
+          <select id="provider-select" class="select"></select>
+          <button id="btn-settings" class="btn ghost" title="Réglages fournisseur">⚙</button>
+        </div>
+      </header>
+
+      <!-- Vue Chat -->
+      <section id="view-chat" class="view active">
+        <div id="messages" class="messages">
+          <div class="empty-state" id="empty-state">
+            <div class="empty-orb"></div>
+            <h1>Que puis-je faire pour toi ?</h1>
+            <p>L'agent lit l'écran Android, tape, saisit du texte, lance des apps et mémorise tes préférences. Les actions sensibles demandent ta confirmation.</p>
+            <div class="suggestions">
+              <button class="suggestion" data-text="Lis l'écran actuel et décris ce qui est affiché.">Lis l'écran actuel</button>
+              <button class="suggestion" data-text="Retiens que je préfère les réponses courtes en français.">Retiens une préférence</button>
+              <button class="suggestion" data-text="Ouvre l'application Paramètres.">Ouvre les Paramètres</button>
+            </div>
+          </div>
+        </div>
+        <div id="confirm-slot" class="confirm-slot"></div>
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" placeholder="Écris ton message… (Entrée pour envoyer, Maj+Entrée pour une ligne)"></textarea>
+          <button type="submit" id="send-btn" class="btn primary send-btn" aria-label="Envoyer">Envoyer</button>
+        </form>
+      </section>
+
+      <!-- Vue Outils -->
+      <section id="view-tools" class="view">
+        <div class="panel-scroll">
+          <div class="panel-head">
+            <div>
+              <h2>Outils</h2>
+              <p class="muted">Chaque outil est activable/désactivable. La disponibilité est vérifiée en direct (adb/appareil).</p>
+            </div>
+            <button id="tools-refresh" class="btn ghost">Rafraîchir</button>
+          </div>
+          <div id="tools-list" class="cards"></div>
+          <div class="panel-head">
+            <h2>Journal des exécutions</h2>
+            <button id="journal-clear" class="btn ghost">Effacer le journal</button>
+          </div>
+          <div id="journal-list" class="cards"></div>
+        </div>
+      </section>
+
+      <!-- Vue Mémoire -->
+      <section id="view-memory" class="view">
+        <div class="panel-scroll">
+          <div class="panel-head">
+            <div>
+              <h2>Mémoire locale</h2>
+              <p class="muted">Souvenirs persistants sur cet appareil, injectés dans le contexte du modèle.</p>
+            </div>
+            <button id="memory-refresh" class="btn ghost">Rafraîchir</button>
+          </div>
+          <form id="memory-form" class="memory-form">
+            <input id="memory-input" type="text" placeholder="Ajouter un souvenir (ex: je préfère les réponses courtes)" />
+            <button type="submit" class="btn primary">Ajouter</button>
+          </form>
+          <div id="memory-list" class="cards"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="settings-dialog" class="dialog">
+    <form method="dialog" id="settings-form" class="dialog-body">
+      <h2>Réglages fournisseur</h2>
+      <div id="settings-fields" class="fields"></div>
+      <div class="dialog-actions">
+        <button value="cancel" class="btn ghost">Fermer</button>
+        <button id="settings-save" value="default" class="btn primary">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
