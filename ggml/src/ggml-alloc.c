@@ -25,32 +25,24 @@
 static uint64_t ggml_gallocr_tensor_signature(const struct ggml_tensor * t, int buffer_id) {
     uint64_t h = 1469598103934665603ULL; // FNV-1a offset basis
 #define HASH_BYTE(b) do { h ^= (uint64_t)(uint8_t)(b); h *= 1099511628211ULL; } while (0)
+    // Identite topologique SANS dimensions ni adresse brute : reserve et compute
+    // peuvent legitimement differer par la taille de batch (ex. Qwen4 reserve
+    // 256 tokens, compute 24 tokens) ; les tailles sont deja verifiees par
+    // ggml_gallocr_node_needs_realloc (size_max). On hashe donc seulement
+    // l'operation, le type, la structure de vue et le buffer.
     HASH_BYTE((uint8_t) t->op);
     HASH_BYTE((uint8_t) t->type);
-    for (int d = 0; d < GGML_MAX_DIMS; d++) {
-        for (int b = 0; b < 8; b++) HASH_BYTE((uint8_t)(t->ne[d] >> (8*b)));
-        for (int b = 0; b < (int) sizeof(t->nb[d]); b++) HASH_BYTE((uint8_t)(t->nb[d] >> (8*b)));
-    }
-    // Identite de la chaine de vues SANS pointeur brut : les graphes rebuildes
-    // (reserve vs compute) recréent les tenseurs a d'autres adresses ; hasher
-    // l'adresse de la racine de vue provoquait un faux mismatch des le premier
-    // chargement Qwen4 (model.input_embed). On hashe la structure de vue.
+    // view_offs depend du batch (ex. linear_attn_qkv_mixed-0 : 8290304 -> 688128
+    // entre reserve 256 tokens et compute 24 tokens) et n'est pas un slot
+    // alloue : on hashe la profondeur de la chaine de vues, pas l'offset.
     const struct ggml_tensor * v = t;
     while (v->view_src) {
-        for (int b = 0; b < (int) sizeof(v->view_offs); b++) HASH_BYTE((uint8_t)(v->view_offs >> (8*b)));
         HASH_BYTE((uint8_t) v->op);
         HASH_BYTE((uint8_t) v->type);
-        for (int d = 0; d < GGML_MAX_DIMS; d++) {
-            for (int b = 0; b < 8; b++) HASH_BYTE((uint8_t)(v->ne[d] >> (8*b)));
-            for (int b = 0; b < (int) sizeof(v->nb[d]); b++) HASH_BYTE((uint8_t)(v->nb[d] >> (8*b)));
-        }
         v = v->view_src;
     }
     HASH_BYTE((uint8_t) v->op);
     HASH_BYTE((uint8_t) v->type);
-    for (int d = 0; d < GGML_MAX_DIMS; d++) {
-        for (int b = 0; b < 8; b++) HASH_BYTE((uint8_t)(v->ne[d] >> (8*b)));
-    }
     for (int b = 0; b < (int) sizeof(int); b++) HASH_BYTE((uint8_t)(buffer_id >> (8*b)));
     return h;
 #undef HASH_BYTE
@@ -542,6 +534,10 @@ struct node_alloc {
 
     // Empreinte du tenseur pour lequel le plan a ete construit (diagnostic + garde).
     uint64_t debug_signature;
+    // Champs compares en cas de mismatch (diagnostic P53).
+    uint8_t debug_op, debug_type, debug_vdepth;
+    size_t debug_voffs;
+    int debug_buf;
 };
 
 struct ggml_gallocr {
@@ -1517,6 +1513,15 @@ static bool ggml_gallocr_reserve_n_impl(
         }
         // Empreinte de l'identite du tenseur a cette position du plan.
         node_alloc->debug_signature = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
+        {
+            const struct ggml_tensor * vv = node; int vd = 0;
+            while (vv->view_src) { vd++; vv = vv->view_src; }
+            node_alloc->debug_op = (uint8_t) node->op;
+            node_alloc->debug_type = (uint8_t) node->type;
+            node_alloc->debug_vdepth = (uint8_t) vd;
+            node_alloc->debug_voffs = (size_t) node->view_offs;
+            node_alloc->debug_buf = node_alloc->dst.buffer_id;
+        }
     }
     if (galloc->n_leafs < graph->n_leafs) {
         free(galloc->leaf_allocs);
@@ -1673,6 +1678,22 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
         uint64_t sig = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
         if (node_alloc->debug_signature != 0 && node_alloc->debug_signature != sig) {
             galloc->debug_mismatch_count++;
+            {
+                const struct ggml_tensor * vv = node; int vd = 0;
+                while (vv->view_src) { vd++; vv = vv->view_src; }
+                GGML_LOG_ERROR("%s: mismatch fields node %d (%s): op %d->%d type %d->%d vdepth %d->%d voffs %zu->%zu buf %d->%d | srcs ops",
+                    __func__, i, node->name,
+                    (int) node_alloc->debug_op, (int) node->op,
+                    (int) node_alloc->debug_type, (int) node->type,
+                    (int) node_alloc->debug_vdepth, vd,
+                    node_alloc->debug_voffs, (size_t) node->view_offs,
+                    node_alloc->debug_buf, node_alloc->dst.buffer_id);
+                for (int j = 0; j < GGML_MAX_SRC; j++) {
+                    if (node->src[j]) GGML_LOG_ERROR(" s%d(op=%d,type=%d,vd=%d)", j, (int) node->src[j]->op, (int) node->src[j]->type,
+                        node->src[j]->view_src ? 1 : 0);
+                }
+                GGML_LOG_ERROR("\n");
+            }
             GGML_LOG_ERROR("%s: plan/identity mismatch at node %d (%s): plan signature %016llx, current %016llx (counts/sizes matched, but tensor at this position differs from the one the plan was built for - forcing realloc to avoid silent corruption)\n",
                 __func__, i, node->name,
                 (unsigned long long) node_alloc->debug_signature,
