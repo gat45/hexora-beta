@@ -89,7 +89,26 @@ Remarque : depuis `adb shell`, `su` n’est pas toujours dans le namespace où l
 sont accessibles ; le chemin fiable est le pont de l’app (`POST http://127.0.0.1:8790/root/exec`
 avec `nsenter -t 1 -m -- ...`) ou le backend lui-même.
 
-## 5. Conséquence pour le runtime Qwen4 embarqué
+## 5. Fournir son propre modèle plus tard
+
+Le partage ne dépend pas de MobiInfer : tout dossier de modèle au format GGUF (+ experts HTP)
+déposé sur le téléphone est reconnu.
+
+- **Dépôt simple** : créer sur le téléphone `/sdcard/HexoraModels/<nom-du-modele>/` et y mettre
+  `models/*.gguf` (et le cas échéant `experts-htp-tiled/manifest.json` + `layer_*.bin`, `mmproj*.gguf`,
+  `shared/...`). L’app scanne aussi `/sdcard/Download/HexoraModels`.
+- **Surcharge explicite** : variable `HEXORA_SHARED_MODELS=/chemin1:/chemin2` pour pointer vers
+  n’importe quel(s) dossier(s), y compris la data privée d’une autre app (lue en root/global).
+- Le résultat est visible dans `GET /api/shared-models`, l’onglet Moteurs (entrée
+  `mobiinfer_shared`) et l’outil agent `shared_models`.
+- Un GGUF isolé sans sous-dossier `models/` est accepté s’il est placé directement comme dossier
+  enfant du root (`/sdcard/HexoraModels/mon-modele.gguf` n’est pas un dossier : préférer
+  `/sdcard/HexoraModels/mon-modele/mon-modele.gguf`).
+- **Téléchargement intégré** : l’onglet Moteurs & IA permet aussi de télécharger directement les
+  modèles publics MobiInfer (ModelScope/HuggingFace, SHA-256 vérifié, reprise Range) dans
+  `/sdcard/HexoraModels/<id>/` — voir `docs/05-TELECHARGEMENT-MODELES.md`.
+
+## 6. Conséquence pour le runtime Qwen4 embarqué
 
 Le runtime (libs `libllama*`, `libggml-htp-v81`, `libomni`, `libmobiinfer` wrappées) devra être
 lancé en **root dans le namespace global**, p. ex. comme sous-processus du backend Node (déjà

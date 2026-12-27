@@ -15,6 +15,9 @@ import path from 'node:path';
 const DEFAULT_ROOTS = [
   '/data/user/0/com.mobiinfer.demo.dev/files/models',
   '/data/user/0/com.mobiinfer.demo/files/models',
+  // Dépôts utilisateur : y déposer un dossier <modele>/ avec models/*.gguf (+ experts-htp-tiled/...)
+  '/sdcard/HexoraModels',
+  '/sdcard/Download/HexoraModels',
 ];
 
 export function sharedModelRoots() {

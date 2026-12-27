@@ -326,3 +326,14 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .pctl { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--muted); }
 .pctl.row { flex-direction: row; align-items: center; justify-content: space-between; }
 .pctl input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+/* --- Telechargement des modeles MobiInfer --- */
+.model-dl-card { align-items: center; }
+.model-dl-card .grow { flex: 1; min-width: 0; }
+.model-dl-card .btn { flex: none; white-space: nowrap; }
+.model-job { flex-direction: column; align-items: stretch; gap: 7px; margin-bottom: 12px; }
+.model-job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.model-progress { height: 8px; border-radius: 99px; background: rgba(255,255,255,.08); overflow: hidden; }
+.model-progress > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), #7c9dff); transition: width .3s ease; }
+.model-job .row-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+#models-storage-info { margin-bottom: 8px; }

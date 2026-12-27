@@ -6,6 +6,7 @@ import { searchWeb, fetchPage, researchWeb } from './web.mjs';
 import { TEXT_MODES, buildTextMessages, checkTextOutput } from './textguard.mjs';
 import { GmailAuth } from './gmail.mjs';
 import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
+import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
 
 const MAX_RESULT = 8000;
 const truncate = (s, n = MAX_RESULT) => (s.length > n ? `${s.slice(0, n)}… [tronqué]` : s);
@@ -1588,6 +1589,39 @@ export class ToolRegistry {
       },
     });
 
+    this.register({
+      id: 'models_catalog',
+      description: 'Liste les modeles MobiInfer telechargeables (depots publics ModelScope, manifeste SHA256SUMS), leur taille, espace libre et etat installe/telechargement.',
+      kind: 'oem',
+      confirm: false,
+      params: {},
+      execute: async () => {
+        const c = catalogWithState();
+        const gb = (n) => (n == null ? '?' : `${(n / (1024 ** 3)).toFixed(1)} Go`);
+        const job = c.job ? `\nTelechargement actif: ${c.job.modelId} ${c.job.status} ${c.job.percent}%${c.job.error ? ` (${c.job.error})` : ''}` : '';
+        return truncate(`Dossier: ${c.root} — libre: ${gb(c.freeBytes)}${job}\n` + c.models.map((m) => `${m.installed ? (m.complete ? '[installe]' : '[partiel]') : '[absent]'} ${m.id} — ${m.name} — ${gb(m.totalBytes)}${m.installed ? ` (${gb(m.installedBytes)})` : ''} — ${m.note || ''}`).join('\n'));
+      },
+    });
+    this.register({
+      id: 'model_download',
+      description: 'Telecharge un modele MobiInfer (ou pilote le telechargement : action=start|status|pause|cancel). Confirmation requise pour demarrer (plusieurs Go, depots ModelScope/HuggingFace, SHA-256 verifie).',
+      kind: 'oem',
+      confirm: true,
+      params: {
+        action: { type: 'string', description: 'start (defaut), status, pause ou cancel' },
+        id: { type: 'string', description: 'id du modele (ex: qwen4-35b-a3b-q40, minicpm5-15b-a2.5b-q3k-compact)' },
+      },
+      execute: async ({ action, id }) => {
+        const a = String(action || 'start').toLowerCase();
+        if (a === 'status') return truncate(JSON.stringify(getDownloadJob(), null, 2));
+        if (a === 'pause') return truncate(JSON.stringify(pauseModelDownload(), null, 2));
+        if (a === 'cancel') return truncate(JSON.stringify(cancelModelDownload(), null, 2));
+        if (!id) throw new Error('id requis (voir models_catalog)');
+        const job = startModelDownload(String(id));
+        return `Telechargement demarre: ${job.modelId} vers ${job.dest} (${(job.totalBytes / (1024 ** 3)).toFixed(1)} Go). Suis l avancement via GET /api/models/download ou l onglet Moteurs.`;
+      },
+    });
+
     // --- OP15 Toolkit (API HTTP locale 8766, optionnelle) ---
     const toolkitBase = () => (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
     this.register({
@@ -1743,6 +1777,8 @@ const TOOL_KEYWORDS = {
   oem_security_audit: ['securite', 'audit', 'bootloader', 'selinux', 'verified', 'forensics'],
   forensics_probe: ['forensics', 'kallsyms', 'dmesg', 'remoteproc', 'iommu', 'noyau', 'kernel', 'dsp'],
   shared_models: ['modele', 'modèle', 'poids', 'gguf', 'qwen4', 'mobiinfer', 'partage', 'partagé', 'disque', 'hdd', 'stockage', 'experts'],
+  models_catalog: ['telecharger', 'télécharger', 'telechargement', 'téléchargement', 'catalogue', 'modeles', 'modèles', 'mobiinfer', 'qwen4', 'minicpm', 'qwen3'],
+  model_download: ['telecharger', 'télécharger', 'telechargement', 'téléchargement', 'download', 'modele', 'modèle', 'mobiinfer', 'qwen4', 'qwen3', 'minicpm'],
 };
 
 export function searchMemory(items, query) {

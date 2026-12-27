@@ -647,8 +647,11 @@ function switchView(view) {
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
   if (view === 'engines') {
     loadEngines().catch((e) => alert(e.message));
+    loadModelsView().catch((e) => alert(e.message));
     loadGmailStatus().catch(() => {});
     loadMcpServers().catch(() => {});
+  } else {
+    stopModelPolling();
   }
 }
 
@@ -1137,6 +1140,178 @@ async function loadEngines() {
   updateEnginePill();
 }
 
+// ---------- Modèles MobiInfer : catalogue + téléchargement ----------
+const modelState = { root: '', freeBytes: null, models: [], job: null };
+let modelPollTimer = null;
+
+function fmtBytes(n) {
+  if (n == null || Number.isNaN(Number(n))) return '—';
+  const v = Number(n);
+  if (v >= 1024 ** 3) return `${(v / 1024 ** 3).toFixed(1)} Go`;
+  if (v >= 1024 ** 2) return `${(v / 1024 ** 2).toFixed(0)} Mo`;
+  if (v >= 1024) return `${(v / 1024).toFixed(0)} Ko`;
+  return `${Math.round(v)} o`;
+}
+function fmtDuration(sec) {
+  if (sec == null) return '';
+  const s = Math.max(0, Math.round(sec));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m ${s % 60}s`;
+  return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+}
+function jobIsActive(job) {
+  return Boolean(job && ['preparing', 'downloading', 'verifying'].includes(job.status));
+}
+function stopModelPolling() {
+  if (modelPollTimer) { clearInterval(modelPollTimer); modelPollTimer = null; }
+}
+function applyModelPolling() {
+  if (jobIsActive(modelState.job)) {
+    if (!modelPollTimer) modelPollTimer = setInterval(() => { refreshModelJob(); }, 1500);
+  } else {
+    stopModelPolling();
+  }
+}
+async function loadModelsView() {
+  const data = await api('/api/models/catalog');
+  modelState.root = data.root || '';
+  modelState.freeBytes = data.freeBytes;
+  modelState.models = data.models || [];
+  modelState.job = data.job || null;
+  applyModelState();
+  applyModelPolling();
+}
+async function refreshModelJob() {
+  try {
+    const { job } = await api('/api/models/download');
+    const wasActive = jobIsActive(modelState.job);
+    modelState.job = job || null;
+    if (modelState.job && modelState.job.status === 'completed' && wasActive) {
+      await loadModelsView();
+      return;
+    }
+    applyModelState();
+    applyModelPolling();
+  } catch { /* prochain tick */ }
+}
+function applyModelState() {
+  const info = $('#models-storage-info');
+  if (info) info.textContent = `Dossier : ${modelState.root || '/sdcard/HexoraModels'} · espace libre : ${fmtBytes(modelState.freeBytes)} · les fichiers déjà présents sont vérifiés et réutilisés`;
+  renderModelJob();
+  renderModelsCatalog();
+}
+async function startModelDownload(id) {
+  const m = modelState.models.find((x) => x.id === id);
+  if (!m) return;
+  if (modelState.freeBytes != null && modelState.freeBytes < m.totalBytes + 128 * 1024 * 1024) {
+    alert(`Espace insuffisant : ${fmtBytes(m.totalBytes)} requis, ${fmtBytes(modelState.freeBytes)} libres sur ${modelState.root}.`);
+    return;
+  }
+  if (!confirm(`Télécharger ${m.name} (${fmtBytes(m.totalBytes)}) ?\n\nTéléchargement long (plusieurs Go) sur ton réseau, vers ${modelState.root}/${m.id}. Reprise et vérification SHA-256 automatiques.`)) return;
+  try {
+    const r = await api('/api/models/download', { method: 'POST', body: JSON.stringify({ id }) });
+    modelState.job = r.job;
+    applyModelState();
+    applyModelPolling();
+  } catch (e) { alert(e.message); }
+}
+async function modelDownloadControl(action) {
+  try {
+    const r = await api(`/api/models/download/${action}`, { method: 'POST', body: '{}' });
+    if (r && r.job) modelState.job = r.job;
+    applyModelState();
+    applyModelPolling();
+    if (action !== 'pause') setTimeout(() => loadModelsView().catch(() => {}), 1200);
+  } catch (e) { alert(e.message); }
+}
+function renderModelJob() {
+  const box = $('#models-job');
+  if (!box) return;
+  const job = modelState.job;
+  if (!job) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  box.style.display = 'flex';
+  const labels = { preparing: 'Préparation', downloading: 'Téléchargement', verifying: 'Vérification', paused: 'En pause', completed: 'Terminé', cancelled: 'Annulé', error: 'Erreur' };
+  const pct = Number(job.percent) || 0;
+  let detail = `${fmtBytes(job.downloadedBytes)} / ${fmtBytes(job.totalBytes)} (${pct}%)`;
+  if (job.status === 'downloading' && job.speedBps) detail += ` · ${fmtBytes(job.speedBps)}/s`;
+  if (job.etaSeconds != null && jobIsActive(job)) detail += ` · reste ~${fmtDuration(job.etaSeconds)}`;
+  if (job.currentFile && jobIsActive(job)) detail += ` · ${job.currentFile}`;
+  if (job.fileCount) detail += ` · ${Math.min(job.fileIndex || 0, job.fileCount)}/${job.fileCount} fichiers`;
+  if (job.error) detail += ` · ${job.error}`;
+  box.innerHTML = `
+    <div class="model-job-head"><strong>${escapeHtml(job.modelId)}</strong><span class="pill">${labels[job.status] || escapeHtml(job.status)}</span></div>
+    <div class="model-progress"><i style="width:${Math.max(0, Math.min(100, pct))}%"></i></div>
+    <div class="desc">${escapeHtml(detail)}</div>
+    <div class="meta">${escapeHtml(job.dest || '')}${job.manifestSource ? ` · manifeste ${escapeHtml(job.manifestSource)}` : ''}</div>
+    <div class="row-btns" id="model-job-btns"></div>`;
+  const btns = box.querySelector('#model-job-btns');
+  const add = (label, cls, fn) => {
+    const b = document.createElement('button');
+    b.className = `btn ${cls}`;
+    b.textContent = label;
+    b.onclick = fn;
+    btns.appendChild(b);
+  };
+  if (jobIsActive(job)) {
+    add('Pause', 'ghost', () => modelDownloadControl('pause'));
+    add('Annuler', 'ghost', () => modelDownloadControl('cancel'));
+  } else if (job.status === 'paused') {
+    add('Reprendre', 'primary', () => startModelDownload(job.modelId));
+    add('Annuler', 'ghost', () => modelDownloadControl('cancel'));
+  } else if (job.status === 'error') {
+    add('Réessayer', 'primary', () => startModelDownload(job.modelId));
+    add('Fermer', 'ghost', () => { modelState.job = null; applyModelState(); });
+  } else if (job.status === 'cancelled') {
+    add('Fermer', 'ghost', () => { modelState.job = null; applyModelState(); });
+  }
+}
+function renderModelsCatalog() {
+  const list = $('#models-catalog');
+  if (!list) return;
+  list.innerHTML = '';
+  const job = modelState.job;
+  const active = jobIsActive(job);
+  for (const m of modelState.models) {
+    const card = document.createElement('div');
+    card.className = 'card model-dl-card';
+    const isThisJob = job && job.modelId === m.id;
+    let stateText;
+    if (isThisJob && active) stateText = `Téléchargement ${Number(job.percent) || 0}%`;
+    else if (isThisJob && job.status === 'paused') stateText = `En pause à ${Number(job.percent) || 0}%`;
+    else if (isThisJob && job.status === 'error') stateText = 'Erreur (voir ci-dessus)';
+    else if (m.complete) stateText = 'Installé ✓';
+    else if (m.installed) stateText = `Partiel (${fmtBytes(m.installedBytes)})`;
+    else stateText = 'Non téléchargé';
+    card.innerHTML = `
+      <div class="eng-icon">🧠</div>
+      <div class="grow">
+        <div class="title">${escapeHtml(m.name)}</div>
+        <div class="desc">${escapeHtml(m.note || '')}</div>
+        <div class="meta${m.complete ? ' ok' : ''}">${escapeHtml(m.id)} · ${fmtBytes(m.totalBytes)} · ${escapeHtml(stateText)}</div>
+      </div>`;
+    const btn = document.createElement('button');
+    btn.className = 'btn primary';
+    if (m.complete) {
+      btn.textContent = 'Installé';
+      btn.disabled = true;
+    } else if (active && isThisJob) {
+      btn.textContent = 'En cours';
+      btn.disabled = true;
+    } else if (active && !isThisJob) {
+      btn.textContent = 'Occupé';
+      btn.disabled = true;
+    } else if (isThisJob && job.status === 'paused') {
+      btn.textContent = 'Reprendre';
+      btn.onclick = () => startModelDownload(m.id);
+    } else {
+      btn.textContent = 'Télécharger';
+      btn.onclick = () => startModelDownload(m.id);
+    }
+    card.appendChild(btn);
+    list.appendChild(card);
+  }
+}
+
 function updateEnginePill() {
   const sel = (state.engines || []).find((e) => e.key === state.provider);
   const label = $('#engine-label');
@@ -1501,7 +1676,8 @@ function init() {
   $('#drawer-close').onclick = closeDrawer;
   $('#drawer-backdrop').onclick = closeDrawer;
   $('#engine-pill').onclick = () => { switchView('engines'); };
-  $('#engines-refresh').onclick = () => loadEngines().catch((e) => alert(e.message));
+  $('#engines-refresh').onclick = () => { loadEngines().catch((e) => alert(e.message)); loadModelsView().catch((e) => alert(e.message)); };
+$('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.message));
   $('#mode-btn').onclick = cycleMode;
   updateModeBtn();
   document.querySelectorAll('.chip[data-quick]').forEach((c) => {

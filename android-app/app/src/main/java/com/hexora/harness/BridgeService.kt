@@ -508,7 +508,6 @@ class BridgeService : Service() {
                     "cp -r \"$rt/.\" \$R/; " +
                     "chmod 755 \$R/libnode.so; chmod 644 \$R/nodelibs/*; " +
                     "cd \$R/harness/backend/src && LD_LIBRARY_PATH=\$R:\$R/nodelibs OPENSSL_CONF=/dev/null " +
-                    "SSL_CERT_FILE=/system/etc/security/cacerts SSL_CERT_DIR=/system/etc/security/cacerts " +
                     "HEXORA_DEVICE_BRIDGE=1 DATA_DIR=\$R/data PORT=4317 HOST=127.0.0.1 HOME=\$R TMPDIR=\$R " +
                     "nohup \$R/libnode.so \$R/harness/backend/src/server.mjs < /dev/null > \$R/backend.log 2>&1 & " +
                     "sleep 2; head -c 300 \$R/backend.log"

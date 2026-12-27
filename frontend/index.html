@@ -245,6 +245,18 @@
                 <button id="engines-refresh" class="btn ghost">Rafraîchir</button>
               </div>
               <div id="engines-list" class="cards"></div>
+
+              <div class="panel-head">
+                <div>
+                  <h2>Télécharger un modèle MobiInfer</h2>
+                  <p class="muted">Dépôts publics MobiInfer (ModelScope / HuggingFace), vérification SHA-256, reprise HTTP Range. Enregistrés dans <code>/sdcard/HexoraModels</code> puis détectés automatiquement comme modèles partagés.</p>
+                </div>
+                <button id="models-refresh" class="btn ghost">Actualiser</button>
+              </div>
+              <div id="models-storage-info" class="muted note"></div>
+              <div id="models-job" class="card model-job" style="display:none"></div>
+              <div id="models-catalog" class="cards"></div>
+
               <div class="panel-head"><h2>Fournisseur du chat</h2></div>
               <div class="engine-config">
                 <select id="provider-select" class="select"></select>

@@ -9,6 +9,7 @@ import { Agent } from './agent.mjs';
 import { collectOp15Status, runTerminal, killProcess } from './op15.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
 import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
+import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -275,6 +276,29 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   // --- modèles MobiInfer partagés (même disque, lecture root sans copie) ---
   if (method === 'GET' && pathname === '/api/shared-models') {
     return sendJson(res, 200, inspectSharedModels());
+  }
+
+  // --- catalogue + téléchargement des modèles MobiInfer (ModelScope/HuggingFace, SHA256SUMS) ---
+  if (method === 'GET' && pathname === '/api/models/catalog') {
+    return sendJson(res, 200, catalogWithState());
+  }
+  if (method === 'GET' && pathname === '/api/models/download') {
+    return sendJson(res, 200, { job: getDownloadJob() });
+  }
+  if (method === 'POST' && pathname === '/api/models/download') {
+    try {
+      const body = await readJson(req);
+      const job = startModelDownload(String(body.id || ''));
+      return sendJson(res, 200, { ok: true, job });
+    } catch (e) {
+      return sendJson(res, e.status || 400, { error: e.message, code: e.code || 'DOWNLOAD_ERROR' });
+    }
+  }
+  if (method === 'POST' && pathname === '/api/models/download/pause') {
+    return sendJson(res, 200, { ok: true, job: pauseModelDownload() });
+  }
+  if (method === 'POST' && pathname === '/api/models/download/cancel') {
+    return sendJson(res, 200, { ok: true, job: cancelModelDownload() });
   }
 
   // --- fournisseurs ---
