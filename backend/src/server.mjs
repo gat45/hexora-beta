@@ -20,6 +20,7 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
 };
@@ -148,6 +149,49 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       providers: Object.keys(loadProviders(store)),
       time: Date.now(),
     });
+  }
+
+  // --- etat des moteurs (MobiInfer Qwen4, OP15 HTP, OP15 Toolkit, ponts Android) ---
+  if (method === 'GET' && pathname === '/api/engines') {
+    const providers = loadProviders(store);
+    const engines = [];
+    for (const key of ['qwen4', 'op15']) {
+      const p = providers[key];
+      const startedAt = Date.now();
+      try {
+        const r = await fetch(`${String(p.baseUrl).replace(/\/+$/, '')}/models`, { signal: AbortSignal.timeout(2500) });
+        const txt = await r.text();
+        let models = [];
+        try { models = (JSON.parse(txt).data || []).map((m) => m.id); } catch {}
+        engines.push({
+          key, label: p.label || key, kind: 'engine',
+          ok: r.ok, status: r.status, latencyMs: Date.now() - startedAt, baseUrl: p.baseUrl,
+          detail: r.ok ? `modèle ${models.join(', ') || p.model}` : txt.slice(0, 140),
+        });
+      } catch (e) {
+        engines.push({
+          key, label: p.label || key, kind: 'engine',
+          ok: false, latencyMs: Date.now() - startedAt, baseUrl: p.baseUrl,
+          detail: e?.cause?.code || e?.message || 'injoignable',
+        });
+      }
+    }
+    const tkUrl = (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
+    try {
+      const r = await fetch(`${tkUrl}/health`, { signal: AbortSignal.timeout(1500) });
+      engines.push({ key: 'op15_toolkit', label: 'OP15 Toolkit (API 8766)', kind: 'oem', ok: r.ok, detail: `HTTP ${r.status}`, baseUrl: tkUrl });
+    } catch (e) {
+      engines.push({ key: 'op15_toolkit', label: 'OP15 Toolkit (API 8766)', kind: 'oem', ok: false, detail: 'injoignable (app/port 8766)', baseUrl: tkUrl });
+    }
+    engines.push({
+      key: 'aicore', label: 'AICore / Gemini Nano', kind: 'on-device', ok: false,
+      detail: 'résumé / correction / reformulation via app Android (ML Kit GenAI) — pont natif à brancher',
+    });
+    engines.push({
+      key: 'aiunit', label: 'AI Unit (com.oplus.aiunit)', kind: 'on-device', ok: false,
+      detail: 'fonctions OPPO/OnePlus via Binder — pont natif à brancher',
+    });
+    return sendJson(res, 200, { engines, adb: await adb.available() });
   }
 
   // --- fournisseurs ---

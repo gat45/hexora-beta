@@ -544,14 +544,62 @@ function newChat() {
 }
 
 // ---------- vues ----------
+function closeDrawer() {
+  $('#drawer').classList.remove('open');
+  $('#drawer').setAttribute('aria-hidden', 'true');
+}
+function openDrawer() {
+  $('#drawer').classList.add('open');
+  $('#drawer').setAttribute('aria-hidden', 'false');
+}
+
 function switchView(view) {
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { chat: 'Chat', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations' }[view] || view;
+  $('#view-title').textContent = { chat: 'NEXUS', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA' }[view] || view;
   if (view === 'tools') loadTools().catch((e) => alert(e.message));
   if (view === 'memory') loadMemory().catch((e) => alert(e.message));
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
+  if (view === 'engines') loadEngines().catch((e) => alert(e.message));
+}
+
+async function loadEngines() {
+  const data = await api('/api/engines');
+  state.engines = data.engines || [];
+  const list = $('#engines-list');
+  if (list) {
+    list.innerHTML = '';
+    const icons = { qwen4: '🧠', op15: '⚡', op15_toolkit: '🧩', aicore: '✨', aiunit: '🔷' };
+    const kinds = { engine: 'Moteur local', oem: 'OEM / Toolkit', 'on-device': 'Pont Android' };
+    for (const e of state.engines) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <div class="eng-icon">${icons[e.key] || '•'}</div>
+        <div class="grow">
+          <div class="title">${escapeHtml(e.label)}</div>
+          <div class="desc">${escapeHtml(e.detail || '')}</div>
+          <div class="meta${e.ok ? ' ok' : ''}">${escapeHtml(kinds[e.kind] || e.kind)} · ${e.ok ? 'en ligne' : 'indisponible'}${e.baseUrl ? ` · ${escapeHtml(e.baseUrl)}` : ''}${e.latencyMs != null ? ` · ${e.latencyMs} ms` : ''}</div>
+        </div>`;
+      list.appendChild(card);
+    }
+  }
+  updateEnginePill();
+}
+
+function updateEnginePill() {
+  const sel = (state.engines || []).find((e) => e.key === state.provider);
+  const label = $('#engine-label');
+  const dot = $('#health-dot');
+  if (!label || !dot) return;
+  if (!sel) {
+    label.textContent = state.provider ? 'moteur…' : 'moteur';
+    return;
+  }
+  const short = sel.key === 'qwen4' ? 'Qwen4' : sel.key === 'op15' ? 'OP15' : (sel.label || sel.key);
+  label.textContent = `${short} ${sel.ok ? 'actif' : 'hors ligne'}`;
+  dot.className = `dot ${sel.ok ? 'ok' : 'err'}`;
 }
 
 async function loadAutomations() {
@@ -602,21 +650,43 @@ async function loadTools() {
   const [tools, journal] = await Promise.all([api('/api/tools'), api('/api/tools/journal')]);
   const list = $('#tools-list');
   list.innerHTML = '';
+  const groupOf = (id) => {
+    if (id.startsWith('op15_toolkit')) return 'OP15 Toolkit (API 8766)';
+    if (id.startsWith('android_')) return 'Android (adb)';
+    if (id.startsWith('memory_')) return 'Mémoire';
+    if (id === 'device_shell') return 'Shell (optionnel)';
+    return 'Harnais';
+  };
+  const order = ['Harnais', 'Mémoire', 'Android (adb)', 'OP15 Toolkit (API 8766)', 'Shell (optionnel)'];
+  const byGroup = new Map();
   for (const t of tools) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    card.innerHTML = `
-      <div class="grow">
-        <div class="title">${escapeHtml(t.id)}${t.confirm ? ' · confirmation' : ''}</div>
-        <div class="desc">${escapeHtml(t.description)}</div>
-        <div class="meta${t.available ? '' : ' err'}">${escapeHtml(t.kind)} · ${t.available ? 'disponible' : `indisponible (${escapeHtml(t.reason || '')})`}</div>
-      </div>
-      <label class="switch"><input type="checkbox" ${t.enabled ? 'checked' : ''} /><span></span></label>`;
-    card.querySelector('input').onchange = async (ev) => {
-      await api(`/api/tools/${t.id}`, { method: 'POST', body: JSON.stringify({ enabled: ev.target.checked }) });
-      loadTools().catch(() => {});
-    };
-    list.appendChild(card);
+    const g = groupOf(t.id);
+    if (!byGroup.has(g)) byGroup.set(g, []);
+    byGroup.get(g).push(t);
+  }
+  for (const group of [...order, ...[...byGroup.keys()].filter((g) => !order.includes(g))]) {
+    const items = byGroup.get(group);
+    if (!items || !items.length) continue;
+    const title = document.createElement('div');
+    title.className = 'group-title';
+    title.textContent = `${group} · ${items.filter((t) => t.enabled && t.available).length}/${items.length}`;
+    list.appendChild(title);
+    for (const t of items) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <div class="grow">
+          <div class="title">${escapeHtml(t.id)}${t.confirm ? ' · confirmation' : ''}</div>
+          <div class="desc">${escapeHtml(t.description)}</div>
+          <div class="meta${t.available ? '' : ' err'}">${escapeHtml(t.kind)} · ${t.available ? 'disponible' : `indisponible (${escapeHtml(t.reason || '')})`}</div>
+        </div>
+        <label class="switch"><input type="checkbox" ${t.enabled ? 'checked' : ''} /><span></span></label>`;
+      card.querySelector('input').onchange = async (ev) => {
+        await api(`/api/tools/${t.id}`, { method: 'POST', body: JSON.stringify({ enabled: ev.target.checked }) });
+        loadTools().catch(() => {});
+      };
+      list.appendChild(card);
+    }
   }
   const jl = $('#journal-list');
   jl.innerHTML = '';
@@ -663,11 +733,9 @@ async function loadMemory() {
 async function loadHealth() {
   try {
     const h = await api('/api/health');
-    $('#health-dot').className = 'dot ok';
     const adbTxt = h.adb?.ok ? `adb ${h.adb.devices.length} appareil(s)` : 'adb indisponible';
     $('#health-text').textContent = `backend ok · ${adbTxt}`;
   } catch {
-    $('#health-dot').className = 'dot err';
     $('#health-text').textContent = 'backend injoignable';
   }
 }
@@ -721,6 +789,7 @@ async function onProviderChange() {
   if (state.sessionId) {
     try { await api(`/api/sessions/${state.sessionId}/model`, { method: 'POST', body: JSON.stringify({ provider: value }) }); } catch {}
   }
+  await loadEngines().catch(() => {});
 }
 
 function openSettings() {
@@ -840,7 +909,23 @@ function toggleMic() {
 
 function init() {
   document.querySelectorAll('.tab').forEach((t) => {
-    t.onclick = () => switchView(t.dataset.view);
+    t.onclick = () => { switchView(t.dataset.view); closeDrawer(); };
+  });
+  $('#menu-btn').onclick = openDrawer;
+  $('#drawer-close').onclick = closeDrawer;
+  $('#drawer-backdrop').onclick = closeDrawer;
+  $('#engine-pill').onclick = () => { switchView('engines'); };
+  $('#engines-refresh').onclick = () => loadEngines().catch((e) => alert(e.message));
+  document.querySelectorAll('.chip').forEach((c) => {
+    c.onclick = () => {
+      const q = c.dataset.quick === 'screen'
+        ? "Utilise android_screenshot pour capturer l'écran actuel, puis décris ce qui est affiché."
+        : c.dataset.quick === 'ui'
+          ? "Utilise android_ui pour lire l'écran actuel et résume ce qui est affiché."
+          : "Utilise android_launch pour ouvrir com.android.settings (Paramètres Android).";
+      switchView('chat');
+      sendMessage(q);
+    };
   });
   $('#new-chat').onclick = newChat;
   $('#provider-select').onchange = onProviderChange;
@@ -904,8 +989,8 @@ function init() {
   bindSuggestions();
   hideEmpty(); // s'assure que l'état vide initial est reconstruit proprement
   renderEmptyState();
-  Promise.all([loadHealth(), loadProviders(), loadSessions()]).catch(() => {});
-  setInterval(loadHealth, 15000);
+  Promise.all([loadHealth(), loadProviders(), loadSessions()]).then(() => loadEngines()).catch(() => {});
+  setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
 }
 
 init();

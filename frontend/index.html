@@ -2,134 +2,173 @@
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#080d17" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Hexora Harness</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <div class="app">
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-dot"></div>
-        <div>
-          <div class="brand-name">HEXORA</div>
-          <div class="brand-sub">Harness Android · local</div>
+  <div class="stage">
+    <div class="phone" id="phone">
+      <div class="screen">
+        <div class="bg-glow"></div>
+
+        <header class="appbar">
+          <button id="menu-btn" class="icon-btn" aria-label="Menu">☰</button>
+          <div class="appbar-title">
+            <div id="view-title" class="app-name">NEXUS</div>
+            <div id="session-title" class="sub"></div>
+          </div>
+          <button id="engine-pill" class="engine-pill" title="Moteurs &amp; IA">
+            <span id="health-dot" class="dot"></span>
+            <span id="engine-label">moteur…</span>
+          </button>
+        </header>
+
+        <main class="content">
+          <!-- Chat -->
+          <section id="view-chat" class="view active">
+            <div id="messages" class="messages"></div>
+            <div id="confirm-slot" class="confirm-slot"></div>
+            <form id="composer" class="composer">
+              <div class="quick-row">
+                <button type="button" class="chip" data-quick="screen">📸 Écran</button>
+                <button type="button" class="chip" data-quick="ui">👁 Lire l'écran</button>
+                <button type="button" class="chip" data-quick="settings">⚙ Paramètres</button>
+              </div>
+              <div class="input-row">
+                <button type="button" id="mic-btn" class="round-btn" title="Dicter" aria-pressed="false">🎤</button>
+                <textarea id="input" rows="1" placeholder="Message…"></textarea>
+                <button type="button" id="speak-btn" class="round-btn" title="Lecture vocale" aria-pressed="false">🔊</button>
+                <button type="button" id="stop-btn" class="round-btn stop" title="Arrêter" hidden>■</button>
+                <button type="submit" id="send-btn" class="send-btn" aria-label="Envoyer">↑</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Outils -->
+          <section id="view-tools" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Outils</h2>
+                  <p class="muted">Activation par outil, disponibilité réelle (adb, matériel, API).</p>
+                </div>
+                <button id="tools-refresh" class="btn ghost">Rafraîchir</button>
+              </div>
+              <div id="tools-list" class="cards"></div>
+              <div class="panel-head">
+                <h2>Journal des exécutions</h2>
+                <button id="journal-clear" class="btn ghost">Effacer</button>
+              </div>
+              <div id="journal-list" class="cards"></div>
+            </div>
+          </section>
+
+          <!-- Mémoire -->
+          <section id="view-memory" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Mémoire locale</h2>
+                  <p class="muted">Souvenirs persistants injectés dans le contexte du modèle.</p>
+                </div>
+                <button id="memory-refresh" class="btn ghost">Rafraîchir</button>
+              </div>
+              <form id="memory-form" class="memory-form">
+                <input id="memory-input" type="text" placeholder="Ajouter un souvenir…" />
+                <button type="submit" class="btn primary">Ajouter</button>
+              </form>
+              <div id="memory-list" class="cards"></div>
+            </div>
+          </section>
+
+          <!-- Automatisations -->
+          <section id="view-automations" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Automatisations</h2>
+                  <p class="muted">Routines périodiques exécutées par l'agent (une session par passage ; confirmation requise pour les actions sensibles).</p>
+                </div>
+                <button id="auto-refresh" class="btn ghost">Rafraîchir</button>
+              </div>
+              <form id="auto-form" class="auto-form">
+                <input id="auto-name" type="text" placeholder="Nom" required />
+                <select id="auto-provider" class="select"></select>
+                <input id="auto-interval" type="number" min="1" value="60" title="Intervalle en minutes" />
+                <textarea id="auto-prompt" rows="2" placeholder="Instruction exécutée par l'agent…" required></textarea>
+                <button type="submit" class="btn primary">Créer la routine</button>
+              </form>
+              <div id="automations-list" class="cards"></div>
+            </div>
+          </section>
+
+          <!-- Moteurs & IA -->
+          <section id="view-engines" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Moteurs &amp; IA</h2>
+                  <p class="muted">État réel des moteurs locaux et des ponts IA / OEM de l'appareil.</p>
+                </div>
+                <button id="engines-refresh" class="btn ghost">Rafraîchir</button>
+              </div>
+              <div id="engines-list" class="cards"></div>
+              <div class="panel-head"><h2>Fournisseur du chat</h2></div>
+              <div class="engine-config">
+                <select id="provider-select" class="select"></select>
+                <button id="btn-settings" class="btn ghost">⚙ Régler</button>
+              </div>
+              <p class="muted note">
+                MobiInfer Qwen4 (8080) et OP15 HTP (8899) sont joints via <code>adb forward</code> ou l'app Android.
+                AICore / Gemini Nano, AI Unit (<code>com.oplus.aiunit</code>) et les fonctions OEM complètes exigent le pont
+                applicatif Android (service + accessibilité) ; OP15 Toolkit passe par son API locale 8766.
+              </p>
+            </div>
+          </section>
+        </main>
+
+        <!-- Tiroir latéral -->
+        <div id="drawer" class="drawer" aria-hidden="true">
+          <div class="drawer-backdrop" id="drawer-backdrop"></div>
+          <aside class="drawer-panel">
+            <div class="drawer-head">
+              <div class="brand">
+                <div class="brand-dot"></div>
+                <div>
+                  <div class="brand-name">HEXORA</div>
+                  <div class="brand-sub">Harnais Android · local</div>
+                </div>
+              </div>
+              <button id="drawer-close" class="icon-btn" aria-label="Fermer">✕</button>
+            </div>
+            <button id="new-chat" class="btn primary block">＋ Nouvelle conversation</button>
+            <nav class="nav">
+              <button class="nav-item tab active" data-view="chat"><span>💬</span> Chat</button>
+              <button class="nav-item tab" data-view="engines"><span>🧠</span> Moteurs &amp; IA</button>
+              <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
+              <button class="nav-item tab" data-view="memory"><span>📌</span> Mémoire</button>
+              <button class="nav-item tab" data-view="automations"><span>⏱</span> Automatisations</button>
+            </nav>
+            <div class="section-label">Conversations</div>
+            <div id="session-list" class="session-list"></div>
+            <div class="sidebar-footer">
+              <span id="health-text">connexion…</span>
+            </div>
+          </aside>
         </div>
       </div>
-      <button id="new-chat" class="btn primary block">＋ Nouvelle conversation</button>
-      <nav class="tabs">
-        <button data-view="chat" class="tab active">Chat</button>
-        <button data-view="tools" class="tab">Outils</button>
-        <button data-view="memory" class="tab">Mémoire</button>
-        <button data-view="automations" class="tab">Auto</button>
-      </nav>
-      <div class="section-label">Conversations</div>
-      <div id="session-list" class="session-list"></div>
-      <div class="sidebar-footer">
-        <span id="health-dot" class="dot"></span>
-        <span id="health-text">connexion…</span>
-      </div>
-    </aside>
-
-    <main class="main">
-      <header class="topbar">
-        <div class="topbar-title">
-          <span id="view-title">Chat</span>
-          <span id="session-title" class="muted"></span>
-        </div>
-        <div class="topbar-actions">
-          <label class="provider-label" for="provider-select">Moteur</label>
-          <select id="provider-select" class="select"></select>
-          <button id="btn-settings" class="btn ghost" title="Réglages fournisseur">⚙</button>
-        </div>
-      </header>
-
-      <!-- Vue Chat -->
-      <section id="view-chat" class="view active">
-        <div id="messages" class="messages">
-          <div class="empty-state" id="empty-state">
-            <div class="empty-orb"></div>
-            <h1>Que puis-je faire pour toi ?</h1>
-            <p>L'agent lit l'écran Android, tape, saisit du texte, lance des apps et mémorise tes préférences. Les actions sensibles demandent ta confirmation.</p>
-            <div class="suggestions">
-              <button class="suggestion" data-text="Lis l'écran actuel et décris ce qui est affiché.">Lis l'écran actuel</button>
-              <button class="suggestion" data-text="Retiens que je préfère les réponses courtes en français.">Retiens une préférence</button>
-              <button class="suggestion" data-text="Ouvre l'application Paramètres.">Ouvre les Paramètres</button>
-            </div>
-          </div>
-        </div>
-        <div id="confirm-slot" class="confirm-slot"></div>
-        <form id="composer" class="composer">
-          <button type="button" id="mic-btn" class="btn ghost icon-btn" title="Dicter (reconnaissance vocale du navigateur)">🎤</button>
-          <textarea id="input" rows="1" placeholder="Écris ton message… (Entrée pour envoyer, Maj+Entrée pour une ligne)"></textarea>
-          <button type="button" id="speak-btn" class="btn ghost icon-btn" title="Lecture vocale des réponses (TTS navigateur)" aria-pressed="false">🔊</button>
-          <button type="button" id="stop-btn" class="btn ghost" hidden>■ Stop</button>
-          <button type="submit" id="send-btn" class="btn primary send-btn" aria-label="Envoyer">Envoyer</button>
-        </form>
-      </section>
-
-      <!-- Vue Automatisations -->
-      <section id="view-automations" class="view">
-        <div class="panel-scroll">
-          <div class="panel-head">
-            <div>
-              <h2>Automatisations</h2>
-              <p class="muted">Routines exécutées périodiquement par l'agent (nouvelle session par exécution). Une action sensible rencontrée reste en attente de confirmation.</p>
-            </div>
-            <button id="auto-refresh" class="btn ghost">Rafraîchir</button>
-          </div>
-          <form id="auto-form" class="auto-form">
-            <input id="auto-name" type="text" placeholder="Nom (ex: Résumé notifications)" required />
-            <select id="auto-provider" class="select"></select>
-            <input id="auto-interval" type="number" min="1" value="60" title="Intervalle en minutes" />
-            <textarea id="auto-prompt" rows="2" placeholder="Instruction exécutée par l'agent…" required></textarea>
-            <button type="submit" class="btn primary">Créer la routine</button>
-          </form>
-          <div id="automations-list" class="cards"></div>
-        </div>
-      </section>
-
-      <!-- Vue Outils -->
-      <section id="view-tools" class="view">
-        <div class="panel-scroll">
-          <div class="panel-head">
-            <div>
-              <h2>Outils</h2>
-              <p class="muted">Chaque outil est activable/désactivable. La disponibilité est vérifiée en direct (adb/appareil).</p>
-            </div>
-            <button id="tools-refresh" class="btn ghost">Rafraîchir</button>
-          </div>
-          <div id="tools-list" class="cards"></div>
-          <div class="panel-head">
-            <h2>Journal des exécutions</h2>
-            <button id="journal-clear" class="btn ghost">Effacer le journal</button>
-          </div>
-          <div id="journal-list" class="cards"></div>
-        </div>
-      </section>
-
-      <!-- Vue Mémoire -->
-      <section id="view-memory" class="view">
-        <div class="panel-scroll">
-          <div class="panel-head">
-            <div>
-              <h2>Mémoire locale</h2>
-              <p class="muted">Souvenirs persistants sur cet appareil, injectés dans le contexte du modèle.</p>
-            </div>
-            <button id="memory-refresh" class="btn ghost">Rafraîchir</button>
-          </div>
-          <form id="memory-form" class="memory-form">
-            <input id="memory-input" type="text" placeholder="Ajouter un souvenir (ex: je préfère les réponses courtes)" />
-            <button type="submit" class="btn primary">Ajouter</button>
-          </form>
-          <div id="memory-list" class="cards"></div>
-        </div>
-      </section>
-    </main>
+    </div>
   </div>
 
   <dialog id="settings-dialog" class="dialog">
-    <form method="dialog" id="settings-form" class="dialog-body">
+    <div class="dialog-body">
       <h2>Réglages fournisseur</h2>
       <div id="settings-fields" class="fields"></div>
       <div id="settings-test" class="muted"></div>
@@ -138,7 +177,7 @@
         <button type="button" id="settings-close" class="btn ghost">Fermer</button>
         <button type="button" id="settings-save" class="btn primary">Enregistrer</button>
       </div>
-    </form>
+    </div>
   </dialog>
 
   <script type="module" src="/app.js"></script>
