@@ -1,12 +1,26 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import fs from 'node:fs';
 
 const execFileAsync = promisify(execFile);
 
+/** Resout l'adb le plus fiable : ADB explicite, sinon platform-tools recent sur Windows, sinon PATH.
+ * Evite le conflit de versions (ex: C:\Android\adb.exe v32 vs platform-tools v41 qui tuent
+ * mutuellement le daemon adb). */
+export function resolveAdb(explicit) {
+  if (explicit) return explicit;
+  if (process.env.ADB) return process.env.ADB;
+  if (process.platform === 'win32') {
+    const preferred = 'C:\\Program Files\\platform-tools\\adb.exe';
+    if (fs.existsSync(preferred)) return preferred;
+  }
+  return 'adb';
+}
+
 /** Pont adb minimal : appareils, shell, parsing de l'arbre uiautomator (principe Droidrun / Mobile MCP). */
 export class Adb {
-  constructor({ adb = 'adb', deviceId = '' } = {}) {
-    this.adb = adb;
+  constructor({ adb, deviceId = process.env.DEVICE_ID || '' } = {}) {
+    this.adb = resolveAdb(adb);
     this.deviceId = deviceId;
   }
 
@@ -121,6 +135,90 @@ export class Adb {
     if (!clean) return Promise.reject(new Error('package invalide'));
     return this.shell(`monkey -p ${clean} -c android.intent.category.LAUNCHER 1`);
   }
+
+  swipe(x1, y1, x2, y2, durationMs = 300) {
+    return this.shell(`input swipe ${Math.round(x1)} ${Math.round(y1)} ${Math.round(x2)} ${Math.round(y2)} ${Math.max(50, Math.round(durationMs))}`);
+  }
+
+  longPress(x, y, durationMs = 800) {
+    return this.shell(`input swipe ${Math.round(x)} ${Math.round(y)} ${Math.round(x)} ${Math.round(y)} ${Math.max(400, Math.round(durationMs))}`);
+  }
+
+  async foreground() {
+    const out = await this.shell('dumpsys activity activities');
+    const m = out.match(/(?:topResumedActivity|mResumedActivity|ResumedActivity)[=:]\s*ActivityRecord\{\S+\s+\S+\s+([^\s}]+)/);
+    if (m) return m[1];
+    const m2 = out.match(/topResumedActivity=.*?([A-Za-z0-9_.]+\/[A-Za-z0-9_.$]+)/);
+    return m2 ? m2[1] : 'inconnu';
+  }
+
+  async packages({ thirdPartyOnly = false } = {}) {
+    const out = await this.shell(`pm list packages${thirdPartyOnly ? ' -3' : ''}`);
+    return out.split(/\r?\n/).map((l) => l.replace(/^package:/, '').trim()).filter(Boolean).sort();
+  }
+
+  async clipboardGet() {
+    return (await this.shell('cmd clipboard get-primary-clip')).trim();
+  }
+
+  async clipboardSet(text) {
+    return this.shell(`cmd clipboard set-primary-clip ${shq(text)}`);
+  }
+
+  logcat(lines = 80, tagFilter = '') {
+    const clean = String(tagFilter).replace(/[^A-Za-z0-9_.:*| -]/g, '');
+    return this.shell(`logcat -d -t ${Math.max(1, Math.min(500, Number(lines) || 80))}${clean ? ` -s ${clean}` : ''}`);
+  }
+
+  crashLog() {
+    return this.shell('logcat -d -b crash -t 120');
+  }
+
+  async deviceInfo() {
+    const out = await this.shell('getprop ro.product.model; getprop ro.product.manufacturer; getprop ro.build.version.release; getprop ro.build.version.sdk; getprop ro.soc.model; wm size; wm density');
+    return out.trim();
+  }
+
+  async hardware() {
+    const cmds = [
+      'cat /proc/meminfo | head -5',
+      'cat /proc/loadavg',
+      'dumpsys battery | grep -E "level|status|temperature|voltage"',
+      'for z in /sys/class/thermal/thermal_zone*/temp; do echo "$z=$(cat $z 2>/dev/null)"; done | head -12',
+    ];
+    const out = await this.shell(cmds.join('; echo ---; '));
+    return out.trim();
+  }
+
+  listFiles(path) {
+    return this.shell(`ls -la ${shq(path)}`);
+  }
+
+  readFile(path, maxBytes = 6000) {
+    const n = Math.max(100, Math.min(60000, Number(maxBytes) || 6000));
+    return this.shell(`head -c ${n} ${shq(path)}`);
+  }
+
+  async writeFile(remotePath, content, localTmpFile) {
+    const fs = await import('node:fs');
+    fs.writeFileSync(localTmpFile, String(content), 'utf8');
+    return this.run(['push', localTmpFile, remotePath], { timeout: 20000 });
+  }
+
+  contentQuery(uri) {
+    const clean = String(uri).replace(/['"\\]/g, '');
+    return this.shell(`content query --uri ${shq(clean)}`);
+  }
+
+  openUrl(url) {
+    const u = String(url);
+    if (!/^https?:\/\//i.test(u)) return Promise.reject(new Error('URL http(s) requise'));
+    return this.shell(`am start -a android.intent.action.VIEW -d ${shq(u)}`);
+  }
+}
+
+function shq(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
 function code(v) {

@@ -116,6 +116,21 @@ function endpointOf(provider) {
   return `${String(provider.baseUrl || '').replace(/\/+$/, '')}/chat/completions`;
 }
 
+async function callFetch(fetchImpl, url, init) {
+  try {
+    return await fetchImpl(url, init);
+  } catch (e) {
+    if (e?.name === 'AbortError') throw e;
+    const cause = e?.cause?.code || e?.cause?.message || e?.message || 'fetch failed';
+    const hint = url.includes(':8080')
+      ? ' — Qwen4 tourne sur le telephone : adb forward tcp:8080 tcp:8080 puis relance Local API dans MobiInfer Dev.'
+      : url.includes(':8899')
+        ? ' — OP15 HTP tourne sur le telephone : adb forward tcp:8899 tcp:8899 puis demarre llama-server.'
+        : ' — verifie URL/port du fournisseur dans Reglages.';
+    throw new Error(`Moteur injoignable (${url}) : ${cause}.${hint}`);
+  }
+}
+
 function parseArgs(raw) {
   try {
     const obj = JSON.parse(raw || '{}');
@@ -162,7 +177,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   let timingTps = null;
 
   if (provider.stream) {
-    const res = await fetchImpl(endpointOf(provider), {
+    const res = await callFetch(fetchImpl, endpointOf(provider), {
       method: 'POST',
       headers,
       body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
@@ -218,7 +233,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
       .filter(([, c]) => c.name)
       .map(([idx, c]) => ({ id: c.id || `call_${idx}`, toolId: c.name, args: parseArgs(c.arguments) }));
   } else {
-    const res = await fetchImpl(endpointOf(provider), {
+    const res = await callFetch(fetchImpl, endpointOf(provider), {
       method: 'POST',
       headers,
       body: JSON.stringify(body),

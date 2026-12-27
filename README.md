@@ -13,13 +13,38 @@ DeepSeek Harness Phone) et de l'expérience Nexus / OP15 / MobiInfer / OP15 Tool
   d'outil, **carte de confirmation Confirmer / Annuler**, page Outils (activation + journal) et
   page Mémoire.
 
+## Fonctionnalités
+
+**Backend**
+- Agent loop (12 tours max), sessions persistantes, compaction du contexte (~24k caractères), mémoire injectée.
+- Fournisseurs OpenAI-compatibles : `qwen4` (8080, protocole texte `TOOL_CALL`, pas de `chat_template_kwargs`),
+  `op15` (8899, SSE + tools natifs + `enable_thinking=false`), `custom` ; test de moteur (`/api/providers/:key/test`).
+- **30 outils** : mémoire, contrôle Android complet (UI, tap, swipe, appui long, saisie, touches, lancement,
+  apps, app au premier plan, presse-papiers, notifications, logcat, crash, infos appareil, matériel,
+  fichiers lecture/écriture, contacts, calendrier, ouverture URL, capture écran), OP15 Toolkit (GET/POST/DELETE),
+  `device_shell` optionnel.
+- Confirmations suspendues + reprise pour toute action sensible ; journal de 200 exécutions ; activation par outil.
+- Régénérer / éditer un message ; plugins locaux (`plugins/*.mjs`) ; automatisations périodiques persistantes.
+- Pont adb avec détection automatique du bon binaire (évite le conflit de versions adb).
+
+**Frontend**
+- Chat streaming token par token, Markdown, Stop, Copier, Régénérer, Modifier un message.
+- Cartes d'outils avec rendu des captures écran, carte Confirmer / Annuler.
+- Dictée vocale (Web Speech Recognition) et lecture vocale des réponses (SpeechSynthesis).
+- Onglets Outils (switch + journal), Mémoire, Automatisations (créer, pause, lancer, ouvrir la session, supprimer).
+- Sélecteur moteur, réglages fournisseur + bouton « Tester le moteur ».
+
 ## Lancer
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File I:\hexora\hexora-harness\start-backend.ps1
+# ou
 cd I:\hexora\hexora-harness\backend
 node src/server.mjs
 # http://127.0.0.1:4317
 ```
+
+`start-backend.ps1` choisit `platform-tools\adb.exe` et redirige `tcp:8080` (Qwen4) et `tcp:8899` (OP15) du téléphone vers le PC.
 
 Variables d'environnement :
 
@@ -31,6 +56,8 @@ Variables d'environnement :
 | `DEVICE_ID` | premier appareil | `-s <id>` pour cibler le CPH2747 |
 | `ALLOW_SHELL` | `0` | autorise l'outil `device_shell` (toujours confirmé) |
 | `HARNESS_TOKEN` | vide | si défini, exige `Authorization: Bearer <token>` sur `/api/*` |
+| `OP15_TOOLKIT_URL` | `http://127.0.0.1:8766` | base de l'API locale OP15 Toolkit (tools `op15_toolkit_*`) |
+| `PORT` / `HOST` | `4317` / `127.0.0.1` | écoute HTTP |
 
 `GET /api/health` renvoie l'état backend, la présence d'adb/appareil et les fournisseurs.
 

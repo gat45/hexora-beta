@@ -86,9 +86,10 @@ function sseEnd(res) {
 export function createHarness(options = {}) {
   const dataDir = options.dataDir || process.env.DATA_DIR || DEFAULT_DATA_DIR;
   const store = new JsonStore(dataDir);
-  const adb = options.adb || new Adb({ adb: process.env.ADB || 'adb', deviceId: process.env.DEVICE_ID || '' });
+  const adb = options.adb || new Adb({ adb: process.env.ADB || undefined, deviceId: process.env.DEVICE_ID || '' });
   const allowShell = options.allowShell ?? process.env.ALLOW_SHELL === '1';
   const tools = new ToolRegistry({ store, adb, allowShell, dataDir: store.dir });
+  const pluginsReady = tools.loadPlugins(path.join(ROOT, 'plugins'));
   const agent = new Agent({ store, tools, completeImpl: options.completeImpl });
   const token = options.token ?? process.env.HARNESS_TOKEN ?? '';
   const frontendDir = options.frontendDir || FRONTEND_DIR;
@@ -133,7 +134,7 @@ export function createHarness(options = {}) {
   };
 
   const server = http.createServer(handler);
-  return { server, agent, tools, store, adb };
+  return { server, agent, tools, store, adb, pluginsReady };
 }
 
 async function handleApi({ req, res, url, pathname, method, store, tools, agent, adb }) {
@@ -170,6 +171,30 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     store.write('providers', saved);
     return sendJson(res, 200, publicProvider(current));
   }
+  const provTestMatch = pathname.match(/^\/api\/providers\/([A-Za-z0-9_-]+)\/test$/);
+  if (method === 'POST' && provTestMatch) {
+    const providers = loadProviders(store);
+    const p = providers[provTestMatch[1]];
+    if (!p) return sendJson(res, 404, { error: 'fournisseur inconnu' });
+    const startedAt = Date.now();
+    try {
+      const resModels = await fetch(`${String(p.baseUrl).replace(/\/+$/, '')}/models`, {
+        headers: p.apiKey ? { Authorization: `Bearer ${p.apiKey}` } : undefined,
+        signal: AbortSignal.timeout(4000),
+      });
+      const txt = (await resModels.text()).slice(0, 400);
+      return sendJson(res, 200, {
+        ok: resModels.ok,
+        status: resModels.status,
+        latencyMs: Date.now() - startedAt,
+        body: txt,
+        endpoint: p.baseUrl,
+      });
+    } catch (e) {
+      const cause = e?.cause?.code || e?.message || 'fetch failed';
+      return sendJson(res, 200, { ok: false, status: 0, latencyMs: Date.now() - startedAt, error: cause, endpoint: p.baseUrl });
+    }
+  }
 
   // --- sessions ---
   if (method === 'GET' && pathname === '/api/sessions') {
@@ -198,25 +223,91 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       ? sendJson(res, 200, { ok: true, provider: body.provider })
       : sendJson(res, 400, { error: 'session ou fournisseur invalide' });
   }
+  const sseRun = async (fn) => {
+    const emit = sseStart(res);
+    const ac = new AbortController();
+    res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+    await fn(emit, ac.signal);
+    sseEnd(res);
+  };
   const msgMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/messages$/);
   if (method === 'POST' && msgMatch) {
     const body = await readJson(req);
-    const emit = sseStart(res);
-    await agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider });
-    return sseEnd(res);
+    return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, signal }));
   }
   const confirmMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/confirm$/);
   if (method === 'POST' && confirmMatch) {
     const body = await readJson(req);
-    const emit = sseStart(res);
-    await agent.confirm(confirmMatch[1], body.approve === true, emit);
-    return sseEnd(res);
+    return sseRun((emit) => agent.confirm(confirmMatch[1], body.approve === true, emit));
+  }
+  const regenMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/regenerate$/);
+  if (method === 'POST' && regenMatch) {
+    return sseRun((emit, signal) => agent.regenerate(regenMatch[1], emit, { signal }));
+  }
+  const editMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/edit$/);
+  if (method === 'POST' && editMatch) {
+    const body = await readJson(req);
+    return sseRun((emit, signal) => agent.editMessage(editMatch[1], Number(body.index), body.text, emit, { signal }));
   }
   if (method === 'POST' && pathname === '/api/sessions/confirm') {
     const body = await readJson(req);
-    const emit = sseStart(res);
-    await agent.confirm(body.sessionId, body.approve === true, emit);
-    return sseEnd(res);
+    return sseRun((emit) => agent.confirm(body.sessionId, body.approve === true, emit));
+  }
+
+  // --- automatisations / routines ---
+  if (method === 'GET' && pathname === '/api/automations') {
+    return sendJson(res, 200, store.read('automations', []));
+  }
+  if (method === 'POST' && pathname === '/api/automations') {
+    const body = await readJson(req);
+    const name = String(body.name || '').trim();
+    const prompt = String(body.prompt || '').trim();
+    const intervalMinutes = Math.max(1, Number(body.intervalMinutes) || 60);
+    if (!name || !prompt) return sendJson(res, 400, { error: 'name et prompt requis' });
+    const list = store.read('automations', []);
+    const rec = {
+      id: `a_${Date.now().toString(36)}`,
+      name,
+      prompt,
+      provider: body.provider || 'qwen4',
+      intervalMinutes,
+      enabled: body.enabled !== false,
+      createdAt: Date.now(),
+      nextRunAt: Date.now() + intervalMinutes * 60000,
+      lastRunAt: null,
+      lastResult: '',
+    };
+    list.push(rec);
+    store.write('automations', list);
+    return sendJson(res, 201, rec);
+  }
+  const autoMatch = pathname.match(/^\/api\/automations\/([A-Za-z0-9_-]+)$/);
+  if (autoMatch && (method === 'POST' || method === 'DELETE')) {
+    const list = store.read('automations', []);
+    const idx = list.findIndex((a) => a.id === autoMatch[1]);
+    if (idx < 0) return sendJson(res, 404, { error: 'automatisation introuvable' });
+    if (method === 'DELETE') {
+      list.splice(idx, 1);
+      store.write('automations', list);
+      return sendJson(res, 200, { ok: true });
+    }
+    const body = await readJson(req);
+    const a = list[idx];
+    if (body.enabled !== undefined) a.enabled = Boolean(body.enabled);
+    if (body.name !== undefined && String(body.name).trim()) a.name = String(body.name).trim();
+    if (body.prompt !== undefined && String(body.prompt).trim()) a.prompt = String(body.prompt).trim();
+    if (body.intervalMinutes !== undefined) a.intervalMinutes = Math.max(1, Number(body.intervalMinutes) || a.intervalMinutes);
+    if (body.provider !== undefined && loadProviders(store)[body.provider]) a.provider = body.provider;
+    if (body.runNow) {
+      a.nextRunAt = 0;
+    }
+    store.write('automations', list);
+    return sendJson(res, 200, a);
+  }
+  const autoRunMatch = pathname.match(/^\/api\/automations\/([A-Za-z0-9_-]+)\/run$/);
+  if (method === 'POST' && autoRunMatch) {
+    const result = await runAutomationNow({ store, agent }, autoRunMatch[1]);
+    return result ? sendJson(res, 200, result) : sendJson(res, 404, { error: 'automatisation introuvable' });
   }
 
   // --- outils ---
@@ -265,11 +356,67 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   return sendJson(res, 404, { error: `route inconnue : ${method} ${pathname}` });
 }
 
+/** Execute une automatisation tout de suite (cree une session dediee, retourne le resume). */
+export async function runAutomationNow(harness, id) {
+  const { store, agent } = harness;
+  const list = store.read('automations', []);
+  const a = list.find((x) => x.id === id);
+  if (!a) return null;
+  const session = agent.createSession({ provider: a.provider || 'qwen4', title: `Auto · ${a.name}` });
+  let text = '';
+  let error = '';
+  let pending = false;
+  await agent.runMessage(
+    session.id,
+    a.prompt,
+    (e) => {
+      if (e.type === 'text') text += e.text;
+      else if (e.type === 'error') error = e.message;
+      else if (e.type === 'confirmation') pending = true;
+    },
+    { provider: a.provider },
+  );
+  const now = Date.now();
+  a.lastRunAt = now;
+  a.nextRunAt = now + (a.intervalMinutes || 60) * 60000;
+  a.lastResult = (error || text || (pending ? 'Action en attente de confirmation' : '')).slice(0, 300);
+  a.lastSessionId = session.id;
+  store.write('automations', list);
+  return { ok: !error, sessionId: session.id, text: text.slice(0, 1000), error, pending };
+}
+
+/** Lance les automatisations dont l'echeance est passee (appele par le ticker ou a la demande). */
+export async function runDueAutomations(harness) {
+  const list = harness.store.read('automations', []);
+  const now = Date.now();
+  const due = list.filter((a) => a.enabled && (a.nextRunAt || 0) <= now);
+  for (const a of due) {
+    try {
+      await runAutomationNow(harness, a.id);
+    } catch (e) {
+      console.error(`[automation] ${a.name} : ${e.message}`);
+    }
+  }
+  return due.length;
+}
+
+export function startAutomationRunner(harness, periodMs = 30000) {
+  const timer = setInterval(() => {
+    runDueAutomations(harness).catch((e) => console.error(`[automation] ${e.message}`));
+  }, periodMs);
+  timer.unref?.();
+  return timer;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 4317);
   const host = process.env.HOST || '127.0.0.1';
-  const { server } = createHarness();
-  server.listen(port, host, () => {
+  const harness = createHarness();
+  await harness.pluginsReady;
+  const timer = startAutomationRunner(harness);
+  harness.server.listen(port, host, () => {
     console.log(`Hexora Harness backend + frontend : http://${host}:${port}`);
   });
+  process.on('SIGINT', () => { clearInterval(timer); harness.server.close(() => process.exit(0)); });
+  process.on('SIGTERM', () => { clearInterval(timer); harness.server.close(() => process.exit(0)); });
 }

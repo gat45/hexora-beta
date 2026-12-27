@@ -180,6 +180,105 @@ test('protocole texte TOOL_CALL : parsing et fournisseur sans tool-calling', asy
   assert.match(sentBody.messages[0].content, /TOOL_CALL/);
 });
 
+test('agent : regenerer, editer et compacter le contexte', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, dataDir: dir });
+  const fakeComplete = async (provider, messages, availableTools, onDelta) => {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    const text = `Reponse a ${lastUser}`;
+    onDelta(text);
+    return { content: text, toolCalls: [] };
+  };
+  const agent = new Agent({ store, tools, completeImpl: fakeComplete });
+  let sid = await agent.runMessage('', 'un', () => {});
+  assert.equal(agent.getSession(sid).messages.at(-1).content, 'Reponse a un');
+  await agent.regenerate(sid, () => {});
+  const afterRegen = agent.getSession(sid).messages;
+  assert.equal(afterRegen.filter((m) => m.role === 'assistant').length, 1);
+  assert.equal(afterRegen.at(-1).content, 'Reponse a un');
+  await agent.editMessage(sid, 0, 'deux', () => {});
+  const afterEdit = agent.getSession(sid).messages;
+  assert.equal(afterEdit[0].content, 'deux');
+  assert.equal(afterEdit.at(-1).content, 'Reponse a deux');
+
+  // compaction : un long historique reste sous le budget (~24k) et garde le dernier message
+  const s = agent.getSession(sid);
+  s.messages = [];
+  for (let i = 0; i < 60; i++) {
+    s.messages.push({ role: 'user', content: `question ${i} ` + 'x'.repeat(900) });
+    s.messages.push({ role: 'assistant', content: `reponse ${i} ` + 'y'.repeat(900) });
+  }
+  agent.save(s);
+  const built = agent.buildMessages(agent.getSession(sid));
+  const total = built.reduce((n, m) => n + String(m.content || '').length, 0);
+  assert.ok(total <= 26000, `contexte compacte trop grand : ${total}`);
+  assert.match(built.at(-1).content, /reponse 59/);
+});
+
+test('outils : plugins locaux charges dynamiquement', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, dataDir: dir });
+  const pluginDir = path.join(dir, 'plugins');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(pluginDir, 'hello.mjs'),
+    "export function register({ register, store }) { register({ id: 'hello_plugin', description: 'plugin test', kind: 'plugin', confirm: false, params: {}, execute: async () => 'bonjour plugin' }); }\n",
+  );
+  const loaded = await tools.loadPlugins(pluginDir);
+  assert.deepEqual(loaded, ['hello.mjs']);
+  const res = await tools.execute('hello_plugin', {});
+  assert.equal(res.ok, true);
+  assert.equal(res.text, 'bonjour plugin');
+});
+
+test('HTTP : automatisations, edition et regeneration', async () => {
+  const dir = tempDir();
+  let lastText = '';
+  const fakeComplete = async (provider, messages, availableTools, onDelta) => {
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+    lastText = `OK ${lastUser.slice(0, 20)}`;
+    onDelta(lastText);
+    return { content: lastText, toolCalls: [] };
+  };
+  const harness = createHarness({ dataDir: dir, frontendDir: path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'frontend'), adb: noAdb, completeImpl: fakeComplete });
+  await new Promise((resolve) => harness.server.listen(0, '127.0.0.1', resolve));
+  const { port } = harness.server.address();
+  const base = `http://127.0.0.1:${port}`;
+  const json = (pathName, method = 'GET', body) => fetch(`${base}${pathName}`, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json());
+  try {
+    const auto = await json('/api/automations', 'POST', { name: 'routine test', prompt: 'dis bonjour', intervalMinutes: 5, provider: 'qwen4' });
+    assert.ok(auto.id);
+    const run = await json(`/api/automations/${auto.id}/run`, 'POST');
+    assert.equal(run.ok, true);
+    assert.match(run.text, /OK/);
+    const list = await json('/api/automations');
+    assert.equal(list[0].lastResult.includes('OK'), true);
+    assert.ok(list[0].lastSessionId);
+    await json(`/api/automations/${auto.id}`, 'POST', { enabled: false });
+    assert.equal((await json('/api/automations'))[0].enabled, false);
+
+    const sid = (await json('/api/sessions', 'POST', { provider: 'qwen4' })).id;
+    const sse = async (pathName, body) => {
+      const raw = await (await fetch(`${base}${pathName}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).text();
+      return raw.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).filter((d) => d !== '[DONE]').map((d) => JSON.parse(d));
+    };
+    const ev1 = await sse(`/api/sessions/${sid}/messages`, { text: 'premier' });
+    assert.equal(ev1.at(-1).type, 'done');
+    assert.match(ev1.at(-1).message, /OK premier/);
+    await sse(`/api/sessions/${sid}/regenerate`, {});
+    let session = await json(`/api/sessions/${sid}`);
+    assert.equal(session.messages.filter((m) => m.role === 'assistant').length, 1);
+    await sse(`/api/sessions/${sid}/edit`, { index: 0, text: 'modifie' });
+    session = await json(`/api/sessions/${sid}`);
+    assert.equal(session.messages[0].content, 'modifie');
+    assert.match(session.messages.at(-1).content, /OK modifie/);
+  } finally {
+    await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
 test('HTTP : sante, sessions, memoire, SSE et confirmation', async () => {
   const dir = tempDir();
   let step = 0;

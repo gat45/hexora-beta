@@ -21,6 +21,7 @@
         <button data-view="chat" class="tab active">Chat</button>
         <button data-view="tools" class="tab">Outils</button>
         <button data-view="memory" class="tab">Mémoire</button>
+        <button data-view="automations" class="tab">Auto</button>
       </nav>
       <div class="section-label">Conversations</div>
       <div id="session-list" class="session-list"></div>
@@ -59,9 +60,33 @@
         </div>
         <div id="confirm-slot" class="confirm-slot"></div>
         <form id="composer" class="composer">
+          <button type="button" id="mic-btn" class="btn ghost icon-btn" title="Dicter (reconnaissance vocale du navigateur)">🎤</button>
           <textarea id="input" rows="1" placeholder="Écris ton message… (Entrée pour envoyer, Maj+Entrée pour une ligne)"></textarea>
+          <button type="button" id="speak-btn" class="btn ghost icon-btn" title="Lecture vocale des réponses (TTS navigateur)" aria-pressed="false">🔊</button>
+          <button type="button" id="stop-btn" class="btn ghost" hidden>■ Stop</button>
           <button type="submit" id="send-btn" class="btn primary send-btn" aria-label="Envoyer">Envoyer</button>
         </form>
+      </section>
+
+      <!-- Vue Automatisations -->
+      <section id="view-automations" class="view">
+        <div class="panel-scroll">
+          <div class="panel-head">
+            <div>
+              <h2>Automatisations</h2>
+              <p class="muted">Routines exécutées périodiquement par l'agent (nouvelle session par exécution). Une action sensible rencontrée reste en attente de confirmation.</p>
+            </div>
+            <button id="auto-refresh" class="btn ghost">Rafraîchir</button>
+          </div>
+          <form id="auto-form" class="auto-form">
+            <input id="auto-name" type="text" placeholder="Nom (ex: Résumé notifications)" required />
+            <select id="auto-provider" class="select"></select>
+            <input id="auto-interval" type="number" min="1" value="60" title="Intervalle en minutes" />
+            <textarea id="auto-prompt" rows="2" placeholder="Instruction exécutée par l'agent…" required></textarea>
+            <button type="submit" class="btn primary">Créer la routine</button>
+          </form>
+          <div id="automations-list" class="cards"></div>
+        </div>
       </section>
 
       <!-- Vue Outils -->
@@ -107,9 +132,11 @@
     <form method="dialog" id="settings-form" class="dialog-body">
       <h2>Réglages fournisseur</h2>
       <div id="settings-fields" class="fields"></div>
+      <div id="settings-test" class="muted"></div>
       <div class="dialog-actions">
-        <button value="cancel" class="btn ghost">Fermer</button>
-        <button id="settings-save" value="default" class="btn primary">Enregistrer</button>
+        <button type="button" id="settings-test-btn" class="btn ghost">Tester le moteur</button>
+        <button type="button" id="settings-close" class="btn ghost">Fermer</button>
+        <button type="button" id="settings-save" class="btn primary">Enregistrer</button>
       </div>
     </form>
   </dialog>

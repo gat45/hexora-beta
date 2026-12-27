@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { Adb } from './adb.mjs';
 
 const MAX_RESULT = 8000;
@@ -286,6 +287,330 @@ export class ToolRegistry {
       },
       execute: async ({ cmd }) => truncate(String(await this.adb.shell(String(cmd)))),
     });
+
+    // --- Controle Android avance ---
+    this.register({
+      id: 'android_swipe',
+      description: 'Glisse/scroll de (x1,y1) vers (x2,y2) sur l\'ecran Android.',
+      kind: 'device-action',
+      confirm: true,
+      params: {
+        x1: { type: 'number', required: true },
+        y1: { type: 'number', required: true },
+        x2: { type: 'number', required: true },
+        y2: { type: 'number', required: true },
+        duration_ms: { type: 'number', description: 'Duree en ms (defaut 300)' },
+      },
+      available: adbAvail,
+      execute: async ({ x1, y1, x2, y2, duration_ms }) => {
+        await this.adb.swipe(Number(x1), Number(y1), Number(x2), Number(y2), Number(duration_ms) || 300);
+        return `Glissement (${x1},${y1}) -> (${x2},${y2}).`;
+      },
+    });
+
+    this.register({
+      id: 'android_longpress',
+      description: 'Appui long sur un element (text) ou des coordonnees (x,y).',
+      kind: 'device-action',
+      confirm: true,
+      params: {
+        text: { type: 'string' },
+        x: { type: 'number' },
+        y: { type: 'number' },
+        duration_ms: { type: 'number' },
+      },
+      available: adbAvail,
+      execute: async ({ text, x, y, duration_ms }) => {
+        let nx = Number(x);
+        let ny = Number(y);
+        if (text) {
+          const node = await this.adb.findByText(text);
+          if (!node) throw new Error(`element introuvable : ${text}`);
+          nx = node.center[0]; ny = node.center[1];
+        }
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) throw new Error('fournir text ou x,y');
+        await this.adb.longPress(nx, ny, Number(duration_ms) || 800);
+        return `Appui long a (${Math.round(nx)}, ${Math.round(ny)}).`;
+      },
+    });
+
+    this.register({
+      id: 'android_wait',
+      description: 'Attend N millisecondes (max 10000) avant de continuer.',
+      kind: 'device-read',
+      confirm: false,
+      params: { ms: { type: 'number', required: true } },
+      execute: async ({ ms }) => {
+        const delay = Math.max(0, Math.min(10000, Number(ms) || 0));
+        await new Promise((r) => setTimeout(r, delay));
+        return `Attente de ${delay} ms.`;
+      },
+    });
+
+    this.register({
+      id: 'android_foreground',
+      description: 'Retourne l\'application/activite au premier plan.',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => `Au premier plan : ${await this.adb.foreground()}`,
+    });
+
+    this.register({
+      id: 'android_apps',
+      description: 'Liste les applications Android installees (filtre optionnel par sous-chaine).',
+      kind: 'device-read',
+      confirm: false,
+      params: {
+        filter: { type: 'string', description: 'Sous-chaine du package' },
+        third_party_only: { type: 'boolean', description: 'true pour les apps installees uniquement' },
+      },
+      available: adbAvail,
+      execute: async ({ filter, third_party_only }) => {
+        const third = String(third_party_only) === 'true';
+        const pkgs = await this.adb.packages({ thirdPartyOnly: third });
+        const q = String(filter || '').toLowerCase();
+        const list = q ? pkgs.filter((p) => p.toLowerCase().includes(q)) : pkgs;
+        return `${list.length} package(s) :\n${list.slice(0, 150).join('\n')}`;
+      },
+    });
+
+    this.register({
+      id: 'android_clipboard_get',
+      description: 'Lit le presse-papiers Android.',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => `Presse-papiers : ${truncate(await this.adb.clipboardGet(), 2000)}`,
+    });
+
+    this.register({
+      id: 'android_clipboard_set',
+      description: 'Ecrit un texte dans le presse-papiers Android.',
+      kind: 'device-action',
+      confirm: true,
+      params: { text: { type: 'string', required: true } },
+      available: adbAvail,
+      execute: async ({ text }) => {
+        await this.adb.clipboardSet(String(text));
+        return 'Presse-papiers mis a jour.';
+      },
+    });
+
+    this.register({
+      id: 'android_notifications',
+      description: 'Lit les notifications actives (titres et textes).',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => {
+        const raw = await this.adb.shell('dumpsys notification --noredact');
+        const lines = raw.split(/\r?\n/).filter((l) => /android\.title=|android\.text=|pkg=/.test(l));
+        return truncate(lines.slice(0, 60).join('\n')) || 'Aucune notification lisible.';
+      },
+    });
+
+    this.register({
+      id: 'android_logcat',
+      description: 'Lit les dernieres lignes de logcat Android (filtre tag optionnel).',
+      kind: 'device-read',
+      confirm: false,
+      params: {
+        lines: { type: 'number', description: 'Nombre de lignes (max 500)' },
+        filter: { type: 'string', description: 'Tag logcat (ex: ActivityManager)' },
+      },
+      available: adbAvail,
+      execute: async ({ lines, filter }) => truncate(await this.adb.logcat(lines, filter)) || 'logcat vide.',
+    });
+
+    this.register({
+      id: 'android_crash',
+      description: 'Lit les dernieres entrees du buffer crash Android.',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => truncate(await this.adb.crashLog()) || 'Aucun crash recent.',
+    });
+
+    this.register({
+      id: 'android_device_info',
+      description: 'Informations appareil : modele, version Android, SDK, SoC, resolution, densite.',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => await this.adb.deviceInfo(),
+    });
+
+    this.register({
+      id: 'android_hardware',
+      description: 'Etat materiel : memoire, charge CPU, batterie, temperatures thermiques.',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => await this.adb.hardware(),
+    });
+
+    this.register({
+      id: 'android_open_url',
+      description: 'Ouvre une URL http(s) dans le navigateur Android.',
+      kind: 'device-action',
+      confirm: true,
+      params: { url: { type: 'string', required: true } },
+      available: adbAvail,
+      execute: async ({ url }) => {
+        await this.adb.openUrl(url);
+        return `URL ouverte : ${url}`;
+      },
+    });
+
+    this.register({
+      id: 'android_files',
+      description: 'Liste un dossier (action=list) ou lit un fichier texte (action=read) sur l\'appareil.',
+      kind: 'device-read',
+      confirm: false,
+      params: {
+        path: { type: 'string', required: true },
+        action: { type: 'string', description: 'list (defaut) ou read' },
+        max_bytes: { type: 'number' },
+      },
+      available: adbAvail,
+      execute: async ({ path: p, action, max_bytes }) => {
+        const act = String(action || 'list').toLowerCase();
+        if (act === 'read') return await this.adb.readFile(p, max_bytes || 6000);
+        return await this.adb.listFiles(p);
+      },
+    });
+
+    this.register({
+      id: 'android_write_file',
+      description: 'Ecrit un fichier texte sur l\'appareil (push adb).',
+      kind: 'device-action',
+      confirm: true,
+      params: {
+        path: { type: 'string', required: true },
+        content: { type: 'string', required: true },
+      },
+      available: adbAvail,
+      execute: async ({ path: p, content }) => {
+        const tmpDir = path.join(this.dataDir, 'tmp');
+        fs.mkdirSync(tmpDir, { recursive: true });
+        const tmp = path.join(tmpDir, `push-${Date.now()}.txt`);
+        try {
+          const out = await this.adb.writeFile(String(p), content, tmp);
+          return `Fichier ecrit : ${p}${out ? ` (${String(out).trim()})` : ''}`;
+        } finally {
+          fs.rmSync(tmp, { force: true });
+        }
+      },
+    });
+
+    this.register({
+      id: 'android_contacts',
+      description: 'Recherche des contacts Android (nom et numero) via content provider.',
+      kind: 'device-read',
+      confirm: false,
+      params: { query: { type: 'string', description: 'Filtre nom/numero (optionnel)' } },
+      available: adbAvail,
+      execute: async ({ query }) => {
+        const raw = await this.adb.contentQuery('content://contacts/phones');
+        const q = String(query || '').toLowerCase();
+        const lines = raw.split(/\r?\n/).filter((l) => l.trim());
+        const filtered = q ? lines.filter((l) => l.toLowerCase().includes(q)) : lines;
+        return truncate(filtered.slice(0, 80).join('\n')) || 'Aucun contact lisible.';
+      },
+    });
+
+    this.register({
+      id: 'android_calendar_events',
+      description: 'Lit les prochains evenements du calendrier Android via content provider.',
+      kind: 'device-read',
+      confirm: false,
+      params: { limit: { type: 'number', description: 'Nombre max (defaut 20)' } },
+      available: adbAvail,
+      execute: async ({ limit }) => {
+        const raw = await this.adb.contentQuery('content://com.android.calendar/events');
+        const lines = raw.split(/\r?\n/).filter((l) => l.trim());
+        return truncate(lines.slice(0, Math.max(1, Math.min(100, Number(limit) || 20))).join('\n')) || 'Aucun evenement lisible.';
+      },
+    });
+
+    // --- OP15 Toolkit (API HTTP locale 8766, optionnelle) ---
+    const toolkitBase = () => (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
+    this.register({
+      id: 'op15_toolkit_status',
+      description: 'Verifie la disponibilite de l\'API locale OP15 Toolkit (port 8766) et liste les chemins connus.',
+      kind: 'diagnostic',
+      confirm: false,
+      params: {},
+      execute: async () => {
+        try {
+          const res = await fetch(`${toolkitBase()}/health`, { signal: AbortSignal.timeout(2500) });
+          const txt = (await res.text()).slice(0, 500);
+          return `OP15 Toolkit ${toolkitBase()} : HTTP ${res.status} ${txt}`;
+        } catch (e) {
+          return `OP15 Toolkit injoignable sur ${toolkitBase()} (${e.message}). Lance l'app OP15 Toolkit ou configure OP15_TOOLKIT_URL.`;
+        }
+      },
+    });
+    this.register({
+      id: 'op15_toolkit_get',
+      description: 'Lit un endpoint GET de l\'API locale OP15 Toolkit (port 8766 par defaut), sans confirmation.',
+      kind: 'device-read',
+      confirm: false,
+      params: { path: { type: 'string', description: 'Chemin, ex: /api/health', required: true } },
+      execute: async ({ path: p }) => {
+        const url = `${toolkitBase()}${String(p).startsWith('/') ? p : `/${p}`}`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        return truncate(`HTTP ${res.status}\n${(await res.text()).slice(0, 7000)}`);
+      },
+    });
+    this.register({
+      id: 'op15_toolkit_post',
+      description: 'Appelle un endpoint POST ou DELETE de l\'API locale OP15 Toolkit (port 8766 par defaut), avec confirmation.',
+      kind: 'device-action',
+      confirm: true,
+      params: {
+        path: { type: 'string', description: 'Chemin, ex: /api/action', required: true },
+        method: { type: 'string', description: 'POST ou DELETE (defaut POST)' },
+        body: { type: 'string', description: 'Corps JSON' },
+      },
+      execute: async ({ path: p, method, body }) => {
+        const m = String(method || 'POST').toUpperCase();
+        if (!['POST', 'DELETE'].includes(m)) throw new Error('methode non supportee (POST/DELETE)');
+        const url = `${toolkitBase()}${String(p).startsWith('/') ? p : `/${p}`}`;
+        const res = await fetch(url, {
+          method: m,
+          headers: body ? { 'Content-Type': 'application/json' } : undefined,
+          body: m === 'POST' && body ? body : undefined,
+          signal: AbortSignal.timeout(8000),
+        });
+        return truncate(`HTTP ${res.status}\n${(await res.text()).slice(0, 7000)}`);
+      },
+    });
+  }
+
+  /** Charge des plugins locaux (plugins/*.mjs exportant register({register, store, adb})). */
+  async loadPlugins(dir) {
+    if (!fs.existsSync(dir)) return [];
+    const loaded = [];
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.mjs'))) {
+      try {
+        const mod = await import(pathToFileURL(path.join(dir, file)).href);
+        if (typeof mod.register === 'function') {
+          mod.register({ register: (tool) => this.register(tool), store: this.store, adb: this.adb });
+          loaded.push(file);
+        }
+      } catch (e) {
+        console.error(`[plugin] ${file} ignore : ${e.message}`);
+      }
+    }
+    return loaded;
   }
 }
 

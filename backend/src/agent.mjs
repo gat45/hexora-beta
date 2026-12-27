@@ -101,13 +101,32 @@ export class Agent {
         content: 'Memoire locale pertinente :\n' + hits.map((h) => `- ${h.text}`).join('\n'),
       });
     }
-    for (const m of session.messages) {
+    const recent = this.trimContext(session.messages);
+    for (const m of recent) {
       const clean = { role: m.role, content: m.content ?? '' };
       if (m.tool_calls) clean.tool_calls = m.tool_calls;
       if (m.tool_call_id) clean.tool_call_id = m.tool_call_id;
       messages.push(clean);
     }
     return messages;
+  }
+
+  /** Compaction simple par budget de caracteres (~24k), sans jamais couper un appel d'outil
+   * de son resultat : on retire les tours les plus anciens jusqu'au prochain message user. */
+  trimContext(all) {
+    const sizeOf = (m) =>
+      String(m.content || '').length +
+      (m.tool_calls ? m.tool_calls.reduce((n, c) => n + String(c.function?.name || '').length + String(c.function?.arguments || '').length, 0) : 0);
+    let msgs = all.slice();
+    let total = msgs.reduce((n, m) => n + sizeOf(m), 0);
+    const budget = 24000;
+    while (total > budget && msgs.length > 6) {
+      const cut = msgs.findIndex((m, i) => i > 0 && m.role === 'user');
+      if (cut <= 0) break;
+      total -= msgs.slice(0, cut).reduce((n, m) => n + sizeOf(m), 0);
+      msgs = msgs.slice(cut);
+    }
+    return msgs;
   }
 
   /** Envoie un message utilisateur et diffuse les evenements SSE. Retourne l'id de session. */
@@ -139,8 +158,38 @@ export class Agent {
     if (!session.title || session.title === 'Nouvelle conversation') session.title = clean.slice(0, 48);
     this.save(session);
     emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
-    await this.loop(session, emit);
+    await this.loop(session, emit, opts.signal);
     return session.id;
+  }
+
+  /** Regenere la derniere reponse : retire les messages assistant/outil finaux et relance la boucle. */
+  async regenerate(sessionId, emit, opts = {}) {
+    const session = this.getSession(sessionId);
+    if (!session) return emit({ type: 'error', message: 'Session introuvable.' });
+    if (session.pending) return emit({ type: 'error', message: 'Une action est en attente de confirmation.' });
+    const msgs = session.messages;
+    while (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.pop();
+    if (!msgs.length) return emit({ type: 'error', message: 'Rien a regenerer.' });
+    session.updatedAt = Date.now();
+    this.save(session);
+    emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
+    await this.loop(session, emit, opts.signal);
+  }
+
+  /** Edite un message utilisateur (index dans messages) et relance a partir de la. */
+  async editMessage(sessionId, index, text, emit, opts = {}) {
+    const session = this.getSession(sessionId);
+    if (!session) return emit({ type: 'error', message: 'Session introuvable.' });
+    if (session.pending) return emit({ type: 'error', message: 'Une action est en attente de confirmation.' });
+    const clean = String(text ?? '').trim();
+    const msg = session.messages[index];
+    if (!msg || msg.role !== 'user' || !clean) return emit({ type: 'error', message: 'Message utilisateur invalide.' });
+    session.messages.splice(index);
+    session.messages.push({ role: 'user', content: clean });
+    session.updatedAt = Date.now();
+    this.save(session);
+    emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
+    await this.loop(session, emit, opts.signal);
   }
 
   /** Confirme ou annule l'action en attente, puis reprend la boucle (meme flux SSE). */
@@ -214,20 +263,35 @@ export class Agent {
     return 'continue';
   }
 
-  async loop(session, emit) {
+  async loop(session, emit, signal) {
     const providers = loadProviders(this.store);
     const provider = providers[session.provider] || providers.qwen4;
     for (let step = 0; step < this.maxSteps; step++) {
+      if (signal?.aborted) {
+        this.save(session);
+        return;
+      }
       const tools = await this.tools.availableForModel();
       const messages = this.buildMessages(session);
       let streamed = '';
       let result;
       try {
-        result = await this.completeImpl(provider, messages, tools, (delta) => {
-          streamed += delta;
-          emit({ type: 'text', text: delta });
-        });
+        result = await this.completeImpl(
+          provider,
+          messages,
+          tools,
+          (delta) => {
+            streamed += delta;
+            emit({ type: 'text', text: delta });
+          },
+          { signal },
+        );
       } catch (e) {
+        if (e?.name === 'AbortError' || signal?.aborted) {
+          emit({ type: 'error', message: 'Generation arretee.' });
+          this.save(session);
+          return;
+        }
         emit({ type: 'error', message: `Erreur moteur (${session.provider}) : ${e.message}` });
         this.save(session);
         return;

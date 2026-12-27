@@ -42,17 +42,20 @@ Un seul `pending` par session ; une action expire après 120 s (traitée comme a
 
 ## Outils
 
-| Outil | Type | Confirmation | Disponibilité |
-| --- | --- | --- | --- |
-| `memory_add`, `memory_search` | mémoire | non | toujours |
-| `list_tools` | diagnostic | non | toujours |
-| `android_ui` | lecture | non | adb + appareil connecté |
-| `android_screenshot` | lecture | non | idem |
-| `android_tap`, `android_input`, `android_key` | Action | **oui** | idem |
-| `android_launch` | Action | **oui** | idem |
-| `device_shell` | shell | **oui** | `ALLOW_SHELL=1` + adb |
+## Outils (30)
 
-Tout outil peut être désactivé depuis la page Outils (`POST /api/tools/:id`).
+| Domaine | Outils |
+| --- | --- |
+| Mémoire / diagnostic | `memory_add`, `memory_search`, `list_tools` |
+| Lecture Android | `android_ui`, `android_screenshot`, `android_foreground`, `android_apps`, `android_clipboard_get`, `android_notifications`, `android_logcat`, `android_crash`, `android_device_info`, `android_hardware`, `android_contacts`, `android_calendar_events` |
+| Fichiers Android | `android_files` (`list`/`read`), `android_write_file` (confirmé) |
+| Actions Android (confirmées) | `android_tap`, `android_swipe`, `android_longpress`, `android_input`, `android_key`, `android_launch`, `android_open_url`, `android_clipboard_set` |
+| Attente | `android_wait` |
+| OP15 Toolkit | `op15_toolkit_status`, `op15_toolkit_get`, `op15_toolkit_post` (confirmé) |
+| Shell | `device_shell` (confirmé, `ALLOW_SHELL=1`) |
+
+Tout outil peut être désactivé depuis la page Outils (`POST /api/tools/:id`). Les plugins locaux
+`plugins/*.mjs` peuvent enregistrer d'autres outils via `export function register({ register, store, adb }) {}`.
 
 ## Protocole texte pour modèles sans tool-calling
 

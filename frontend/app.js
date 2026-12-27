@@ -9,6 +9,8 @@ const state = {
   streaming: false,
   pending: null,
   view: 'chat',
+  abort: null,
+  tts: localStorage.getItem('hexora.tts') === '1',
 };
 
 // ---------- utilitaires ----------
@@ -64,11 +66,12 @@ async function api(path, opts = {}) {
 }
 
 // ---------- SSE ----------
-async function streamPost(path, body, onEvent) {
+async function streamPost(path, body, onEvent, signal) {
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok || !res.body) {
     const t = await res.text().catch(() => '');
@@ -108,19 +111,68 @@ function hideEmpty() {
   if (empty) empty.remove();
 }
 
-function addUserBubble(text) {
+function addUserBubble(text, index = null, isLast = false) {
   const el = document.createElement('div');
   el.className = 'msg user';
-  el.innerHTML = `<div class="bubble">${escapeHtml(text).replace(/\n/g, '<br>')}</div>`;
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  const txt = document.createElement('div');
+  txt.innerHTML = escapeHtml(text).replace(/\n/g, '<br>');
+  bubble.appendChild(txt);
+  if (index != null) {
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    const editBtn = document.createElement('button');
+    editBtn.textContent = 'Modifier';
+    editBtn.onclick = () => startEdit(el, index, text);
+    actions.appendChild(editBtn);
+    if (isLast) {
+      const retry = document.createElement('button');
+      retry.textContent = 'Régénérer';
+      retry.onclick = () => regenerate();
+      actions.appendChild(retry);
+    }
+    bubble.appendChild(actions);
+  }
+  el.appendChild(bubble);
   messagesEl.appendChild(el);
   scrollBottom();
 }
 
-function addAssistantBubble(text, streaming = false) {
+function addAssistantBubble(text, { streaming = false, canRegenerate = false } = {}) {
   const el = document.createElement('div');
   el.className = 'msg assistant';
-  el.innerHTML = `<div class="bubble"><div class="role">HEXORA</div><div class="md"></div>${streaming ? '<span class="muted">…</span>' : ''}</div>`;
-  el.querySelector('.md').innerHTML = mdToHtml(text);
+  const bubble = document.createElement('div');
+  bubble.className = 'bubble';
+  const role = document.createElement('div');
+  role.className = 'role';
+  role.textContent = 'HEXORA';
+  const md = document.createElement('div');
+  md.className = 'md';
+  md.innerHTML = mdToHtml(text);
+  bubble.appendChild(role);
+  bubble.appendChild(md);
+  if (streaming) {
+    const cur = document.createElement('span');
+    cur.className = 'muted';
+    cur.textContent = '…';
+    bubble.appendChild(cur);
+  } else {
+    const actions = document.createElement('div');
+    actions.className = 'msg-actions';
+    const copy = document.createElement('button');
+    copy.textContent = 'Copier';
+    copy.onclick = () => navigator.clipboard?.writeText(text).catch(() => {});
+    actions.appendChild(copy);
+    if (canRegenerate) {
+      const regen = document.createElement('button');
+      regen.textContent = 'Régénérer';
+      regen.onclick = () => regenerate();
+      actions.appendChild(regen);
+    }
+    bubble.appendChild(actions);
+  }
+  el.appendChild(bubble);
   messagesEl.appendChild(el);
   scrollBottom();
   return el;
@@ -147,12 +199,23 @@ function makeToolCard(toolId, args, status = 'running', result = '', durationMs 
     <div class="tool-result"></div>`;
   card.querySelector('.tool-args').textContent = JSON.stringify(args || {});
   const resEl = card.querySelector('.tool-result');
-  if (result) resEl.textContent = result;
+  const setResult = (text) => {
+    resEl.textContent = text || '';
+    const shot = String(text || '').match(/\/files\/screenshots\/([\w.-]+\.png)/);
+    if (shot) {
+      const img = document.createElement('img');
+      img.className = 'shot';
+      img.alt = 'Capture ecran';
+      img.src = `/files/screenshots/${shot[1]}`;
+      resEl.appendChild(img);
+    }
+  };
+  setResult(result);
   card._update = (st, text, ms) => {
     const badge = card.querySelector('.tool-status');
     badge.className = `tool-status ${st}`;
     badge.textContent = `${({ running: 'en cours', ok: 'ok', err: 'échec', cancelled: 'annulé' }[st] || st)}${ms != null ? ` · ${ms} ms` : ''}`;
-    if (text != null) resEl.textContent = text;
+    if (text != null) setResult(text);
   };
   return card;
 }
@@ -218,7 +281,7 @@ function handleEvent(e) {
   if (e.type === 'done') {
     if (state.pending) { state.pending = null; renderConfirm(); }
     live = null;
-    if (e.message && !state.session?.messages?.length) {}
+    if (e.message) speakText(e.message);
     loadSessions().catch(() => {});
     return;
   }
@@ -250,28 +313,96 @@ function renderConfirm() {
 
 async function decide(approve) {
   if (!state.sessionId || state.streaming) return;
-  const pending = state.pending;
   state.pending = null;
   renderConfirm();
-  state.streaming = true; updateComposer();
-  live = null;
-  ensureLive();
-  try {
-    await streamPost(`/api/sessions/${state.sessionId}/confirm`, { approve }, handleEvent);
-  } catch (err) {
-    addError(`Erreur confirmation : ${err.message}`);
-    if (pending) { state.pending = pending; renderConfirm(); }
-  } finally {
-    state.streaming = false;
-    live = null;
-    updateComposer();
-    loadSessions().catch(() => {});
-  }
+  await runStream(`/api/sessions/${state.sessionId}/confirm`, { approve });
 }
 
 function updateComposer() {
   $('#send-btn').disabled = state.streaming;
   $('#input').disabled = state.streaming;
+  $('#stop-btn').hidden = !state.streaming;
+}
+
+function stopStream() {
+  if (!state.abort) return;
+  state.abort.abort();
+}
+
+async function refreshSession() {
+  if (!state.sessionId) return;
+  try {
+    const s = await api(`/api/sessions/${state.sessionId}`);
+    state.session = s;
+    if (state.view === 'chat') renderSessionMessages(s);
+  } catch {}
+}
+
+async function runStream(path, body) {
+  const ac = new AbortController();
+  state.abort = ac;
+  state.streaming = true;
+  updateComposer();
+  live = null;
+  let aborted = false;
+  try {
+    await streamPost(path, body, handleEvent, ac.signal);
+  } catch (err) {
+    if (err?.name === 'AbortError') aborted = true;
+    else addError(`Erreur : ${err.message}`);
+  } finally {
+    state.abort = null;
+    state.streaming = false;
+    live = null;
+    updateComposer();
+    if (aborted) addError('Génération arrêtée.');
+    await refreshSession();
+    loadSessions().catch(() => {});
+  }
+}
+
+async function regenerate() {
+  if (!state.sessionId || state.streaming) return;
+  for (let el = messagesEl.lastElementChild; el; ) {
+    const prev = el.previousElementSibling;
+    if (el.classList.contains('msg') && el.classList.contains('user')) break;
+    el.remove();
+    el = prev;
+  }
+  await runStream(`/api/sessions/${state.sessionId}/regenerate`, {});
+}
+
+function startEdit(el, index, oldText) {
+  if (state.streaming || !state.sessionId) return;
+  const bubble = el.querySelector('.bubble');
+  bubble.innerHTML = '';
+  const box = document.createElement('div');
+  box.className = 'edit-box';
+  const ta = document.createElement('textarea');
+  ta.value = oldText;
+  const row = document.createElement('div');
+  row.className = 'row';
+  const cancel = document.createElement('button');
+  cancel.className = 'btn ghost';
+  cancel.textContent = 'Annuler';
+  cancel.onclick = () => renderSessionMessages(state.session);
+  const save = document.createElement('button');
+  save.className = 'btn primary';
+  save.textContent = 'Enregistrer & renvoyer';
+  save.onclick = async () => {
+    const val = ta.value.trim();
+    if (!val) return;
+    for (let n = el; n; ) {
+      const next = n.nextElementSibling;
+      n.remove();
+      n = next;
+    }
+    await runStream(`/api/sessions/${state.sessionId}/edit`, { index, text: val });
+  };
+  row.append(cancel, save);
+  box.append(ta, row);
+  bubble.append(box);
+  ta.focus();
 }
 
 async function ensureSession() {
@@ -291,20 +422,8 @@ async function sendMessage(text) {
   }
   hideEmpty();
   addUserBubble(clean);
-  state.streaming = true;
-  updateComposer();
-  live = null;
-  try {
-    const id = await ensureSession();
-    await streamPost(`/api/sessions/${id}/messages`, { text: clean, provider: state.provider }, handleEvent);
-  } catch (err) {
-    addError(`Erreur : ${err.message}`);
-  } finally {
-    state.streaming = false;
-    live = null;
-    updateComposer();
-    loadSessions().catch(() => {});
-  }
+  const id = await ensureSession();
+  await runStream(`/api/sessions/${id}/messages`, { text: clean, provider: state.provider });
 }
 
 // ---------- historique ----------
@@ -323,15 +442,22 @@ function renderSessionMessages(session) {
   if (!(session.messages || []).some((m) => m.role === 'user' || (m.role === 'assistant' && m.content))) {
     renderEmptyState();
   }
-  for (const m of session.messages || []) {
-    if (m.role === 'user') addUserBubble(m.content || '');
-    else if (m.role === 'assistant' && m.content) addAssistantBubble(m.content);
+  const list = session.messages || [];
+  let lastUser = -1;
+  let lastAssistant = -1;
+  list.forEach((m, i) => {
+    if (m.role === 'user') lastUser = i;
+    if (m.role === 'assistant' && m.content) lastAssistant = i;
+  });
+  list.forEach((m, i) => {
+    if (m.role === 'user') addUserBubble(m.content || '', i, i === lastUser);
+    else if (m.role === 'assistant' && m.content) addAssistantBubble(m.content, { canRegenerate: i === lastAssistant && !session.pending });
     else if (m.role === 'tool') {
       const info = callInfo.get(m.tool_call_id) || { toolId: 'outil', args: {} };
       const err = String(m.content || '').startsWith('ERREUR');
       messagesEl.appendChild(makeToolCard(info.toolId, info.args, err ? 'err' : 'ok', m.content || ''));
     }
-  }
+  });
   if (session.pending) {
     state.pending = {
       toolId: session.pending.call?.toolId,
@@ -422,9 +548,54 @@ function switchView(view) {
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { chat: 'Chat', tools: 'Outils', memory: 'Mémoire' }[view] || view;
+  $('#view-title').textContent = { chat: 'Chat', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations' }[view] || view;
   if (view === 'tools') loadTools().catch((e) => alert(e.message));
   if (view === 'memory') loadMemory().catch((e) => alert(e.message));
+  if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
+}
+
+async function loadAutomations() {
+  const items = await api('/api/automations');
+  const list = $('#automations-list');
+  list.innerHTML = '';
+  if (!items.length) list.innerHTML = '<div class="muted">Aucune routine. Cree une automatisation ci-dessus.</div>';
+  for (const a of items) {
+    const card = document.createElement('div');
+    card.className = 'card auto-card';
+    const next = a.nextRunAt ? new Date(a.nextRunAt).toLocaleString('fr-FR') : '-';
+    const last = a.lastRunAt ? new Date(a.lastRunAt).toLocaleString('fr-FR') : 'jamais';
+    card.innerHTML = `
+      <div class="grow">
+        <div class="title">${escapeHtml(a.name)} <span class="${a.enabled ? 'badge-ok' : 'muted'}">${a.enabled ? 'active' : 'en pause'}</span></div>
+        <div class="desc">${escapeHtml(a.prompt)}</div>
+        <div class="meta">toutes les ${a.intervalMinutes} min · moteur ${escapeHtml(a.provider)} · dernier: ${last} · prochain: ${a.enabled ? next : '-'}</div>
+        ${a.lastResult ? `<div class="summary">Dernier resultat : ${escapeHtml(a.lastResult)}</div>` : ''}
+        <div class="row">
+          <button class="btn ghost" data-act="run">Lancer maintenant</button>
+          <button class="btn ghost" data-act="toggle">${a.enabled ? 'Mettre en pause' : 'Activer'}</button>
+          ${a.lastSessionId ? '<button class="btn ghost" data-act="open">Ouvrir la session</button>' : ''}
+          <button class="btn ghost" data-act="del">Supprimer</button>
+        </div>
+      </div>`;
+    card.querySelector('[data-act="run"]').onclick = async () => {
+      card.querySelector('[data-act="run"]').textContent = '...';
+      try {
+        const res = await api(`/api/automations/${a.id}/run`, { method: 'POST' });
+        if (res.sessionId) { await loadAutomations(); await openSession(res.sessionId); }
+      } catch (e) { alert(e.message); }
+    };
+    card.querySelector('[data-act="toggle"]').onclick = async () => {
+      await api(`/api/automations/${a.id}`, { method: 'POST', body: JSON.stringify({ enabled: !a.enabled }) });
+      loadAutomations().catch(() => {});
+    };
+    card.querySelector('[data-act="del"]').onclick = async () => {
+      await api(`/api/automations/${a.id}`, { method: 'DELETE' });
+      loadAutomations().catch(() => {});
+    };
+    const openBtn = card.querySelector('[data-act="open"]');
+    if (openBtn) openBtn.onclick = () => openSession(a.lastSessionId);
+    list.appendChild(card);
+  }
 }
 
 async function loadTools() {
@@ -513,6 +684,34 @@ async function loadProviders() {
   }
   if (!state.providers[state.provider]) state.provider = Object.keys(state.providers)[0] || 'qwen4';
   sel.value = state.provider;
+  const autoSel = $('#auto-provider');
+  if (autoSel) {
+    const prev = autoSel.value;
+    autoSel.innerHTML = '';
+    for (const [key, p] of Object.entries(state.providers)) {
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = p.label || key;
+      autoSel.appendChild(opt);
+    }
+    if (state.providers[prev]) autoSel.value = prev;
+    else autoSel.value = state.provider;
+  }
+}
+
+async function testProvider() {
+  const dlg = $('#settings-dialog');
+  const key = dlg.dataset.key;
+  const out = $('#settings-test');
+  out.textContent = 'Test en cours...';
+  try {
+    const r = await api(`/api/providers/${key}/test`, { method: 'POST' });
+    out.textContent = r.ok
+      ? `OK HTTP ${r.status} en ${r.latencyMs} ms — ${String(r.body || '').slice(0, 120)}`
+      : `ECHEC ${r.status || ''} ${r.error || ''} (${r.endpoint || ''})`;
+  } catch (e) {
+    out.textContent = `Erreur test : ${e.message}`;
+  }
 }
 
 async function onProviderChange() {
@@ -546,6 +745,7 @@ function openSettings() {
     check('enable_thinking=false (Qwen3.5/OP15)', 'thinkingKwarg', p.thinkingKwarg);
   const dlg = $('#settings-dialog');
   dlg.dataset.key = key;
+  $('#settings-test').textContent = '';
   dlg.showModal();
 }
 
@@ -576,6 +776,68 @@ function autoGrow() {
   ta.style.height = `${Math.min(ta.scrollHeight, 160)}px`;
 }
 
+// ---------- voix (Web Speech API du navigateur) ----------
+let recog = null;
+
+function updateSpeakBtn() {
+  const b = $('#speak-btn');
+  if (b) b.setAttribute('aria-pressed', String(Boolean(state.tts)));
+}
+
+function speakText(text) {
+  if (!state.tts || !('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.cancel();
+    const clean = String(text || '')
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/[#*`_>]/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .slice(0, 1200);
+    const u = new SpeechSynthesisUtterance(clean);
+    u.lang = 'fr-FR';
+    speechSynthesis.speak(u);
+  } catch {}
+}
+
+function toggleSpeak() {
+  state.tts = !state.tts;
+  localStorage.setItem('hexora.tts', state.tts ? '1' : '0');
+  updateSpeakBtn();
+  if (!state.tts && 'speechSynthesis' in window) speechSynthesis.cancel();
+}
+
+function toggleMic() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    alert('Reconnaissance vocale non supportee par ce navigateur (utilise Chrome/Edge sur localhost ou HTTPS).');
+    return;
+  }
+  if (recog) {
+    recog.stop();
+    recog = null;
+    $('#mic-btn').setAttribute('aria-pressed', 'false');
+    return;
+  }
+  recog = new SR();
+  recog.lang = 'fr-FR';
+  recog.interimResults = true;
+  recog.continuous = false;
+  recog.onresult = (ev) => {
+    let t = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) t += ev.results[i][0].transcript;
+    $('#input').value = t;
+    autoGrow();
+  };
+  const end = () => {
+    recog = null;
+    $('#mic-btn').setAttribute('aria-pressed', 'false');
+  };
+  recog.onend = end;
+  recog.onerror = end;
+  recog.start();
+  $('#mic-btn').setAttribute('aria-pressed', 'true');
+}
+
 function init() {
   document.querySelectorAll('.tab').forEach((t) => {
     t.onclick = () => switchView(t.dataset.view);
@@ -584,6 +846,28 @@ function init() {
   $('#provider-select').onchange = onProviderChange;
   $('#btn-settings').onclick = openSettings;
   $('#settings-save').onclick = saveSettings;
+  $('#settings-close').onclick = () => $('#settings-dialog').close();
+  $('#settings-test-btn').onclick = testProvider;
+  $('#stop-btn').onclick = stopStream;
+  $('#mic-btn').onclick = toggleMic;
+  $('#speak-btn').onclick = toggleSpeak;
+  updateSpeakBtn();
+
+  $('#auto-refresh').onclick = () => loadAutomations().catch((e) => alert(e.message));
+  $('#auto-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const name = $('#auto-name').value.trim();
+    const prompt = $('#auto-prompt').value.trim();
+    const intervalMinutes = Number($('#auto-interval').value) || 60;
+    const provider = $('#auto-provider').value || state.provider;
+    if (!name || !prompt) return;
+    try {
+      await api('/api/automations', { method: 'POST', body: JSON.stringify({ name, prompt, intervalMinutes, provider }) });
+      $('#auto-name').value = '';
+      $('#auto-prompt').value = '';
+      await loadAutomations();
+    } catch (e) { alert(e.message); }
+  };
 
   $('#composer').onsubmit = (ev) => {
     ev.preventDefault();
