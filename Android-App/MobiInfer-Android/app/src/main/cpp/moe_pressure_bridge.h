@@ -43,6 +43,13 @@ inline MoeWindowStats populate_moe_window_stats(
     stats.generation = llama_moe_window_generation(ctx);
     stats.unique_experts = llama_moe_total_unique(ctx);
     stats.miss_experts = llama_moe_total_miss(ctx);
+    llama_moe_io_telemetry io{};
+    if (llama_moe_get_io_telemetry(ctx, &io)) {
+        stats.expert_io_available = true;
+        stats.expert_demand_miss = io.total_miss;
+        stats.expert_pread_bytes = io.total_pread_bytes;
+        stats.expert_wait_ns = io.total_wait_ns;
+    }
     stats.pressure_tier = pstats.pressure_tier;
     if (kv_offloaded_bg > 0 && stats.pressure_tier < LLAMA_PRESSURE_TIER_KV_FLASH_OFFLOAD) {
         stats.pressure_tier = LLAMA_PRESSURE_TIER_KV_FLASH_OFFLOAD;
@@ -79,6 +86,10 @@ inline nlohmann::json moe_window_stats_to_json(const MoeWindowStats & stats) {
         { "generation",                stats.generation },
         { "unique",                    stats.unique_experts },
         { "miss",                      stats.miss_experts },
+        { "expert_io_available",       stats.expert_io_available },
+        { "expert_demand_miss",        stats.expert_io_available ? nlohmann::json(stats.expert_demand_miss) : nlohmann::json(nullptr) },
+        { "expert_pread_bytes",        stats.expert_io_available ? nlohmann::json(stats.expert_pread_bytes) : nlohmann::json(nullptr) },
+        { "expert_wait_ns",            stats.expert_io_available ? nlohmann::json(stats.expert_wait_ns) : nlohmann::json(nullptr) },
         { "pressure_tier",             stats.pressure_tier },
         { "kv_offload_mode",           stats.kv_offload_mode },
         { "kv_trimmed_bytes",          stats.kv_trimmed_bytes },

@@ -33,6 +33,10 @@ struct MoeWindowStats {
     uint64_t generation = 0;
     int64_t  unique_experts = 0;
     int64_t  miss_experts = 0;
+    bool     expert_io_available = false;
+    int64_t  expert_demand_miss = 0;
+    int64_t  expert_pread_bytes = 0; // logical slot runtime bytes, not block-device bytes
+    int64_t  expert_wait_ns = 0; // installation + lookahead waits
     // Three-tier KV-First pressure ladder & Flash KV streamer observability
     int32_t  pressure_tier = 0;
     int32_t  kv_offload_mode = 0;
