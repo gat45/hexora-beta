@@ -1,0 +1,213 @@
+package com.hexora.harness
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import android.util.Log
+import com.google.mlkit.genai.prompt.Generation
+import com.google.mlkit.genai.prompt.java.GenerativeModelFutures
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Pont natif de l'app unique Hexora Harness (sans OP15 Toolkit) : petit serveur HTTP loopback
+ * 127.0.0.1:8790 qui expose AICore/Gemini Nano (ML Kit GenAI Prompt) et le root local (su).
+ * Le backend du harnais appelle ces endpoints (/aicore/...), sur PC via adb forward tcp:8790 tcp:8790
+ * ou directement une fois le backend embarque dans l'app.
+ */
+class BridgeService : Service() {
+    private var server: ServerSocket? = null
+    private var running = false
+    private val workers = Executors.newCachedThreadPool()
+    private val suLock = Object()
+
+    companion object {
+        const val PORT = 8790
+        private const val TAG = "HexoraBridge"
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("bridge", "Pont natif Hexora", NotificationManager.IMPORTANCE_LOW))
+        val notif = Notification.Builder(this, "bridge")
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle("Hexora Harness")
+            .setContentText("Pont natif actif (AICore / root)")
+            .build()
+        startForeground(2, notif)
+        startServer()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        running = false
+        try { server?.close() } catch (_: Exception) {}
+        workers.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun startServer() {
+        if (running) return
+        running = true
+        Thread({
+            try {
+                val ss = ServerSocket(PORT, 16, InetAddress.getByName("127.0.0.1"))
+                server = ss
+                while (running) {
+                    val client = try { ss.accept() } catch (_: Exception) { break }
+                    workers.execute { handle(client) }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "serveur: ${e.message}")
+            }
+        }, "hexora-bridge-accept").start()
+    }
+
+    private fun handle(socket: Socket) {
+        try {
+            socket.soTimeout = 90000
+            val input = BufferedInputStream(socket.getInputStream())
+            val out = socket.getOutputStream()
+            val header = readHeaders(input) ?: return
+            val lines = header.split("\r\n")
+            val first = lines[0].split(" ")
+            if (first.size < 2) return
+            val method = first[0].uppercase()
+            val path = first[1].substringBefore('?')
+            var contentLength = 0
+            for (i in 1 until lines.size) {
+                val idx = lines[i].indexOf(':')
+                if (idx > 0 && lines[i].substring(0, idx).trim().equals("content-length", true)) {
+                    contentLength = lines[i].substring(idx + 1).trim().toIntOrNull() ?: 0
+                }
+            }
+            val bodyBytes = if (contentLength > 0) readN(input, contentLength.coerceAtMost(1_000_000)) else ByteArray(0)
+            val body = String(bodyBytes, Charsets.UTF_8)
+            val args = try { if (body.isBlank()) JSONObject() else JSONObject(body) } catch (_: Exception) { JSONObject() }
+
+            var status = "200 OK"
+            var type = "text/plain; charset=utf-8"
+            var text: String
+            when {
+                method == "GET" && path == "/health" -> { type = "application/json"; text = "{\"ok\":true,\"service\":\"hexora-bridge\",\"aicore\":true,\"root\":true}" }
+                method == "GET" && path == "/aicore/status" -> text = aiCoreStatus()
+                method == "POST" && path == "/aicore/generate" -> text = aiCoreGenerate(args.optString("prompt", ""))
+                method == "POST" && path == "/aicore/summarize" -> text = aiCoreGenerate("Résume en français en 3 points maximum le texte suivant. Réponds uniquement par le résumé, sans préambule :\n\n" + args.optString("text", ""))
+                method == "POST" && path == "/aicore/proofread" -> text = aiCoreGenerate("Corrige l'orthographe et la grammaire de ce texte français sans le réécrire ni commenter. Réponds uniquement par le texte corrigé :\n\n" + args.optString("text", ""))
+                method == "POST" && path == "/aicore/rewrite" -> text = aiCoreGenerate("Reformule ce texte français sans changer le sens ni les faits. Réponds uniquement par le texte reformulé :\n\n" + args.optString("text", ""))
+                method == "GET" && path == "/root/status" -> text = rootExec("id; getenforce; (magisk -v 2>/dev/null || true)", 8000)
+                method == "POST" && path == "/root/exec" -> text = rootExec(args.optString("cmd", ""), 20000)
+                else -> { status = "404 Not Found"; text = "endpoint inconnu" }
+            }
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            val resp = "HTTP/1.1 $status\r\nContent-Type: $type\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+            out.write(resp.toByteArray(Charsets.US_ASCII))
+            out.write(bytes)
+            out.flush()
+        } catch (e: Exception) {
+            Log.e(TAG, "handle: ${e.message}")
+        } finally {
+            try { socket.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun readHeaders(input: BufferedInputStream): String? {
+        val buf = ByteArrayOutputStream()
+        var state = 0
+        while (buf.size() < 16384) {
+            val b = input.read()
+            if (b < 0) return null
+            buf.write(b)
+            state = when {
+                (state == 0 || state == 2) && b == '\r'.code -> state + 1
+                (state == 1 || state == 3) && b == '\n'.code -> state + 1
+                b == '\r'.code -> 1
+                else -> 0
+            }
+            if (state == 4) break
+        }
+        return buf.toString("UTF-8").trimEnd()
+    }
+
+    private fun readN(input: BufferedInputStream, n: Int): ByteArray {
+        val out = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val r = input.read(out, off, n - off)
+            if (r < 0) break
+            off += r
+        }
+        return if (off == n) out else out.copyOf(off)
+    }
+
+    // ---------- AICore / Gemini Nano (ML Kit GenAI Prompt 1.0.0-beta2) ----------
+    private fun aiCoreModel(): GenerativeModelFutures =
+        GenerativeModelFutures.from(Generation.getClient())
+
+    private fun aiCoreStatus(): String {
+        return try {
+            val m = aiCoreModel()
+            val start = System.currentTimeMillis()
+            val v = m.checkStatus().get(15, TimeUnit.SECONDS)
+            val elapsed = System.currentTimeMillis() - start
+            val name = when (v) { 0 -> "UNAVAILABLE"; 1 -> "DOWNLOADABLE"; 2 -> "DOWNLOADING"; 3 -> "AVAILABLE"; else -> "INCONNU($v)" }
+            "checkStatus() -> $name ($v), ${elapsed}ms (pont natif Hexora)"
+        } catch (e: Exception) {
+            "Erreur checkStatus() AICore : ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
+    private fun aiCoreGenerate(prompt: String): String {
+        if (prompt.isBlank()) return "Erreur : prompt vide."
+        return try {
+            val m = aiCoreModel()
+            val status = m.checkStatus().get(15, TimeUnit.SECONDS)
+            if (status != 3) {
+                return "AICore indisponible actuellement (statut $status) — aucun prompt envoyé."
+            }
+            val start = System.currentTimeMillis()
+            val response = m.generateContent(prompt).get(60, TimeUnit.SECONDS)
+            val elapsed = System.currentTimeMillis() - start
+            val candidates = response.candidates
+            val text = if (candidates.isEmpty()) "(aucun candidat)" else candidates[0].text
+            "$text\n\n(${candidates.size} candidat(s), ${elapsed}ms, AICore/Gemini Nano on-device — pont natif Hexora)"
+        } catch (e: Exception) {
+            "Erreur generateContent() AICore : ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
+    // ---------- root local (su) ----------
+    private fun rootExec(cmd: String, timeoutMs: Long): String {
+        if (cmd.isBlank()) return "commande vide"
+        synchronized(suLock) {
+            return try {
+                val su = listOf("/product/bin/su", "/system/bin/su", "/system/xbin/su", "/sbin/su", "/vendor/bin/su").firstOrNull { File(it).exists() } ?: "su"
+                val escaped = cmd.replace("'", "'\\''")
+                val p = ProcessBuilder("/system/bin/sh", "-c", "$su -c '$escaped'").redirectErrorStream(true).start()
+                try { p.outputStream.close() } catch (_: Exception) {}
+                val out = ByteArrayOutputStream()
+                val t = Thread { try { p.inputStream.copyTo(out) } catch (_: Exception) {} }.apply { isDaemon = true; start() }
+                val finished = p.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
+                if (!finished) { p.destroyForcibly(); return "timeout (${timeoutMs} ms)" }
+                t.join(500)
+                out.toString("UTF-8").trim()
+            } catch (e: Exception) {
+                "Erreur su : ${e.message}"
+            }
+        }
+    }
+}

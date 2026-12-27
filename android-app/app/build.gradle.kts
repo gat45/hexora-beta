@@ -21,3 +21,7 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
 }
+
+dependencies {
+    implementation("com.google.mlkit:genai-prompt:1.0.0-beta2")
+}

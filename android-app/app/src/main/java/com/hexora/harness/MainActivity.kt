@@ -122,6 +122,9 @@ class MainActivity : Activity() {
 
         val startUrl = normalize(intent?.getStringExtra("url") ?: prefs.getString("url", "http://127.0.0.1:4317") ?: "http://127.0.0.1:4317")
         web.loadUrl(startUrl)
+        try {
+            startForegroundService(Intent(this, BridgeService::class.java))
+        } catch (_: Exception) { /* pont natif optionnel si refus OS */ }
     }
 
     private fun normalize(raw: String): String {
