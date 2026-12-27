@@ -964,6 +964,7 @@ async function loadTools() {
   list.innerHTML = '';
   const groupOf = (id) => {
     if (id.startsWith('op15_toolkit')) return 'OP15 Toolkit (API 8766)';
+    if (id.startsWith('tk_')) return 'OP15 Toolkit · outils natifs (63)';
     if (id.startsWith('root_')) return 'Root (su / Magisk)';
     if (id.startsWith('oem_')) return 'OEM (ColorOS / OnePlus)';
     if (id.startsWith('aicore_')) return 'IA locale — AICore / Gemini Nano';
@@ -974,7 +975,7 @@ async function loadTools() {
     if (id === 'device_shell') return 'Shell (optionnel)';
     return 'Harnais';
   };
-  const order = ['Harnais', 'Mémoire', 'Android (adb)', 'Root (su / Magisk)', 'OEM (ColorOS / OnePlus)', 'IA locale — AICore / Gemini Nano', 'IA locale — AI Unit (com.oplus.aiunit)', 'OP15 Toolkit (API 8766)', 'Recherche Web', 'Shell (optionnel)'];
+  const order = ['Harnais', 'Mémoire', 'Android (adb)', 'Root (su / Magisk)', 'OEM (ColorOS / OnePlus)', 'IA locale — AICore / Gemini Nano', 'IA locale — AI Unit (com.oplus.aiunit)', 'OP15 Toolkit (API 8766)', 'OP15 Toolkit · outils natifs (63)', 'Recherche Web', 'Shell (optionnel)'];
   const byGroup = new Map();
   for (const t of tools) {
     const g = groupOf(t.id);

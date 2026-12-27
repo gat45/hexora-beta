@@ -47,18 +47,153 @@ async function bridgePost(path, body, timeoutMs = 25000) {
   return t.slice(0, 7000);
 }
 
+// --- OP15 Toolkit (API HTTP locale 8766) : decouverte dynamique et invocation ---
+const toolkitBaseUrl = () => (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
+let toolkitHealthCache = { at: 0, ok: false };
+
+async function toolkitAvailable() {
+  if (Date.now() - toolkitHealthCache.at < 4000) return toolkitHealthCache.ok;
+  let ok = false;
+  try {
+    const r = await fetch(`${toolkitBaseUrl()}/health`, { signal: AbortSignal.timeout(1500) });
+    ok = r.ok;
+  } catch {
+    ok = false;
+  }
+  toolkitHealthCache = { at: Date.now(), ok };
+  return ok;
+}
+
+function normalizeToolkitArgs(schema, args) {
+  const out = {};
+  const props = schema?.properties || {};
+  for (const [k, v] of Object.entries(args || {})) {
+    const spec = props[k];
+    let val = v;
+    if (spec) {
+      if (spec.type === 'boolean') val = v === true || String(v).toLowerCase() === 'true';
+      else if (spec.type === 'integer' || spec.type === 'number') {
+        const n = Number(v);
+        if (Number.isFinite(n)) val = spec.type === 'integer' ? Math.trunc(n) : n;
+      } else if (spec.type === 'object' || spec.type === 'array') {
+        if (typeof v === 'string') {
+          try { val = JSON.parse(v); } catch { /* laisse tel quel */ }
+        }
+      }
+    }
+    out[k] = val;
+  }
+  return out;
+}
+
 /**
  * Registre d'outils : chaque outil declare description, parametres, confirmation requise,
  * type, disponibilite reelle et execution. Persiste l'activation et le journal.
  */
 export class ToolRegistry {
-  constructor({ store, adb = new Adb(), allowShell = false, dataDir }) {
+  constructor({ store, adb = new Adb(), allowShell = false, dataDir, toolkit = true }) {
     this.store = store;
     this.adb = adb;
     this.allowShell = allowShell;
     this.dataDir = dataDir;
+    this.useToolkit = toolkit !== false;
+    this.toolkitLoaded = false;
+    this.toolkitLastAttempt = 0;
+    this.toolkitToken = process.env.OP15_TOOLKIT_TOKEN || null;
+    this.toolkitTools = new Map();
     this.tools = new Map();
     this.registerBuiltins();
+  }
+
+  async resolveToolkitToken() {
+    if (this.toolkitToken) return this.toolkitToken;
+    try {
+      if (this.adb && typeof this.adb.rootShell === 'function') {
+        const xml = await this.adb.rootShell('cat /data/data/com.op15.toolkit/shared_prefs/http_api_server.xml', { timeout: 6000 });
+        const m = String(xml).match(/<string name="token">([^<]+)<\/string>/);
+        if (m && m[1].trim()) {
+          this.toolkitToken = m[1].trim();
+          return this.toolkitToken;
+        }
+      }
+    } catch { /* jeton non lisible */ }
+    return null;
+  }
+
+  async toolkitRequest(path, { method = 'GET', body, timeoutMs = 60000 } = {}) {
+    const token = await this.resolveToolkitToken();
+    if (!token) throw new Error('jeton OP15 Toolkit introuvable (ouvre l app OP15 Toolkit / active son API HTTP)');
+    const r = await fetch(`${toolkitBaseUrl()}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return r;
+  }
+
+  /** Invoque un outil OP15 Toolkit par son nom natif et retourne son resultat texte. */
+  async invokeToolkit(name, args = {}, { sensitive = false } = {}) {
+    const r = await this.toolkitRequest(`/tools/${encodeURIComponent(name)}/invoke`, {
+      method: 'POST',
+      body: { ...args, ...(sensitive ? { confirm: true } : {}) },
+      timeoutMs: 90000,
+    });
+    const txt = await r.text();
+    let j = null;
+    try { j = JSON.parse(txt); } catch { /* reponse non JSON */ }
+    if (!r.ok || !j || j.ok === false) throw new Error(j?.error || `OP15 Toolkit HTTP ${r.status} : ${txt.slice(0, 200)}`);
+    return typeof j.result === 'string' ? j.result : JSON.stringify(j.result ?? '');
+  }
+
+  registerToolkitTool(t) {
+    const id = `tk_${t.name}`;
+    if (this.tools.has(id)) return;
+    const props = t.parameters?.properties || {};
+    const required = new Set(t.parameters?.required || []);
+    const params = {};
+    for (const [k, v] of Object.entries(props)) {
+      params[k] = { type: v.type || 'string', description: v.description || '', required: required.has(k) };
+    }
+    this.register({
+      id,
+      description: `[OP15 Toolkit/${t.category || 'tool'}] ${t.description || ''}`,
+      kind: 'toolkit',
+      confirm: Boolean(t.sensitive),
+      params,
+      available: async () => (await toolkitAvailable())
+        ? { ok: true, reason: '' }
+        : { ok: false, reason: `OP15 Toolkit injoignable (${toolkitBaseUrl()})` },
+      execute: async (args) => {
+        const payload = normalizeToolkitArgs(t.parameters, args || {});
+        return this.invokeToolkit(t.name, payload, { sensitive: Boolean(t.sensitive) });
+      },
+    });
+    this.toolkitTools.set(t.name, id);
+  }
+
+  /** Charge (ou recharge) les outils exposes par l'API OP15 Toolkit. Debounce 15 s. */
+  async refreshToolkit(force = false) {
+    if (!this.useToolkit) return 0;
+    if (!force && this.toolkitLoaded) return this.toolkitTools.size;
+    const now = Date.now();
+    if (!force && now - this.toolkitLastAttempt < 15000) return this.toolkitTools.size;
+    this.toolkitLastAttempt = now;
+    try {
+      if (!(await toolkitAvailable())) {
+        this.toolkitLoaded = false;
+        return this.toolkitTools.size;
+      }
+      const r = await this.toolkitRequest('/tools', { timeoutMs: 8000 });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const j = await r.json();
+      for (const t of j.tools || []) this.registerToolkitTool(t);
+      this.toolkitLoaded = true;
+      return this.toolkitTools.size;
+    } catch {
+      this.toolkitLoaded = false;
+      return this.toolkitTools.size;
+    }
   }
 
   register(tool) {
@@ -127,6 +262,7 @@ export class ToolRegistry {
   /** Sous-ensemble propose au modele : actifs + disponibles, filtres par intention si query
    * (les outils epingles restent toujours presents ; sans correspondance, tout est propose). */
   async availableForModel(query = '') {
+    await this.refreshToolkit().catch(() => {});
     const disabled = this.disabled();
     const pinned = this.pinned();
     const all = [];
@@ -915,58 +1051,75 @@ export class ToolRegistry {
       },
     });
 
-    // --- AICore / Gemini Nano (pont natif Android, contrat HTTP /aicore/*) ---
-    const aicoreAvail = async () => (await bridgeAvailable('/aicore/status'))
+    // --- AICore / Gemini Nano : pont natif /aicore/* si dispo, sinon OP15 Toolkit (aicore_generate) ---
+    const tkUsable = async () => this.useToolkit && (await toolkitAvailable());
+    const aicoreAvail = async () => ((await bridgeAvailable('/aicore/status')) || (await tkUsable()))
       ? { ok: true, reason: '' }
-      : { ok: false, reason: `pont natif AICore non joignable (${bridgeBase()}) — l'app Android hote doit exposer /aicore/status` };
+      : { ok: false, reason: `AICore non joignable (pont natif ${bridgeBase()} ni OP15 Toolkit ${toolkitBaseUrl()})` };
 
     this.register({
       id: 'aicore_status',
-      description: 'Statut AICore / Gemini Nano via le pont natif Android (resume, correction, reformulation : telechargement et disponibilite).',
+      description: 'Statut AICore / Gemini Nano (disponibilite on-device) via le pont natif ou OP15 Toolkit.',
       kind: 'aicore',
       confirm: false,
       params: {},
       available: async () => ({ ok: true, reason: '' }),
       execute: async () => {
-        try { return await bridgeGet('/aicore/status'); }
-        catch (e) { return `AICore indisponible : ${e.message}. Pont natif attendu sur ${bridgeBase()}/aicore/status.`; }
+        try { return await bridgeGet('/aicore/status'); } catch { /* repli Toolkit */ }
+        if (await tkUsable()) {
+          try { return `AICore (via OP15 Toolkit) : ${await this.invokeToolkit('aicore_status_probe', {})}`; }
+          catch (e) { return `AICore indisponible : ${e.message}.`; }
+        }
+        return `AICore indisponible : pont natif ${bridgeBase()}/aicore/status non joignable et OP15 Toolkit desactive.`;
       },
     });
 
-    const aiCoreFeature = (id, path, description, field) => this.register({
+    const aiCoreFeature = (id, description, promptBuilder) => this.register({
       id,
       description,
       kind: 'aicore',
       confirm: false,
       params: { text: { type: 'string', required: true } },
       available: aicoreAvail,
-      execute: async ({ text }) => bridgePost(path, { [field]: String(text) }),
+      execute: async ({ text }) => {
+        const src = String(text || '');
+        if (await bridgeAvailable('/aicore/status')) {
+          const path = id === 'aicore_summarize' ? '/aicore/summarize' : id === 'aicore_proofread' ? '/aicore/proofread' : '/aicore/rewrite';
+          return bridgePost(path, { text: src });
+        }
+        return this.invokeToolkit('aicore_generate', { prompt: promptBuilder(src) });
+      },
     });
-    aiCoreFeature('aicore_summarize', '/aicore/summarize', 'Resume un texte en quelques points via AICore / Gemini Nano (pont natif Android).', 'text');
-    aiCoreFeature('aicore_proofread', '/aicore/proofread', 'Corrige un texte via AICore / Gemini Nano (pont natif Android).', 'text');
-    aiCoreFeature('aicore_rewrite', '/aicore/rewrite', 'Reformule un texte via AICore / Gemini Nano (pont natif Android).', 'text');
+    aiCoreFeature('aicore_summarize', 'Resume un texte en quelques points via AICore / Gemini Nano (pont natif ou OP15 Toolkit).', (t) => `Résume en français en 3 points maximum le texte suivant. Réponds uniquement par le résumé, sans préambule :\n\n${t}`);
+    aiCoreFeature('aicore_proofread', 'Corrige un texte via AICore / Gemini Nano (pont natif ou OP15 Toolkit).', (t) => `Corrige l'orthographe et la grammaire de ce texte français sans le réécrire ni commenter. Réponds uniquement par le texte corrigé :\n\n${t}`);
+    aiCoreFeature('aicore_rewrite', 'Reformule un texte via AICore / Gemini Nano (pont natif ou OP15 Toolkit).', (t) => `Reformule ce texte français sans changer le sens ni les faits. Réponds uniquement par le texte reformulé :\n\n${t}`);
 
-    // --- AI Unit OPPO/OnePlus (pont natif Android, contrat HTTP /aiunit/*) ---
-    const aiunitAvail = async () => (await bridgeAvailable('/aiunit/status'))
+    // --- AI Unit OPPO/OnePlus : pont natif /aiunit/* si dispo, sinon sondes + traduction OEM via OP15 Toolkit ---
+    const aiunitAvail = async () => ((await bridgeAvailable('/aiunit/status')) || (await tkUsable()))
       ? { ok: true, reason: '' }
-      : { ok: false, reason: `pont natif AI Unit non joignable (${bridgeBase()}) — l'app Android hote doit exposer /aiunit/status` };
+      : { ok: false, reason: `AI Unit non joignable (pont natif ${bridgeBase()} ni OP15 Toolkit ${toolkitBaseUrl()})` };
 
     this.register({
       id: 'aiunit_status',
-      description: 'Statut AI Unit (com.oplus.aiunit) via le pont natif Android : fonctions reellement disponibles.',
+      description: 'Statut AI Unit (com.oplus.aiunit) : pont natif ou sondes OP15 Toolkit (capacite, ContentProvider).',
       kind: 'aiunit',
       confirm: false,
       params: {},
       available: async () => ({ ok: true, reason: '' }),
       execute: async () => {
-        try { return await bridgeGet('/aiunit/status'); }
-        catch (e) { return `AI Unit indisponible : ${e.message}. Pont natif attendu sur ${bridgeBase()}/aiunit/status.`; }
+        try { return await bridgeGet('/aiunit/status'); } catch { /* repli Toolkit */ }
+        if (!(await tkUsable())) return `AI Unit indisponible : pont natif ${bridgeBase()}/aiunit/status non joignable et OP15 Toolkit desactive.`;
+        const parts = [];
+        for (const probe of ['aiunit_capability_probe', 'aiunit_provider_probe']) {
+          try { parts.push(`${probe} : ${await this.invokeToolkit(probe, {})}`); } catch (e) { parts.push(`${probe} : ${e.message}`); }
+        }
+        return parts.length ? `AI Unit (via OP15 Toolkit)\n${parts.join('\n')}` : 'AI Unit indisponible (OP15 Toolkit sans reponse).';
       },
     });
 
     this.register({
       id: 'aiunit_translate',
-      description: 'Traduit un texte via AI Unit (com.oplus.aiunit) a travers le pont natif Android.',
+      description: 'Traduit un texte via AI Unit (pont natif) ou le moteur de traduction OEM ColorOS (OP15 Toolkit translate_text_oem).',
       kind: 'aiunit',
       confirm: false,
       params: {
@@ -975,7 +1128,12 @@ export class ToolRegistry {
         to: { type: 'string', description: 'Langue cible (optionnel, ex: fr)' },
       },
       available: aiunitAvail,
-      execute: async ({ text, from, to }) => bridgePost('/aiunit/translate', { text: String(text), from: from || undefined, to: to || undefined }),
+      execute: async ({ text, from, to }) => {
+        if (await bridgeAvailable('/aiunit/status')) return bridgePost('/aiunit/translate', { text: String(text), from: from || undefined, to: to || undefined });
+        if (!(await tkUsable())) throw new Error('AI Unit / traduction OEM indisponible (ni pont natif ni OP15 Toolkit)');
+        const res = await this.invokeToolkit('translate_text_oem', { text: String(text) });
+        return `Traduction OEM ColorOS (OP15 Toolkit) : ${res}`;
+      },
     });
 
     this.register({
@@ -987,7 +1145,9 @@ export class ToolRegistry {
         method: { type: 'string', required: true },
         params_json: { type: 'string', description: 'Objet JSON des parametres (defaut {})' },
       },
-      available: aiunitAvail,
+      available: async () => (await bridgeAvailable('/aiunit/status'))
+        ? { ok: true, reason: '' }
+        : { ok: false, reason: `pont natif AI Unit non joignable (${bridgeBase()})` },
       execute: async ({ method, params_json }) => {
         let params = {};
         try { params = params_json ? JSON.parse(params_json) : {}; } catch { throw new Error('params_json invalide'); }

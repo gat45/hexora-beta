@@ -20,7 +20,13 @@ DeepSeek Harness Phone, Omni, ToolFunnel) et de l'expérience Nexus / OP15 / Mob
 - Agent loop (12 tours max), sessions persistantes, compaction du contexte (~24k caractères), mémoire injectée.
 - Fournisseurs OpenAI-compatibles : `qwen4` (8080, protocole texte `TOOL_CALL`, pas de `chat_template_kwargs`),
   `op15` (8899, SSE + tools natifs + `enable_thinking=false`), `custom` ; test de moteur (`/api/providers/:key/test`).
-- **36 outils** : mémoire, contrôle Android complet (UI, tap, swipe, appui long, saisie, touches, lancement,
+- **116 outils** : 53 outils du harnais + **63 outils OP15 Toolkit** chargés dynamiquement depuis son API
+  (`GET /tools`, `POST /tools/{name}/invoke`, jeton lu automatiquement sur l'appareil via root ou `OP15_TOOLKIT_TOKEN`,
+  confirmation pour les outils `sensitive`, 63 disponibles quand l'app OP15 Toolkit tourne).
+  AICore (`aicore_summarize/proofread/rewrite/status`) et `aiunit_translate` fonctionnent via le pont natif
+  `/aicore/*` s'il existe, sinon **repli réel sur OP15 Toolkit** (`aicore_generate`, `aicore_status_probe`,
+  `translate_text_oem`) — vérifié sur le CPH2747 (Gemini Nano `AVAILABLE`, résumé généré en 1,9 s).
+  Contrôle Android complet (UI, tap, swipe, appui long, saisie, touches, lancement,
   apps, app au premier plan, presse-papiers, notifications, logcat, crash, infos appareil, matériel,
   fichiers lecture/écriture, contacts, calendrier, ouverture URL, capture écran), OP15 Toolkit (GET/POST/DELETE),
   `device_shell` optionnel, `tool_docs` (doc complète d'un outil), `app_card` (cartes d'usage par application),

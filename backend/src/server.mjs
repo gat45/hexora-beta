@@ -90,7 +90,7 @@ export function createHarness(options = {}) {
   const store = new JsonStore(dataDir);
   const adb = options.adb || new Adb({ adb: process.env.ADB || undefined, deviceId: process.env.DEVICE_ID || '' });
   const allowShell = options.allowShell ?? process.env.ALLOW_SHELL === '1';
-  const tools = new ToolRegistry({ store, adb, allowShell, dataDir: store.dir });
+  const tools = new ToolRegistry({ store, adb, allowShell, dataDir: store.dir, toolkit: options.toolkit !== false });
   const pluginsReady = tools.loadPlugins(path.join(ROOT, 'plugins'));
   const agent = new Agent({ store, tools, completeImpl: options.completeImpl });
   const token = options.token ?? process.env.HARNESS_TOKEN ?? '';
@@ -421,7 +421,12 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
 
   // --- outils ---
   if (method === 'GET' && pathname === '/api/tools') {
+    await tools.refreshToolkit().catch(() => {});
     return sendJson(res, 200, await tools.list());
+  }
+  if (method === 'POST' && pathname === '/api/toolkit/refresh') {
+    const count = await tools.refreshToolkit(true);
+    return sendJson(res, 200, { ok: true, count });
   }
   const toolMatch = pathname.match(/^\/api\/tools\/([A-Za-z0-9_-]+)$/);
   if (method === 'POST' && toolMatch) {
@@ -616,6 +621,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const host = process.env.HOST || '127.0.0.1';
   const harness = createHarness();
   await harness.pluginsReady;
+  await harness.tools.refreshToolkit().catch(() => {});
   const timer = startAutomationRunner(harness);
   harness.server.listen(port, host, () => {
     console.log(`Hexora Harness backend + frontend : http://${host}:${port}`);
