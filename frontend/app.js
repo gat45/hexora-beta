@@ -12,6 +12,7 @@ const state = {
   abort: null,
   tts: localStorage.getItem('hexora.tts') === '1',
   attachment: null,
+  mode: ['LOCAL', 'INTERNET', 'AUTO'].includes(localStorage.getItem('hexora.mode')) ? localStorage.getItem('hexora.mode') : 'LOCAL',
 };
 
 // ---------- utilitaires ----------
@@ -227,12 +228,14 @@ function ensureLive() {
   const turn = document.createElement('div');
   turn.className = 'turn';
   turn.innerHTML = `
+    <div class="status-line" hidden></div>
     <div class="msg assistant" style="display:none"><div class="bubble"><div class="role">HEXORA</div><div class="md"></div></div></div>
     <div class="live-text"></div>
     <div class="tools-slot"></div>`;
   messagesEl.appendChild(turn);
   live = {
     turn,
+    statusEl: turn.querySelector('.status-line'),
     bubbleEl: turn.querySelector('.msg.assistant'),
     textEl: turn.querySelector('.md'),
     toolsEl: turn.querySelector('.tools-slot'),
@@ -247,6 +250,12 @@ function handleEvent(e) {
     state.sessionId = e.id;
     $('#session-title').textContent = e.title || '';
     loadSessions().catch(() => {});
+    return;
+  }
+  if (e.type === 'status') {
+    const l = ensureLive();
+    if (l.statusEl) { l.statusEl.hidden = false; l.statusEl.textContent = e.message || ''; }
+    scrollBottom();
     return;
   }
   if (e.type === 'text') {
@@ -414,6 +423,20 @@ async function ensureSession() {
   return created.id;
 }
 
+function updateModeBtn() {
+  const b = $('#mode-btn');
+  if (!b) return;
+  const labels = { LOCAL: '🔒 LOCAL', INTERNET: '🌐 INTERNET', AUTO: '⚡ AUTO' };
+  b.textContent = labels[state.mode] || state.mode;
+  b.classList.toggle('mode-on', state.mode !== 'LOCAL');
+}
+function cycleMode() {
+  const order = ['LOCAL', 'INTERNET', 'AUTO'];
+  state.mode = order[(order.indexOf(state.mode) + 1) % order.length];
+  localStorage.setItem('hexora.mode', state.mode);
+  updateModeBtn();
+}
+
 function renderAttachmentChip() {
   const el = $('#attachment-chip');
   if (!el) return;
@@ -422,8 +445,10 @@ function renderAttachmentChip() {
     el.innerHTML = '';
     return;
   }
+  const att = state.attachment;
+  const info = att.kind === 'image' ? `🖼 ${escapeHtml(att.name)} (image)` : `📎 ${escapeHtml(att.name)} (${att.text.length} car.)`;
   el.hidden = false;
-  el.innerHTML = `<span>📎 ${escapeHtml(state.attachment.name)} (${state.attachment.text.length} car.)</span><button type="button" title="Retirer">✕</button>`;
+  el.innerHTML = `<span>${info}</span><button type="button" title="Retirer">✕</button>`;
   el.querySelector('button').onclick = () => { state.attachment = null; renderAttachmentChip(); };
 }
 
@@ -435,19 +460,51 @@ async function sendMessage(text) {
     await decide(/^(confirmer|oui|ok)$/i.test(raw));
     return;
   }
-  const clean = raw || 'Analyse la pièce jointe.';
-  let outgoing = clean;
+  const clean = raw || (att && att.kind === 'image' ? 'Décris cette image.' : 'Analyse la pièce jointe.');
+  const body = { text: clean, provider: state.provider, mode: state.mode };
   let shown = clean;
   if (att) {
-    outgoing = `${clean}\n\n[Pièce jointe : ${att.name}]\n${att.text}`;
-    shown = `${clean}\n📎 ${att.name}`;
+    if (att.kind === 'image') {
+      body.image = att.image;
+      shown = `${clean}\n🖼 ${att.name}`;
+    } else {
+      body.text = `${clean}\n\n[Pièce jointe : ${att.name}]\n${att.text}`;
+      shown = `${clean}\n📎 ${att.name}`;
+    }
     state.attachment = null;
     renderAttachmentChip();
   }
   hideEmpty();
   addUserBubble(shown);
   const id = await ensureSession();
-  await runStream(`/api/sessions/${id}/messages`, { text: outgoing, provider: state.provider });
+  await runStream(`/api/sessions/${id}/messages`, body);
+}
+
+/** Redimensionne une image (max 768 px, JPEG 0.85) comme l'assistant hybride OP15, pour image_url. */
+function fileToResizedDataUrl(file, maxDim = 768, quality = 0.85) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+        const w = Math.max(1, Math.round(img.naturalWidth * scale));
+        const h = Math.max(1, Math.round(img.naturalHeight * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        URL.revokeObjectURL(url);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch (e) {
+        URL.revokeObjectURL(url);
+        reject(e);
+      }
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('image illisible')); };
+    img.src = url;
+  });
 }
 
 // ---------- historique ----------
@@ -581,13 +638,193 @@ function switchView(view) {
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { chat: 'NEXUS', op15: 'OP15', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
+  $('#view-title').textContent = { chat: 'NEXUS', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
   if (view === 'screen') startMirror(); else stopMirror();
   if (view === 'op15') startOp15(); else stopOp15();
+  if (view === 'notes') loadNotes().catch((e) => alert(e.message));
   if (view === 'tools') loadTools().catch((e) => alert(e.message));
   if (view === 'memory') { loadMemory().catch((e) => alert(e.message)); loadAppCards().catch((e) => alert(e.message)); }
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
-  if (view === 'engines') loadEngines().catch((e) => alert(e.message));
+  if (view === 'engines') {
+    loadEngines().catch((e) => alert(e.message));
+    loadGmailStatus().catch(() => {});
+    loadMcpServers().catch(() => {});
+  }
+}
+
+// ---------- Notes locales ----------
+async function loadNotes() {
+  const notes = await api('/api/notes');
+  const list = $('#notes-list');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!notes.length) list.innerHTML = '<div class="muted">Aucune note. Ajoute-en une ou demande à l\'agent « prends une note … ».</div>';
+  for (const n of notes) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="grow">
+        <div class="summary">${escapeHtml(n.text)}</div>
+        <div class="meta">${new Date(n.createdAt).toLocaleString('fr-FR')} · #${escapeHtml(n.id)}</div>
+      </div>
+      <button class="btn ghost sm" title="Supprimer">✕</button>`;
+    card.querySelector('button').onclick = async () => {
+      await api(`/api/notes/${encodeURIComponent(n.id)}`, { method: 'DELETE' });
+      loadNotes().catch(() => {});
+    };
+    list.appendChild(card);
+  }
+}
+
+// ---------- Photo & retouche (canvas, sans dependance) ----------
+let photoImg = null;
+let photoRot = 0;
+let photoFlip = false;
+
+function loadImageEl(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('image illisible'));
+    img.src = src;
+  });
+}
+
+function readFileDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = () => reject(new Error('lecture du fichier impossible'));
+    r.readAsDataURL(file);
+  });
+}
+
+function photoFilterString() {
+  const b = Number($('#photo-bright')?.value || 0);
+  const c = Number($('#photo-contrast')?.value || 0);
+  const s = Number($('#photo-sat')?.value ?? 100);
+  const g = $('#photo-gray')?.checked ? 100 : 0;
+  return `brightness(${100 + b}%) contrast(${100 + c}%) saturate(${s}%) grayscale(${g}%)`;
+}
+
+function renderPhoto() {
+  if (!photoImg) return;
+  const canvas = $('#photo-canvas');
+  if (!canvas) return;
+  const swap = photoRot % 2 === 1;
+  const w = photoImg.naturalWidth, h = photoImg.naturalHeight;
+  const cw = swap ? h : w, ch = swap ? w : h;
+  canvas.width = cw;
+  canvas.height = ch;
+  const ctx = canvas.getContext('2d');
+  ctx.save();
+  ctx.filter = photoFilterString();
+  ctx.translate(cw / 2, ch / 2);
+  ctx.rotate((photoRot * Math.PI) / 2);
+  if (photoFlip) ctx.scale(-1, 1);
+  ctx.drawImage(photoImg, -w / 2, -h / 2);
+  ctx.restore();
+}
+
+function syncPhotoLabels() {
+  const set = (id, v) => { const el = $(id); if (el) el.textContent = v; };
+  set('#photo-bright-val', $('#photo-bright')?.value || '0');
+  set('#photo-contrast-val', $('#photo-contrast')?.value || '0');
+  set('#photo-sat-val', $('#photo-sat')?.value || '100');
+}
+
+async function preparePhoto(file) {
+  const raw = await readFileDataUrl(file);
+  let img = await loadImageEl(raw);
+  const maxDim = 1024;
+  if (Math.max(img.naturalWidth, img.naturalHeight) > maxDim) {
+    const scale = maxDim / Math.max(img.naturalWidth, img.naturalHeight);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    img = await loadImageEl(c.toDataURL('image/jpeg', 0.92));
+  }
+  photoImg = img;
+  photoRot = 0;
+  photoFlip = false;
+  $('#photo-bright').value = '0';
+  $('#photo-contrast').value = '0';
+  $('#photo-sat').value = '100';
+  $('#photo-gray').checked = false;
+  syncPhotoLabels();
+  $('#photo-canvas').hidden = false;
+  $('#photo-empty').hidden = true;
+  $('#photo-controls').hidden = false;
+  $('#photo-actions').hidden = false;
+  $('#photo-rotate').hidden = false;
+  $('#photo-flip').hidden = false;
+  $('#photo-status').textContent = `Image ${img.naturalWidth}×${img.naturalHeight} px chargée — ${file.name}`;
+  renderPhoto();
+}
+
+function photoDataUrl() {
+  const canvas = $('#photo-canvas');
+  return canvas ? canvas.toDataURL('image/jpeg', 0.92) : null;
+}
+
+// ---------- Gmail OAuth (UI) ----------
+async function loadGmailStatus() {
+  const st = await api('/api/gmail/status');
+  const pill = $('#gmail-pill');
+  if (pill) {
+    pill.textContent = st.connected ? `connecté${st.email ? ` · ${st.email}` : ''}` : (st.configured ? 'configuré, non connecté' : 'non configuré');
+    pill.className = `pill ${st.connected ? 'ok' : st.configured ? '' : 'err'}`;
+  }
+  const cid = $('#gmail-client-id');
+  if (cid && document.activeElement !== cid) cid.value = cid.value || '';
+  const ruri = $('#gmail-redirect-uri');
+  if (ruri && document.activeElement !== ruri) ruri.value = st.redirectUri || '';
+  const msg = $('#gmail-status');
+  if (msg) msg.textContent = `Redirect URI à autoriser dans Google Cloud : ${st.redirectUri}`;
+}
+
+async function saveGmailConfig() {
+  const body = {
+    clientId: $('#gmail-client-id').value.trim(),
+    clientSecret: $('#gmail-client-secret').value.trim(),
+    redirectUri: $('#gmail-redirect-uri').value.trim(),
+  };
+  if (!body.clientId) { alert('Client ID requis'); return; }
+  await api('/api/gmail/config', { method: 'POST', body: JSON.stringify(body) });
+  $('#gmail-client-secret').value = '';
+  await loadGmailStatus();
+  const msg = $('#gmail-status');
+  if (msg) msg.textContent = 'Réglages Gmail enregistrés. Clique sur Connecter Gmail.';
+}
+
+function connectGmail() {
+  const cid = $('#gmail-client-id').value.trim();
+  if (!cid) { alert('Renseigne le Client ID et le Client Secret puis Enregistrer.'); return; }
+  window.open('/api/gmail/auth', '_blank', 'noopener');
+}
+
+async function loadMcpServers() {
+  const servers = await api('/api/mcp/servers');
+  const list = $('#mcp-list');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!servers.length) list.innerHTML = '<div class="muted">Aucun serveur MCP sortant configuré.</div>';
+  for (const s of servers) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="grow">
+        <div class="title">${escapeHtml(s.name)} <span class="muted">${escapeHtml(s.url)}</span></div>
+        <div class="meta${s.error ? ' err' : ' ok'}">${s.tools.length} outil(s)${s.error ? ` · erreur : ${escapeHtml(s.error)}` : ' · connecté'}</div>
+      </div>
+      <button class="btn ghost sm">✕</button>`;
+    card.querySelector('button').onclick = async () => {
+      await api(`/api/mcp/servers/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+      loadMcpServers().catch(() => {});
+    };
+    list.appendChild(card);
+  }
 }
 
 // ---------- OP15 : tableau de bord materiel + terminal ----------
@@ -1158,6 +1395,7 @@ function openSettings() {
     field('Clé API (laisser vide pour changer)', 'apiKey', '', 'password') +
     field('max_tokens', 'maxTokens', p.maxTokens, 'number') +
     check('Tool calling natif', 'supportsTools', p.supportsTools) +
+    check('Vision (image_url)', 'supportsVision', p.supportsVision) +
     check('Streaming SSE', 'stream', p.stream) +
     check('enable_thinking=false (Qwen3.5/OP15)', 'thinkingKwarg', p.thinkingKwarg);
   const dlg = $('#settings-dialog');
@@ -1264,7 +1502,9 @@ function init() {
   $('#drawer-backdrop').onclick = closeDrawer;
   $('#engine-pill').onclick = () => { switchView('engines'); };
   $('#engines-refresh').onclick = () => loadEngines().catch((e) => alert(e.message));
-  document.querySelectorAll('.chip').forEach((c) => {
+  $('#mode-btn').onclick = cycleMode;
+  updateModeBtn();
+  document.querySelectorAll('.chip[data-quick]').forEach((c) => {
     c.onclick = () => {
       const q = c.dataset.quick === 'screen'
         ? "Utilise android_screenshot pour capturer l'écran actuel, puis décris ce qui est affiché."
@@ -1297,6 +1537,26 @@ function init() {
   const termOut = $('#term-out');
   if (termOut) termOut.textContent = 'Prêt — commandes exécutées sur le téléphone via adb (root coché = su).\n';
   $('#op15-refresh').onclick = () => loadOp15();
+  $('#gmail-save').onclick = () => saveGmailConfig().catch((e) => alert(e.message));
+  $('#gmail-connect').onclick = connectGmail;
+  $('#gmail-disconnect').onclick = async () => {
+    await api('/api/gmail/disconnect', { method: 'POST' }).catch(() => {});
+    loadGmailStatus().catch(() => {});
+  };
+  $('#mcp-add').onclick = async () => {
+    const name = $('#mcp-name').value.trim();
+    const url = $('#mcp-url').value.trim();
+    const headers = $('#mcp-headers').value.trim();
+    if (!name || !url) { alert('Nom et URL MCP requis'); return; }
+    try {
+      const r = await api('/api/mcp/servers', { method: 'POST', body: JSON.stringify({ name, url, headers: headers || undefined }) });
+      if (r.error) alert(`Serveur ajouté mais erreur de connexion : ${r.error}`);
+      $('#mcp-name').value = '';
+      $('#mcp-url').value = '';
+      $('#mcp-headers').value = '';
+      await loadMcpServers();
+    } catch (e) { alert(e.message); }
+  };
   $('#term-clear').onclick = () => { if (termOut) termOut.textContent = 'Prêt.\n'; };
   $('#term-form').onsubmit = (ev) => {
     ev.preventDefault();
@@ -1322,9 +1582,19 @@ function init() {
     const file = ev.target.files?.[0];
     ev.target.value = '';
     if (!file) return;
+    if (file.type.startsWith('image/')) {
+      try {
+        const image = await fileToResizedDataUrl(file, 768, 0.85);
+        state.attachment = { kind: 'image', name: file.name, image };
+        renderAttachmentChip();
+      } catch (e) {
+        alert(`Image illisible : ${e.message}`);
+      }
+      return;
+    }
     if (file.size > 200000) { alert('Fichier trop volumineux (max 200 Ko).'); return; }
     const text = await file.text();
-    state.attachment = { name: file.name, text: text.slice(0, 20000) };
+    state.attachment = { kind: 'text', name: file.name, text: text.slice(0, 20000) };
     renderAttachmentChip();
   };
   $('#appcard-form').onsubmit = async (ev) => {
@@ -1378,6 +1648,52 @@ function init() {
     await api('/api/tools/journal', { method: 'DELETE' });
     loadTools().catch(() => {});
   };
+  $('#notes-refresh').onclick = () => loadNotes().catch((e) => alert(e.message));
+  $('#notes-form').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const inp = $('#notes-input');
+    if (!inp.value.trim()) return;
+    await api('/api/notes', { method: 'POST', body: JSON.stringify({ text: inp.value.trim() }) });
+    inp.value = '';
+    loadNotes().catch(() => {});
+  };
+
+  // Photo & retouche
+  $('#photo-pick').onclick = () => $('#photo-input').click();
+  $('#photo-input').onchange = async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    try { await preparePhoto(file); } catch (e) { alert(e.message); }
+  };
+  ['photo-bright', 'photo-contrast', 'photo-sat'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('input', () => { syncPhotoLabels(); renderPhoto(); });
+  });
+  const grayEl = $('#photo-gray');
+  if (grayEl) grayEl.onchange = renderPhoto;
+  $('#photo-rotate').onclick = () => { photoRot = (photoRot + 1) % 4; renderPhoto(); };
+  $('#photo-flip').onclick = () => { photoFlip = !photoFlip; renderPhoto(); };
+  $('#photo-download').onclick = () => {
+    const url = photoDataUrl();
+    if (!url) return;
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `hexora-retouche-${Date.now()}.jpg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    $('#photo-status').textContent = 'Image retouchée téléchargée.';
+  };
+  $('#photo-send').onclick = () => {
+    const url = photoDataUrl();
+    if (!url) return;
+    state.attachment = { kind: 'image', name: 'retouche.jpg', image: url };
+    renderAttachmentChip();
+    switchView('chat');
+    sendMessage('Analyse cette image retouchée et décris-la.');
+  };
+
   $('#memory-refresh').onclick = () => loadMemory().catch((e) => alert(e.message));
   $('#memory-form').onsubmit = async (ev) => {
     ev.preventDefault();
@@ -1394,7 +1710,7 @@ function init() {
   Promise.all([loadHealth(), loadProviders(), loadSessions()]).then(() => loadEngines()).catch(() => {});
   setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
   const startView = new URLSearchParams(location.search).get('view');
-  if (startView && ['chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'screen'].includes(startView)) switchView(startView);
+  if (startView && ['chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);
 }
 
 init();

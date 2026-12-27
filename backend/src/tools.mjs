@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { Adb } from './adb.mjs';
 import { searchWeb, fetchPage, researchWeb } from './web.mjs';
 import { TEXT_MODES, buildTextMessages, checkTextOutput } from './textguard.mjs';
+import { GmailAuth } from './gmail.mjs';
 
 const MAX_RESULT = 8000;
 const truncate = (s, n = MAX_RESULT) => (s.length > n ? `${s.slice(0, n)}… [tronqué]` : s);
@@ -101,8 +102,166 @@ export class ToolRegistry {
     this.toolkitLastAttempt = 0;
     this.toolkitToken = process.env.OP15_TOOLKIT_TOKEN || null;
     this.toolkitTools = new Map();
+    this.gmail = new GmailAuth(store);
+    this.mcpLastAttempt = 0;
+    this._mcpId = 0;
     this.tools = new Map();
     this.registerBuiltins();
+  }
+
+  // ---------- MCP sortant (client Streamable HTTP JSON-RPC) ----------
+  mcpConfig() {
+    return this.store.read('mcp_servers', []);
+  }
+
+  mcpServersStatus() {
+    const cfg = this.mcpConfig();
+    return cfg.map((s) => ({
+      id: s.id, name: s.name, url: s.url, error: s.error || '',
+      tools: [...this.tools.values()].filter((t) => t.kind === 'mcp' && t.mcpServerId === s.id).map((t) => t.id),
+    }));
+  }
+
+  async mcpRpc(server, method, params, { notification = false } = {}) {
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(server.headers || {}) };
+    if (server.sessionId) headers['Mcp-Session-Id'] = server.sessionId;
+    const msg = notification ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', id: ++this._mcpId, method, params };
+    const res = await fetch(server.url, { method: 'POST', headers, body: JSON.stringify(msg), signal: AbortSignal.timeout(15000) });
+    const sid = res.headers.get('mcp-session-id');
+    if (sid) server.sessionId = sid;
+    if (notification) return null;
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const text = await res.text();
+    if (!res.ok) throw new Error(`MCP HTTP ${res.status} : ${text.slice(0, 200)}`);
+    let data = null;
+    if (ct.includes('text/event-stream')) {
+      const line = text.split(/\r?\n/).find((l) => l.startsWith('data:'));
+      if (line) data = JSON.parse(line.slice(5).trim());
+    } else {
+      data = text ? JSON.parse(text) : null;
+    }
+    if (data?.error) throw new Error(`MCP ${method} : ${data.error.message || JSON.stringify(data.error)}`);
+    return data?.result;
+  }
+
+  async connectMcpServer(server) {
+    server.sessionId = '';
+    await this.mcpRpc(server, 'initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'hexora-harness', version: '1.0.0' },
+    });
+    await this.mcpRpc(server, 'notifications/initialized', {}, { notification: true }).catch(() => {});
+    const list = await this.mcpRpc(server, 'tools/list', {});
+    return list?.tools || [];
+  }
+
+  async invokeMcp(server, toolName, args) {
+    const result = await this.mcpRpc(server, 'tools/call', { name: toolName, arguments: args || {} });
+    const text = (result?.content || []).map((c) => (c.type === 'text' ? c.text : JSON.stringify(c))).join('\n');
+    if (result?.isError) throw new Error(text || 'erreur outil MCP');
+    return text || '(reponse MCP vide)';
+  }
+
+  async registerMcpTools(server) {
+    for (const [id, t] of [...this.tools.entries()]) {
+      if (t.mcpServerId === server.id) this.tools.delete(id);
+    }
+    const list = await this.connectMcpServer(server);
+    for (const t of list) {
+      const safe = String(t.name).replace(/[^A-Za-z0-9_]/g, '_');
+      const id = `mcp_${server.id}_${safe}`;
+      const required = new Set(t.inputSchema?.required || []);
+      const params = {};
+      for (const [k, v] of Object.entries(t.inputSchema?.properties || {})) {
+        params[k] = { type: v.type || v.anyOf?.[0]?.type || 'string', description: v.description || '', required: required.has(k) };
+      }
+      const readOnly = t.annotations?.readOnlyHint === true;
+      const live = this.mcpConfig().find((s) => s.id === server.id);
+      this.register({
+        id,
+        description: `[MCP/${server.name}] ${t.description || t.title || t.name}`,
+        kind: 'mcp',
+        confirm: !readOnly,
+        params,
+        mcpServerId: server.id,
+        mcpToolName: t.name,
+        available: async () => {
+          const cur = this.mcpConfig().find((s) => s.id === server.id);
+          return cur ? { ok: true, reason: '' } : { ok: false, reason: 'serveur MCP supprime' };
+        },
+        execute: async (args) => {
+          const cur = this.mcpConfig().find((s) => s.id === server.id);
+          if (!cur) throw new Error('serveur MCP supprime');
+          try {
+            return await this.invokeMcp(cur, t.name, args || {});
+          } catch (e) {
+            // une session expiree est reinitialisee une fois
+            const fresh = { ...cur, sessionId: '' };
+            await this.mcpRpc(fresh, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hexora-harness', version: '1.0.0' } });
+            await this.mcpRpc(fresh, 'notifications/initialized', {}, { notification: true }).catch(() => {});
+            const all = this.mcpConfig().map((s) => (s.id === server.id ? { ...s, sessionId: fresh.sessionId } : s));
+            this.store.write('mcp_servers', all);
+            return await this.invokeMcp(fresh, t.name, args || {});
+          }
+        },
+      });
+    }
+    return list.length;
+  }
+
+  async refreshMcp(force = false) {
+    const now = Date.now();
+    if (!force && now - this.mcpLastAttempt < 20000) return;
+    this.mcpLastAttempt = now;
+    const servers = this.mcpConfig();
+    for (const server of servers) {
+      try {
+        const count = await this.registerMcpTools(server);
+        server.error = '';
+        server.toolsCount = count;
+      } catch (e) {
+        server.error = e.message;
+        for (const [id, t] of [...this.tools.entries()]) {
+          if (t.mcpServerId === server.id) this.tools.delete(id);
+        }
+      }
+    }
+    this.store.write('mcp_servers', servers);
+  }
+
+  async addMcpServer({ name, url, headers } = {}) {
+    const u = String(url || '').trim();
+    if (!/^https?:\/\//i.test(u)) throw new Error('URL MCP http(s) requise');
+    let hdrs = {};
+    if (headers && typeof headers === 'object') hdrs = headers;
+    else if (typeof headers === 'string' && headers.trim()) {
+      try { hdrs = JSON.parse(headers); } catch { throw new Error('headers JSON invalide'); }
+    }
+    const servers = this.mcpConfig();
+    const server = { id: `m${Date.now().toString(36)}`, name: String(name || 'mcp').trim().slice(0, 32), url: u, headers: hdrs, sessionId: '' };
+    servers.push(server);
+    this.store.write('mcp_servers', servers);
+    try {
+      server.toolsCount = await this.registerMcpTools(server);
+      server.error = '';
+    } catch (e) {
+      server.error = e.message;
+    }
+    this.mcpLastAttempt = Date.now();
+    const latest = this.mcpConfig().map((s) => (s.id === server.id ? { ...s, sessionId: server.sessionId, error: server.error, toolsCount: server.toolsCount || 0 } : s));
+    this.store.write('mcp_servers', latest);
+    return { id: server.id, name: server.name, url: server.url, tools: server.toolsCount || 0, error: server.error || '' };
+  }
+
+  removeMcpServer(id) {
+    const servers = this.mcpConfig();
+    if (!servers.some((s) => s.id === id)) return false;
+    this.store.write('mcp_servers', servers.filter((s) => s.id !== id));
+    for (const [tid, t] of [...this.tools.entries()]) {
+      if (t.mcpServerId === id) this.tools.delete(tid);
+    }
+    return true;
   }
 
   async resolveToolkitToken() {
@@ -378,6 +537,49 @@ export class ToolRegistry {
     });
 
     this.register({
+      id: 'note_add',
+      description: 'Ajoute une note locale sur l\'appareil (stockee dans le harnais).',
+      kind: 'note',
+      confirm: false,
+      params: { text: { type: 'string', required: true } },
+      execute: async ({ text }) => {
+        const clean = String(text || '').trim();
+        if (!clean) throw new Error('texte de note vide');
+        const notes = this.store.read('notes', []);
+        const rec = { id: `n_${Date.now().toString(36)}`, text: clean.slice(0, 4000), createdAt: Date.now() };
+        notes.push(rec);
+        this.store.write('notes', notes);
+        return `Note enregistree (#${rec.id}) : ${rec.text}`;
+      },
+    });
+    this.register({
+      id: 'note_list',
+      description: 'Liste les notes locales enregistrees dans le harnais.',
+      kind: 'note',
+      confirm: false,
+      params: {},
+      execute: async () => {
+        const notes = this.store.read('notes', []);
+        return notes.length ? notes.map((n) => `#${n.id} ${n.text}`).join('\n') : 'Aucune note enregistree.';
+      },
+    });
+    this.register({
+      id: 'note_delete',
+      description: 'Supprime une note locale par son id (#n_...) ou son texte exact. Confirmation requise.',
+      kind: 'note',
+      confirm: true,
+      params: { id: { type: 'string', description: 'Identifiant de la note (ex: n_abc123)' }, text: { type: 'string', description: 'Ou texte exact de la note' } },
+      execute: async ({ id, text }) => {
+        const notes = this.store.read('notes', []);
+        const key = String(id || '').replace(/^#/, '').trim();
+        const target = notes.find((n) => (key && n.id === key) || (text && n.text === String(text)));
+        if (!target) throw new Error('note introuvable');
+        this.store.write('notes', notes.filter((n) => n.id !== target.id));
+        return `Note supprimee (#${target.id}).`;
+      },
+    });
+
+    this.register({
       id: 'list_tools',
       description: 'Liste les outils disponibles sur ce harnais (diagnostic).',
       kind: 'diagnostic',
@@ -504,6 +706,55 @@ export class ToolRegistry {
           lastReason = verdict.reason;
         }
         return `Garde-fou : sortie refusee (${lastReason}). Texte source conserve.`;
+      },
+    });
+
+    // --- Gmail OAuth2 (lecture/recherche + envoi) ---
+    const gmailConnected = async () => {
+      const st = this.gmail.status();
+      return st.connected
+        ? { ok: true, reason: '' }
+        : { ok: false, reason: 'Gmail non connecte (renseigne Client ID/Secret dans Moteurs & IA puis Connecter Gmail)' };
+    };
+    this.register({
+      id: 'gmail_status',
+      description: 'Statut de la connexion Gmail OAuth (configure, connecte, adresse email).',
+      kind: 'gmail',
+      confirm: false,
+      params: {},
+      execute: async () => {
+        const st = this.gmail.status();
+        return `configure=${st.configured} connecte=${st.connected} email=${st.email || '-'} redirect=${st.redirectUri}`;
+      },
+    });
+    this.register({
+      id: 'gmail_search',
+      description: 'Recherche des emails Gmail (requete Gmail: from:, subject:, is:unread...) et retourne expediteur, objet, date, extrait.',
+      kind: 'gmail',
+      confirm: false,
+      params: { query: { type: 'string', required: true }, max_results: { type: 'number' } },
+      available: gmailConnected,
+      execute: async ({ query, max_results }) => {
+        const rows = await this.gmail.search(query, max_results || 5);
+        if (!rows.length) return 'Aucun email trouve.';
+        return rows.map((m) => m.error ? `- ${m.id} : erreur ${m.error}` : `- [${m.id}] ${m.from} | ${m.subject} | ${m.date}\n  ${m.snippet}`).join('\n');
+      },
+    });
+    this.register({
+      id: 'gmail_send',
+      description: 'Envoie un email via Gmail OAuth (objet + corps texte). Confirmation utilisateur obligatoire.',
+      kind: 'gmail',
+      confirm: true,
+      params: {
+        to: { type: 'string', required: true },
+        subject: { type: 'string', required: true },
+        body: { type: 'string', required: true },
+      },
+      available: gmailConnected,
+      execute: async ({ to, subject, body }) => {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(to || '').trim())) throw new Error('adresse email invalide');
+        const id = await this.gmail.send(to, subject, body);
+        return `Email envoye a ${to} (id ${id}).`;
       },
     });
 
@@ -1249,6 +1500,9 @@ const TOOL_KEYWORDS = {
   web_fetch: ['page', 'site', 'url', 'lien', 'lis', 'lire', 'web'],
   web_research: ['recherche', 'web', 'internet', 'sources', 'actualite', 'actualites', 'news', 'dossier'],
   text_process: ['reecris', 'reecrire', 'reformule', 'reformuler', 'corrige', 'corriger', 'traduis', 'traduire', 'resume', 'resumer', 'redige', 'rediger'],
+  gmail_status: ['gmail', 'mail', 'email', 'oauth', 'boite'],
+  gmail_search: ['gmail', 'mail', 'email', 'cherche', 'recherche', 'boite', 'messages'],
+  gmail_send: ['gmail', 'mail', 'email', 'envoie', 'envoyer', 'ecris'],
   android_ui: ['ecran', 'ui', 'elements', 'interface', 'lis', 'lire'],
   android_screenshot: ['capture', 'screenshot', 'ecran', 'photo'],
   android_tap: ['tap', 'tape', 'clique', 'cliquer', 'appuie'],

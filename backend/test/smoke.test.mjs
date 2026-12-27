@@ -380,6 +380,103 @@ test('traitement de texte garde et garde-fou SSRF', async () => {
   }
 });
 
+test('mode LOCAL/INTERNET/AUTO et vision image_url', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  let captured = null;
+  const fakeComplete = async (provider, messages, availableTools, onDelta) => {
+    captured = { messages, tools: availableTools.map((t) => t.id), provider };
+    onDelta('ok');
+    return { content: 'ok', toolCalls: [] };
+  };
+  const agent = new Agent({ store, tools, completeImpl: fakeComplete });
+  // LOCAL : aucun outil web propose
+  await agent.runMessage('', 'dernieres actualites Android 16', () => {}, { mode: 'LOCAL' });
+  assert.ok(!captured.tools.some((id) => id.startsWith('web_') || id === 'tk_web_search'));
+  // AUTO sans indice web : reste local mais outils web disponibles
+  await agent.runMessage('', 'bonjour', () => {}, { mode: 'AUTO' });
+  assert.ok(captured.tools.includes('web_research'));
+  // image sans vision : note explicite, pas d image_url
+  await agent.runMessage('', 'decris', () => {}, { image: 'data:image/png;base64,AAAA' });
+  const noVisionMsg = [...captured.messages].reverse().find((m) => m.role === 'user');
+  assert.match(noVisionMsg.content, /Image jointe non transmise/);
+  // vision activee : content array avec image_url
+  store.write('providers', { qwen4: { supportsVision: true } });
+  await agent.runMessage('', 'decris', () => {}, { image: 'data:image/png;base64,AAAA' });
+  const visionMsg = [...captured.messages].reverse().find((m) => m.role === 'user');
+  assert.ok(Array.isArray(visionMsg.content));
+  assert.equal(visionMsg.content[0].type, 'text');
+  assert.equal(visionMsg.content[1].type, 'image_url');
+  assert.equal(visionMsg.content[1].image_url.url, 'data:image/png;base64,AAAA');
+});
+
+test('Gmail OAuth : outils conditionnels et configuration', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  let rows = await tools.list();
+  assert.equal(rows.find((r) => r.id === 'gmail_send').available, false);
+  assert.match(rows.find((r) => r.id === 'gmail_send').reason, /Gmail non connecte/);
+  assert.equal(tools.gmail.status().configured, false);
+  tools.gmail.save({ clientId: 'cid', clientSecret: 'secret' });
+  assert.equal(tools.gmail.status().configured, true);
+  assert.equal(tools.gmail.status().connected, false);
+  try { tools.gmail.authUrl(); } catch (e) { assert.fail(e.message); }
+  tools.gmail.save({ refreshToken: 'r', accessToken: 'a', expiresAt: Date.now() + 3600000, email: 'test@example.com' });
+  rows = await tools.list();
+  assert.equal(rows.find((r) => r.id === 'gmail_send').available, true);
+  assert.equal(rows.find((r) => r.id === 'gmail_send').confirm, true);
+  assert.equal(tools.gmail.status().email, 'test@example.com');
+});
+
+test('MCP sortant : decouverte et appel via serveur HTTP', async () => {
+  const http = await import('node:http');
+  const srv = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => (b += c));
+    req.on('end', () => {
+      const msg = JSON.parse(b);
+      res.setHeader('Mcp-Session-Id', 'sess1');
+      if (msg.method === 'initialize') {
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'fake' } } }));
+      }
+      if (msg.method === 'notifications/initialized') { res.statusCode = 202; return res.end(); }
+      res.setHeader('Content-Type', 'application/json');
+      if (msg.method === 'tools/list') {
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'echo_tool', description: 'Echo', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }] } }));
+      }
+      if (msg.method === 'tools/call') {
+        return res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'echo:' + msg.params.arguments.text }], isError: false } }));
+      }
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  try {
+    const port = srv.address().port;
+    const dir = tempDir();
+    const store = new JsonStore(dir);
+    const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+    const rec = await tools.addMcpServer({ name: 'fake', url: `http://127.0.0.1:${port}/mcp` });
+    assert.equal(rec.tools, 1);
+    assert.equal(rec.error, '');
+    const rows = await tools.list();
+    const t = rows.find((r) => r.id.startsWith('mcp_') && r.id.endsWith('_echo_tool'));
+    assert.ok(t);
+    assert.equal(t.available, true);
+    assert.equal(t.confirm, true);
+    const res = await tools.execute(t.id, { text: 'salut' });
+    assert.equal(res.ok, true);
+    assert.equal(res.text, 'echo:salut');
+    assert.equal(tools.removeMcpServer(rec.id), true);
+    assert.equal((await tools.list()).some((r) => r.id.startsWith('mcp_')), false);
+  } finally {
+    await new Promise((r) => srv.close(r));
+  }
+});
+
 test('outils : plugins locaux charges dynamiquement', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);

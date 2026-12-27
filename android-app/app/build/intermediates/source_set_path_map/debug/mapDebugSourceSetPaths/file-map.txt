@@ -1,0 +1,7 @@
+com.hexora.harness.app-pngs-0 I:\hexora\hexora-harness\android-app\app\build\generated\res\pngs\debug
+com.hexora.harness.app-resValues-1 I:\hexora\hexora-harness\android-app\app\build\generated\res\resValues\debug
+com.hexora.harness.app-packageDebugResources-2 I:\hexora\hexora-harness\android-app\app\build\intermediates\incremental\debug\packageDebugResources\merged.dir
+com.hexora.harness.app-packageDebugResources-3 I:\hexora\hexora-harness\android-app\app\build\intermediates\incremental\debug\packageDebugResources\stripped.dir
+com.hexora.harness.app-debug-4 I:\hexora\hexora-harness\android-app\app\build\intermediates\merged_res\debug\mergeDebugResources
+com.hexora.harness.app-debug-5 I:\hexora\hexora-harness\android-app\app\src\debug\res
+com.hexora.harness.app-main-6 I:\hexora\hexora-harness\android-app\app\src\main\res

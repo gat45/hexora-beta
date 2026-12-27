@@ -271,7 +271,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     const body = await readJson(req);
     const saved = store.read('providers', {});
     const current = { ...DEFAULT_PROVIDERS[key], ...(saved[key] || {}) };
-    const allowed = ['label', 'baseUrl', 'model', 'apiKey', 'supportsTools', 'stream', 'thinkingKwarg', 'maxTokens'];
+    const allowed = ['label', 'baseUrl', 'model', 'apiKey', 'supportsTools', 'supportsVision', 'stream', 'thinkingKwarg', 'maxTokens'];
     for (const field of allowed) {
       if (body[field] !== undefined) current[field] = body[field];
     }
@@ -342,7 +342,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   const msgMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/messages$/);
   if (method === 'POST' && msgMatch) {
     const body = await readJson(req);
-    return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, signal }));
+    return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, image: body.image, mode: body.mode, signal }));
   }
   const confirmMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/confirm$/);
   if (method === 'POST' && confirmMatch) {
@@ -472,6 +472,28 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     return sendJson(res, 200, { ok: true });
   }
 
+  // --- notes locales : GET/POST /api/notes, DELETE /api/notes/:id ---
+  if (method === 'GET' && pathname === '/api/notes') {
+    return sendJson(res, 200, store.read('notes', []).slice().reverse());
+  }
+  if (method === 'POST' && pathname === '/api/notes') {
+    const body = await readJson(req);
+    const text = String(body.text || '').trim();
+    if (!text) return sendJson(res, 400, { error: 'texte vide' });
+    const notes = store.read('notes', []);
+    const rec = { id: `n_${Date.now().toString(36)}`, text: text.slice(0, 4000), createdAt: Date.now() };
+    notes.push(rec);
+    store.write('notes', notes);
+    return sendJson(res, 201, rec);
+  }
+  const noteDel = pathname.match(/^\/api\/notes\/([A-Za-z0-9_-]+)$/);
+  if (method === 'DELETE' && noteDel) {
+    const notes = store.read('notes', []);
+    const next = notes.filter((n) => n.id !== noteDel[1]);
+    store.write('notes', next);
+    return sendJson(res, 200, { ok: true });
+  }
+
   // --- memoire ---
   if (method === 'GET' && pathname === '/api/memory') {
     const items = store.read('memory', []);
@@ -494,6 +516,63 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     const items = store.read('memory', []).filter((m) => m.id !== memMatch[1]);
     store.write('memory', items);
     return sendJson(res, 200, { ok: true });
+  }
+
+  // --- Gmail OAuth2 ---
+  if (method === 'GET' && pathname === '/api/gmail/status') {
+    return sendJson(res, 200, tools.gmail.status());
+  }
+  if (method === 'POST' && pathname === '/api/gmail/config') {
+    const body = await readJson(req);
+    const patch = {};
+    if (body.clientId !== undefined) patch.clientId = String(body.clientId).trim();
+    if (body.clientSecret !== undefined && String(body.clientSecret).trim()) patch.clientSecret = String(body.clientSecret).trim();
+    if (body.redirectUri !== undefined && String(body.redirectUri).trim()) patch.redirectUri = String(body.redirectUri).trim();
+    tools.gmail.save(patch);
+    return sendJson(res, 200, tools.gmail.status());
+  }
+  if (method === 'GET' && pathname === '/api/gmail/auth') {
+    try {
+      res.writeHead(302, { Location: tools.gmail.authUrl() });
+      return res.end();
+    } catch (e) {
+      return sendJson(res, 400, { error: e.message });
+    }
+  }
+  if (method === 'GET' && pathname === '/api/gmail/callback') {
+    const code = url.searchParams.get('code') || '';
+    const state = url.searchParams.get('state') || '';
+    try {
+      if (!code) throw new Error(url.searchParams.get('error') || 'code OAuth absent');
+      await tools.gmail.exchange(code, state);
+      res.writeHead(302, { Location: '/?view=engines&gmail=ok' });
+      return res.end();
+    } catch (e) {
+      res.writeHead(302, { Location: `/?view=engines&gmail=error&msg=${encodeURIComponent(e.message)}` });
+      return res.end();
+    }
+  }
+  if (method === 'POST' && pathname === '/api/gmail/disconnect') {
+    return sendJson(res, 200, tools.gmail.disconnect());
+  }
+
+  // --- MCP sortant (serveurs externes) ---
+  if (method === 'GET' && pathname === '/api/mcp/servers') {
+    await tools.refreshMcp().catch(() => {});
+    return sendJson(res, 200, tools.mcpServersStatus());
+  }
+  if (method === 'POST' && pathname === '/api/mcp/servers') {
+    const body = await readJson(req);
+    try {
+      const rec = await tools.addMcpServer({ name: body.name, url: body.url, headers: body.headers });
+      return sendJson(res, 201, rec);
+    } catch (e) {
+      return sendJson(res, 400, { error: e.message });
+    }
+  }
+  const mcpSrvMatch = pathname.match(/^\/api\/mcp\/servers\/([A-Za-z0-9_-]+)$/);
+  if (method === 'DELETE' && mcpSrvMatch) {
+    return tools.removeMcpServer(mcpSrvMatch[1]) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: 'serveur MCP inconnu' });
   }
 
   return sendJson(res, 404, { error: `route inconnue : ${method} ${pathname}` });
@@ -540,6 +619,7 @@ async function handleMcp(req, res, { tools }) {
     });
   }
   if (method === 'tools/call') {
+    await tools.refreshToolkit().catch(() => {});
     const name = body.params?.name;
     const args = body.params?.arguments && typeof body.params.arguments === 'object' ? body.params.arguments : {};
     const tool = tools.get(name);

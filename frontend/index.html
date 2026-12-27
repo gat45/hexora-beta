@@ -37,6 +37,7 @@
             <div id="confirm-slot" class="confirm-slot"></div>
             <form id="composer" class="composer">
               <div class="quick-row">
+                <button type="button" class="chip mode-chip" id="mode-btn" title="Mode: LOCAL (sans web) / INTERNET (recherche web + sources) / AUTO">🔒 LOCAL</button>
                 <button type="button" class="chip" data-quick="screen">📸 Écran</button>
                 <button type="button" class="chip" data-quick="ui">👁 Lire l'écran</button>
                 <button type="button" class="chip" data-quick="settings">⚙ Paramètres</button>
@@ -45,7 +46,7 @@
               <div id="attachment-chip" class="attachment-chip" hidden></div>
               <div class="input-row">
                 <button type="button" id="attach-btn" class="round-btn" title="Joindre un fichier texte">📎</button>
-                <input id="file-input" type="file" accept=".txt,.md,.json,.csv,.log,.xml,.yaml,.yml,.js,.ts,.kt,.py" hidden />
+                <input id="file-input" type="file" accept="image/*,.txt,.md,.json,.csv,.log,.xml,.yaml,.yml,.js,.ts,.kt,.py" hidden />
                 <button type="button" id="mic-btn" class="round-btn" title="Dicter" aria-pressed="false">🎤</button>
                 <textarea id="input" rows="1" placeholder="Message…"></textarea>
                 <button type="button" id="speak-btn" class="round-btn" title="Lecture vocale" aria-pressed="false">🔊</button>
@@ -97,6 +98,57 @@
                 <button type="submit" class="btn primary">Enregistrer</button>
               </form>
               <div id="appcards-list" class="cards"></div>
+            </div>
+          </section>
+
+          <!-- Notes -->
+          <section id="view-notes" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Notes</h2>
+                  <p class="muted">Notes locales partagées avec l'agent (<code>note_add</code>, <code>note_list</code>, <code>note_delete</code>).</p>
+                </div>
+                <button id="notes-refresh" class="btn ghost">Rafraîchir</button>
+              </div>
+              <form id="notes-form" class="memory-form">
+                <input id="notes-input" type="text" placeholder="Nouvelle note…" />
+                <button type="submit" class="btn primary">Ajouter</button>
+              </form>
+              <div id="notes-list" class="cards"></div>
+            </div>
+          </section>
+
+          <!-- Photo & retouche -->
+          <section id="view-photo" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Photo &amp; retouche</h2>
+                  <p class="muted">Image limitée à 1024 px, luminosité, contraste, saturation, noir &amp; blanc, rotation 90°, miroir — puis envoi au modèle (vision) ou téléchargement.</p>
+                </div>
+              </div>
+              <div class="photo-stage">
+                <canvas id="photo-canvas" class="photo-canvas" hidden></canvas>
+                <div id="photo-empty" class="muted">Choisis une image pour commencer.</div>
+              </div>
+              <input id="photo-input" type="file" accept="image/*" hidden />
+              <div class="photo-actions">
+                <button type="button" id="photo-pick" class="btn primary">Choisir une image</button>
+                <button type="button" id="photo-rotate" class="btn ghost" hidden>↻ Rotation 90°</button>
+                <button type="button" id="photo-flip" class="btn ghost" hidden>⇄ Miroir</button>
+              </div>
+              <div class="photo-controls" id="photo-controls" hidden>
+                <label class="pctl">Luminosité <span id="photo-bright-val">0</span><input id="photo-bright" type="range" min="-100" max="100" value="0" /></label>
+                <label class="pctl">Contraste <span id="photo-contrast-val">0</span><input id="photo-contrast" type="range" min="-100" max="100" value="0" /></label>
+                <label class="pctl">Saturation <span id="photo-sat-val">100</span><input id="photo-sat" type="range" min="0" max="200" value="100" /></label>
+                <label class="pctl row"><span>Noir &amp; blanc</span><input id="photo-gray" type="checkbox" /></label>
+              </div>
+              <div class="photo-actions" id="photo-actions" hidden>
+                <button type="button" id="photo-download" class="btn ghost">Télécharger</button>
+                <button type="button" id="photo-send" class="btn primary">Envoyer au chat (vision)</button>
+              </div>
+              <div id="photo-status" class="muted"></div>
             </div>
           </section>
 
@@ -198,9 +250,38 @@
               </div>
               <p class="muted note">
                 MobiInfer Qwen4 (8080) et OP15 HTP (8899) sont joints via <code>adb forward</code> ou l'app Android.
-                AICore / Gemini Nano, AI Unit (<code>com.oplus.aiunit</code>) et les fonctions OEM complètes exigent le pont
-                applicatif Android (service + accessibilité) ; OP15 Toolkit passe par son API locale 8766.
+                AICore / Gemini Nano et AI Unit passent par le pont natif s'il existe, sinon par l'API OP15 Toolkit.
               </p>
+
+              <div class="panel-head"><h2>Gmail (OAuth 2.0)</h2></div>
+              <div class="dash-card">
+                <div class="dash-top">
+                  <span class="dash-label">Connexion Gmail</span>
+                  <span id="gmail-pill" class="pill">?</span>
+                </div>
+                <div class="mcp-form">
+                  <input id="gmail-client-id" type="text" placeholder="Client ID OAuth Google" autocomplete="off" />
+                  <input id="gmail-client-secret" type="password" placeholder="Client Secret (laisser vide pour conserver)" autocomplete="off" />
+                  <input id="gmail-redirect-uri" type="text" placeholder="http://127.0.0.1:4317/api/gmail/callback" />
+                  <div class="row">
+                    <button type="button" id="gmail-save" class="btn ghost sm">Enregistrer</button>
+                    <button type="button" id="gmail-connect" class="btn primary sm">Connecter Gmail</button>
+                    <button type="button" id="gmail-disconnect" class="btn ghost sm">Déconnecter</button>
+                  </div>
+                  <div id="gmail-status" class="muted"></div>
+                </div>
+              </div>
+
+              <div class="panel-head"><h2>Serveurs MCP sortants</h2></div>
+              <div class="dash-card">
+                <div class="mcp-form">
+                  <input id="mcp-name" type="text" placeholder="Nom (ex: tools)" />
+                  <input id="mcp-url" type="text" placeholder="URL MCP Streamable HTTP (ex: http://127.0.0.1:9000/mcp)" />
+                  <input id="mcp-headers" type="text" placeholder='Headers JSON optionnel : {"Authorization":"Bearer ..."}' />
+                  <button type="button" id="mcp-add" class="btn primary sm">Ajouter le serveur</button>
+                </div>
+                <div id="mcp-list" class="cards"></div>
+              </div>
             </div>
           </section>
         </main>
@@ -225,6 +306,8 @@
               <button class="nav-item tab active" data-view="chat"><span>💬</span> Chat</button>
               <button class="nav-item tab" data-view="op15"><span>⚡</span> OP15</button>
               <button class="nav-item tab" data-view="screen"><span>📱</span> Écran du téléphone</button>
+              <button class="nav-item tab" data-view="notes"><span>📝</span> Notes</button>
+              <button class="nav-item tab" data-view="photo"><span>🖼</span> Photo &amp; retouche</button>
               <div class="nav-label">Configuration</div>
               <button class="nav-item tab" data-view="engines"><span>🧠</span> Moteurs &amp; IA</button>
               <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
