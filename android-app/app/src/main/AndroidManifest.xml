@@ -45,6 +45,11 @@
             android:name=".BridgeService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- Processus moteur isole : un empoisonnement HX40 ne tue que :qwen, pas le backend. -->
+        <service
+            android:name=".QwenProcessService"
+            android:exported="false"
+            android:process=":qwen" />
         <service
             android:name=".OverlayService"
             android:exported="false"
