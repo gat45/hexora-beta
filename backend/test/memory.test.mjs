@@ -9,6 +9,7 @@ import { Agent } from '../src/agent.mjs';
 import { addMemory, activeMemory, searchMemory, formatMemoryHits, memoryCoverage, addEvidence, searchEvidence } from '../src/memory.mjs';
 import { classifySource, retrievalVerdict, dedupeAttempts, nextAttemptDecision } from '../src/coverage.mjs';
 import { analyzeCycles, computeSlope } from '../src/memprofile.mjs';
+import { complete as providerComplete, DEFAULT_PROVIDERS, loadProviders } from '../src/providers.mjs';
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hexora-mem-'));
@@ -228,6 +229,35 @@ test('agent : refus explicite = aucun nouvel effet, echeance depassee = arret', 
   assert.equal(e2, 0);
   assert.ok(ev4.some((e) => e.type === 'error' && /cheance/i.test(e.message)));
   assert.equal(agent2.getSession(s2.id).task.status, 'blocked');
+});
+
+test('provider Hexora Q40 : contrat strict (128 jetons, 64 Kio, role tool refuse, redirection refusee)', async () => {
+  const provider = { ...DEFAULT_PROVIDERS.hexora };
+  assert.equal(provider.baseUrl, 'http://127.0.0.1:8081/v1');
+  let seen = null;
+  const fetchOk = async (url, init) => {
+    seen = { url, init, body: JSON.parse(init.body) };
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }), { status: 200 });
+  };
+  const res = await providerComplete(provider, [{ role: 'user', content: 'bonjour' }], [], () => {}, { fetchImpl: fetchOk });
+  assert.equal(res.content, 'ok');
+  assert.equal(seen.body.max_tokens, 128);
+  assert.equal(seen.init.redirect, 'error');
+  assert.equal(seen.body.messages.length, 1);
+  // role tool refuse explicitement
+  await assert.rejects(
+    () => providerComplete(provider, [{ role: 'user', content: 'x' }, { role: 'tool', content: 'y' }], [], () => {}, { fetchImpl: fetchOk }),
+    /role tool/i,
+  );
+  // charge > 65536 octets refusee
+  const huge = 'a'.repeat(66000);
+  await assert.rejects(
+    () => providerComplete(provider, [{ role: 'user', content: huge }], [], () => {}, { fetchImpl: fetchOk }),
+    /65536/,
+  );
+  // tous les fournisseurs restent presents
+  const store = new JsonStore(tempDir());
+  assert.ok(loadProviders(store).hexora && loadProviders(store).qwen4);
 });
 
 test('texte : reparation par segment (phrase fautive conservee, autres phrases validees)', async () => {
