@@ -8,6 +8,7 @@ import { ToolRegistry, BUILTIN_APP_CARDS } from './tools.mjs';
 import { Agent } from './agent.mjs';
 import { collectOp15Status, runTerminal, killProcess } from './op15.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
+import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -256,7 +257,24 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
         });
       }
     }
+    try {
+      const shared = inspectSharedModels();
+      engines.push({
+        key: 'mobiinfer_shared', label: 'Modèles partagés MobiInfer (même disque)', kind: 'storage',
+        ok: shared.accessible, baseUrl: shared.roots[0]?.path || '',
+        detail: shared.accessible
+          ? `${summarizeSharedModels(shared)} — lus en root sans copie`
+          : (shared.hint || 'dossier des modèles du clone inaccessible'),
+      });
+    } catch (e) {
+      engines.push({ key: 'mobiinfer_shared', label: 'Modèles partagés MobiInfer (même disque)', kind: 'storage', ok: false, detail: e.message });
+    }
     return sendJson(res, 200, { engines, adb: await adb.available() });
+  }
+
+  // --- modèles MobiInfer partagés (même disque, lecture root sans copie) ---
+  if (method === 'GET' && pathname === '/api/shared-models') {
+    return sendJson(res, 200, inspectSharedModels());
   }
 
   // --- fournisseurs ---

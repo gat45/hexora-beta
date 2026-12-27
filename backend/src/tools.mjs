@@ -5,6 +5,7 @@ import { Adb } from './adb.mjs';
 import { searchWeb, fetchPage, researchWeb } from './web.mjs';
 import { TEXT_MODES, buildTextMessages, checkTextOutput } from './textguard.mjs';
 import { GmailAuth } from './gmail.mjs';
+import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
 
 const MAX_RESULT = 8000;
 const truncate = (s, n = MAX_RESULT) => (s.length > n ? `${s.slice(0, n)}… [tronqué]` : s);
@@ -1563,6 +1564,30 @@ export class ToolRegistry {
       },
     });
 
+    // --- Modeles MobiInfer partages (meme disque /data, lecture root sans copie) ---
+    this.register({
+      id: 'shared_models',
+      description: 'Liste les modeles MobiInfer partages sur le meme disque (data privee du clone lue en root dans le namespace global, zero copie) : poids GGUF, experts HTP, manifeste, adaptateurs, en-tetes verifies.',
+      kind: 'oem',
+      confirm: false,
+      params: { action: { type: 'string', description: 'list (defaut) ou inspect' }, model: { type: 'string', description: 'id du modele a inspecter (ex: qwen4-35b-a3b-q40)' } },
+      available: async () => {
+        const info = inspectSharedModels();
+        return info.accessible ? { ok: true, reason: '' } : { ok: false, reason: info.hint || 'modeles partages inaccessibles (namespace root global requis)' };
+      },
+      execute: async ({ action, model }) => {
+        const info = inspectSharedModels();
+        if (!info.accessible) return `${info.hint || 'Modeles partages inaccessibles'}\nNamespace montage: self=${info.mountNamespace.self} init=${info.mountNamespace.init}`;
+        const a = String(action || 'list').toLowerCase();
+        if (a === 'inspect' && model) {
+          const m = info.models.find((x) => x.id === model || x.path.includes(model));
+          if (!m) return `Modele introuvable: ${model}. Disponibles: ${info.models.map((x) => x.id).join(', ')}`;
+          return truncate(JSON.stringify(m, null, 2));
+        }
+        return truncate(`Namespace global: ${info.mountNamespace.global} (self=${info.mountNamespace.self})\n${summarizeSharedModels(info)}\n\n` + JSON.stringify(info.models, null, 2));
+      },
+    });
+
     // --- OP15 Toolkit (API HTTP locale 8766, optionnelle) ---
     const toolkitBase = () => (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
     this.register({
@@ -1717,6 +1742,7 @@ const TOOL_KEYWORDS = {
   oem_remotecontrol: ['remote', 'controle', 'distance', 'pc', 'oplus'],
   oem_security_audit: ['securite', 'audit', 'bootloader', 'selinux', 'verified', 'forensics'],
   forensics_probe: ['forensics', 'kallsyms', 'dmesg', 'remoteproc', 'iommu', 'noyau', 'kernel', 'dsp'],
+  shared_models: ['modele', 'modèle', 'poids', 'gguf', 'qwen4', 'mobiinfer', 'partage', 'partagé', 'disque', 'hdd', 'stockage', 'experts'],
 };
 
 export function searchMemory(items, query) {

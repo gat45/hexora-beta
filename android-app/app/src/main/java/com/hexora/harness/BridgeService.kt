@@ -512,12 +512,26 @@ class BridgeService : Service() {
                     "HEXORA_DEVICE_BRIDGE=1 DATA_DIR=\$R/data PORT=4317 HOST=127.0.0.1 HOME=\$R TMPDIR=\$R " +
                     "nohup \$R/libnode.so \$R/harness/backend/src/server.mjs < /dev/null > \$R/backend.log 2>&1 & " +
                     "sleep 2; head -c 300 \$R/backend.log"
-                val out = rootExec(cmd, 30000)
+                val out = rootExecGlobal(cmd, 30000)
                 Log.i(TAG, "backend embarque: ${out.replace('\n', ' ').take(160)}")
             } catch (e: Exception) {
                 Log.e(TAG, "backend embarque: ${e.message}")
             }
         }, "hexora-backend-start").start()
+    }
+
+    // Le namespace de montage de l'app masque /data/user/0 des autres apps (isolation Android).
+    // On démarre le backend (root) dans le namespace global (init, PID 1) via nsenter pour que
+    // Node et ses futurs sous-processus moteur lisent directement les modèles partagés du clone
+    // MobiInfer (/data/user/0/com.mobiinfer.demo.dev/files/models) sans copie de 31 Go.
+    private fun rootExecGlobal(cmd: String, timeoutMs: Long): String {
+        val b64 = android.util.Base64.encodeToString(cmd.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val out = rootExec("echo $b64 | base64 -d | nsenter -t 1 -m -- /system/bin/sh", timeoutMs)
+        if (out.contains("nsenter: inaccessible") || out.contains("nsenter: not found") || out.contains("No such file or directory") && out.contains("nsenter")) {
+            Log.w(TAG, "nsenter indisponible, repli su -mm")
+            return rootExec("su -mm -c \"echo $b64 | base64 -d | /system/bin/sh\"", timeoutMs)
+        }
+        return out
     }
 
     // ---------- root local (su) ----------

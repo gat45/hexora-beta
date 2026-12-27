@@ -35,18 +35,24 @@ Séquence minimale observée dans `LlamaEngine.kt` pour lancer le serveur local 
 `load(modelPath, expertsPath, memoryBudgetMb, contextSize)` → `loadMmproj(...)` → `prepare()` →
 `startLocalApiWithHostNative(host, port, key)`.
 
-### Blocages constatés pour embarquer Qwen4 dans l'APK Hexora
+### Accès aux poids : partage sur le même disque (résolu, voir `04-PARTAGE-MODELES.md`)
 
-1. **Poids (~31 Go)** dans la data privée du clone (`/data/user/0/com.mobiinfer.demo.dev/files/models/qwen4-35b-a3b-q40`),
-   illisible par `com.hexora.harness` (isolation SELinux app_data_file par UID).
-2. `/data` est à ~98 % (≈12 Go libres) : impossible de **copier** 31 Go dans l'app ; il faudrait
-   déplacer/renommer les poids (même système de fichiers) ou les réimporter, ce qui touche aux données du clone.
+1. Les poids (~31 Go) sont dans la data privée des apps MobiInfer :
+   - clone `com.mobiinfer.demo.dev` → `/data/user/0/com.mobiinfer.demo.dev/files/models/qwen4-35b-a3b-q40`
+   - original `com.mobiinfer.demo` → `/data/user/0/com.mobiinfer.demo/files/models/qwen4-35b-a3b-q40`
+   L'app `com.hexora.harness` (UID 10454) ne peut pas les lire directement (DAC 700, SELinux MCS
+   c196/c167 vs c198, namespace de montage par app qui masque `/data/user/0` des autres apps).
+2. `/data` est à ~98 % (≈12 Go libres) : inutile de copier 31 Go. Le backend Node de l'APK tourne
+   en **root dans le namespace de montage global** (`nsenter -t 1 -m` depuis le su Magisk), il lit
+   donc directement les fichiers du clone et de l'original sur le même disque, sans copie ni
+   modification (`GET /api/shared-models`, outil `shared_models`, entrée `mobiinfer_shared` des moteurs).
 3. JNI lié au package `com.mobiinfer.demo.LlamaEngine` : il faut fournir une classe Java de même nom
    (dans notre APK) déclarant les méthodes natives utilisées, charger les ~20 libs dans le bon ordre
    (`ggml-cpu`, `ggml-hexagon`, `ggml-htp-v81`, `mobiinfer`, …) et vérifier les espacements mémoire
    (MoE prefill pool) — le clone réserve ~944 Mio et le pool échoue si la RAM disponible est trop basse.
-4. Le lancement doit rester dans un process avec le même UID que les fichiers modèles (ou déplacer les
-   poids dans notre stockage externe/app et adapter les chemins).
+4. Pour le futur runtime embarqué : le lancer comme processus **root dans le namespace global**
+   (enfant du backend Node, déjà root/global) pour qu'il ouvre les mêmes fichiers que MobiInfer ;
+   un code exécuté dans le process de l'app (UID 10454) resterait bloqué par SELinux/DAC.
 
 ## 3. Vision multimodale — validation réelle (clone, 27/12)
 

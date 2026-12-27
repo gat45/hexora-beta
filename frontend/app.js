@@ -1119,8 +1119,8 @@ async function loadEngines() {
   const list = $('#engines-list');
   if (list) {
     list.innerHTML = '';
-    const icons = { qwen4: '🧠', op15: '⚡', op15_toolkit: '🧩', aicore: '✨', aiunit: '🔷' };
-    const kinds = { engine: 'Moteur local', oem: 'OEM / Toolkit', 'on-device': 'Pont Android' };
+    const icons = { qwen4: '🧠', op15: '⚡', op15_toolkit: '🧩', aicore: '✨', aiunit: '🔷', mobiinfer_shared: '💾' };
+    const kinds = { engine: 'Moteur local', oem: 'OEM / Toolkit', 'on-device': 'Pont Android', storage: 'Stockage partagé (même disque)' };
     for (const e of state.engines) {
       const card = document.createElement('div');
       card.className = 'card';
