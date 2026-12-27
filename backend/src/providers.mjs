@@ -12,7 +12,8 @@ export const DEFAULT_PROVIDERS = {
     apiKey: '',
     supportsTools: false,
     supportsVision: true,
-    stream: false,
+    // L'API locale du moteur Qwen4 (fork MobiInfer) ne répond correctement qu'en streaming SSE.
+    stream: true,
     thinkingKwarg: false,
     maxTokens: 768,
   },

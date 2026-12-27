@@ -32,7 +32,17 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
-            keepDebugSymbols += "**/libnode.so"
+            // Ne pas stripper les symboles du moteur cloné (HTP v81 chargé par dlsym).
+            keepDebugSymbols += listOf(
+                "**/libnode.so",
+                "**/libmobiinfer.so",
+                "**/libggml*.so",
+                "**/libllama*.so",
+                "**/libmtmd.so",
+                "**/libomni.so",
+                "**/libomp.so",
+                "**/libkleidiai.so",
+            )
         }
     }
 }
