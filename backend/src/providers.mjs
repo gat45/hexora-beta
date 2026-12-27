@@ -19,6 +19,20 @@ export const DEFAULT_PROVIDERS = {
     thinkingKwarg: false,
     maxTokens: 768,
   },
+  hexora: {
+    label: 'Hexora Q40 (qwen4_serve 8081)',
+    baseUrl: 'http://127.0.0.1:8081/v1',
+    model: 'qwen4-les-hexagon',
+    apiKey: '',
+    supportsTools: false,
+    supportsVision: false,
+    stream: false,
+    temperature: 0.6,
+    thinkingKwarg: false,
+    maxTokens: 128,
+    // Contrat strict du moteur Hexora NPU/GPU (integration doc: 128 max, 64 Kio, pas de role tool, pas de redirection).
+    strictQ40: true,
+  },
   op15: {
     label: 'OP15 HTP (Qwen3.5 4B 8899)',
     baseUrl: 'http://127.0.0.1:8899/v1',
@@ -169,12 +183,25 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     ? [{ role: 'system', content: toolProtocolPrompt(tools) }, ...messages]
     : messages.slice();
 
+  const strict = provider.strictQ40 === true;
+  if (strict) {
+    if (outbound.some((m) => m.role === 'tool')) {
+      throw new Error('Contrat Hexora Q40 : le role tool n\'est pas transporte par ce moteur.');
+    }
+    if (!outbound.length || outbound.length > 128) {
+      throw new Error('Contrat Hexora Q40 : 1 a 128 messages texte attendus.');
+    }
+  }
+  const minted = strict ? Math.max(1, Math.min(128, Number(provider.maxTokens) || 128)) : (provider.maxTokens || 768);
   const body = {
     model: provider.model || 'local',
     messages: outbound,
-    max_tokens: provider.maxTokens || 768,
+    max_tokens: minted,
     temperature: provider.temperature ?? 0,
   };
+  if (strict && Buffer.byteLength(JSON.stringify(body), 'utf8') > 65536) {
+    throw new Error('Contrat Hexora Q40 : charge > 65536 octets.');
+  }
   if (provider.supportsTools && tools.length) {
     body.tools = toOpenAiTools(tools);
     body.tool_choice = 'auto';
@@ -189,8 +216,9 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   let nativeCalls = [];
   let usage = null;
   let timingTps = null;
+  let finishReason = null;
 
-  if (provider.stream) {
+  if (provider.stream && !strict) {
     const res = await callFetch(fetchImpl, endpointOf(provider), {
       method: 'POST',
       headers,
@@ -224,6 +252,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
         }
         if (chunk.usage) usage = chunk.usage;
         if (chunk.timings?.predicted_per_second) timingTps = Number(chunk.timings.predicted_per_second);
+        if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
         const delta = chunk.choices?.[0]?.delta;
         if (!delta) continue;
         if (typeof delta.content === 'string' && delta.content) {
@@ -252,6 +281,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
       headers,
       body: JSON.stringify(body),
       signal: opts.signal,
+      ...(strict ? { redirect: 'error' } : {}),
     });
     const raw = await res.text();
     if (!res.ok) throw new Error(`HTTP ${res.status} : ${raw.slice(0, 300)}`);
@@ -263,6 +293,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     }
     const message = json.choices?.[0]?.message;
     if (!message) throw new Error(`Reponse sans choices/message : ${raw.slice(0, 200)}`);
+    finishReason = json.choices?.[0]?.finish_reason || null;
     content = typeof message.content === 'string' ? message.content : '';
     usage = json.usage || null;
     if (json.timings?.predicted_per_second) timingTps = Number(json.timings.predicted_per_second);
@@ -274,13 +305,16 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   }
 
   let toolCalls = nativeCalls;
-  if (promptMode && !toolCalls.length) {
+  const truncated = finishReason === 'length' || finishReason === 'max_tokens';
+  // Une sortie tronquee ne doit jamais produire d'action (arguments potentiellement incomplets).
+  if (promptMode && !toolCalls.length && !truncated) {
     const parsed = parsePromptToolCalls(content);
     if (parsed.calls.length) {
       toolCalls = parsed.calls;
       content = parsed.content;
     }
   }
+  if (truncated) toolCalls = [];
   if (content && !provider.stream) onDelta(content);
 
   const durationMs = Date.now() - started;
@@ -288,5 +322,5 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   if (!tokensPerSecond && usage?.completion_tokens && durationMs > 0) {
     tokensPerSecond = usage.completion_tokens / (durationMs / 1000);
   }
-  return { content, toolCalls, usage, durationMs, tokensPerSecond };
+  return { content, toolCalls, usage, durationMs, tokensPerSecond, finishReason, truncated };
 }

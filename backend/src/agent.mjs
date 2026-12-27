@@ -5,6 +5,8 @@ import { researchWeb } from './web.mjs';
 
 const PENDING_TTL_MS = 120_000;
 const MAX_STEPS = 12;
+const DEFAULT_DEADLINE_MS = 5 * 60_000;
+const MAX_TRUNCATED_RETRIES = 1;
 const MODES = ['LOCAL', 'INTERNET', 'AUTO'];
 // Indices du routeur hybride (assistant_hybride_op15 / ModeRouter.kt) : en AUTO, le web n'est declenche
 // que sur indice explicite ; en LOCAL aucun outil web n'est propose.
@@ -238,6 +240,18 @@ export class Agent {
     session.messages.push({ role: 'user', content });
     if (webWanted && session._webContext) session._webIndex = session.messages.length - 1;
     if (!session.title || session.title === 'Nouvelle conversation') session.title = clean.slice(0, 48);
+    const task = this.ensureTask(session);
+    if (!task.goal || task.status === 'completed' || task.status === 'blocked') {
+      task.goal = clean.slice(0, 500);
+      task.createdAt = Date.now();
+      if (task.status === 'completed' || task.status === 'blocked' || !task.deadline) {
+        task.deadline = Date.now() + (Number(opts.deadlineMs) > 0 ? Number(opts.deadlineMs) : DEFAULT_DEADLINE_MS);
+      }
+      task.blockedReason = null;
+    } else if (!task.deadline) {
+      task.deadline = Date.now() + DEFAULT_DEADLINE_MS;
+    }
+    if (!task.deadline) task.deadline = Date.now() + DEFAULT_DEADLINE_MS;
     this.save(session);
     emit({ type: 'session', id: session.id, title: session.title, provider: session.provider, mode });
     if (imageSkipped) emit({ type: 'status', message: 'Image non transmise (moteur sans vision).' });
@@ -320,6 +334,10 @@ export class Agent {
       if (existing.status === 'done' && existing.ok === true) {
         return { ok: true, text: existing.text || '', durationMs: 0, reused: true };
       }
+      if (existing.decision === 'denied' || existing.decision === 'expired' || existing.status === 'cancelled' || existing.status === 'expired') {
+        const msg = `Action refusee explicitement (${call.toolId}) : aucun nouvel effet ne sera execute pour cette demande.`;
+        return { ok: false, text: msg, durationMs: 0, refused: true };
+      }
       if (existing.status === 'started' || existing.status === 'awaiting_confirmation') {
         const msg = `Effet incertain (${call.toolId}) : action deja engagee sans preuve de fin. Verifier l'etat avant de relancer.`;
         return { ok: false, text: msg, durationMs: 0, uncertain: true };
@@ -361,6 +379,18 @@ export class Agent {
     step.text = String(result?.text ?? '').slice(0, 4000);
     step.durationMs = result?.durationMs || 0;
     step.finishedAt = Date.now();
+    // Empreinte de cible/arguments conservee avec la preuve (aide la verification apres reprise).
+    if (!step.targetFingerprint) step.targetFingerprint = stableStringify(call.args || {}).slice(0, 300);
+    if (result?.text) {
+      try {
+        const parsed = JSON.parse(String(result.text));
+        if (parsed && typeof parsed === 'object') {
+          if (parsed.afterFocus) step.afterFocus = String(parsed.afterFocus).slice(0, 300);
+          if (parsed.verified !== undefined) step.verified = parsed.verified === true;
+          if (parsed.target) step.target = String(parsed.target).slice(0, 300);
+        }
+      } catch { /* sortie non JSON : pas d'empreinte structuree */ }
+    }
     this.save(session); // preuve persistee apres l'effet
     return result;
   }
@@ -426,15 +456,27 @@ export class Agent {
       if (tool?.confirm) {
         const task = this.ensureTask(session);
         const key = this.actionKey(call);
-        if (!this.taskStep(session, call)) {
-          task.steps.push({ key, callId: call.id, toolId: call.toolId, args: call.args || {}, status: 'awaiting_confirmation', createdAt: Date.now(), decision: null });
+        let step = this.taskStep(session, call);
+        if (step && (step.decision === 'denied' || step.decision === 'expired' || step.status === 'cancelled' || step.status === 'expired')) {
+          const msg = `Action refusee explicitement (${call.toolId}) : aucun nouvel effet ne sera execute.`;
+          session.messages.push({ role: 'tool', tool_call_id: call.id, content: `ERREUR: ${msg}` });
+          this.save(session);
+          emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: false, text: msg, durationMs: 0, refused: true });
+          continue;
+        }
+        if (!step) {
+          step = { key, callId: call.id, toolId: call.toolId, args: call.args || {}, status: 'awaiting_confirmation', createdAt: Date.now(), decision: null };
+          task.steps.push(step);
           task.revision += 1;
         }
+        step.targetFingerprint = stableStringify(call.args || {}).slice(0, 300);
         session.pending = {
           call,
           remaining: calls.slice(i + 1),
           description: this.tools.describe(call.toolId, call.args),
           expiresAt: Date.now() + PENDING_TTL_MS,
+          taskId: task.id,
+          revision: task.revision,
         };
         this.save(session);
         emit({
@@ -444,6 +486,8 @@ export class Agent {
           args: call.args,
           description: session.pending.description,
           expiresAt: session.pending.expiresAt,
+          taskId: task.id,
+          revision: task.revision,
         });
         return 'paused';
       }
@@ -463,9 +507,22 @@ export class Agent {
     const providers = loadProviders(this.store);
     const provider = providers[session.provider] || providers.qwen4;
     let lastToolSig = '';
+    let truncationRetries = 0;
+    let truncationNote = '';
     for (let step = 0; step < this.maxSteps; step++) {
       if (signal?.aborted) {
         this.save(session);
+        return;
+      }
+      const taskNow = this.ensureTask(session);
+      if (taskNow.deadline && Date.now() > taskNow.deadline) {
+        taskNow.status = 'blocked';
+        taskNow.blockedReason = 'echeance depassee';
+        taskNow.updatedAt = Date.now();
+        delete session._webContext;
+        delete session._webIndex;
+        this.save(session);
+        emit({ type: 'error', message: 'Echeance de tâche dépassée : arrêt sans nouvelle action.' });
         return;
       }
       const lastUserText = contentText([...session.messages].reverse().find((m) => m.role === 'user')?.content || '');
@@ -473,6 +530,7 @@ export class Agent {
       const activeMode = MODES.includes(session.mode) ? session.mode : 'LOCAL';
       const tools = activeMode === 'LOCAL' ? rawTools.filter((t) => !WEB_TOOL_IDS.has(t.id)) : rawTools;
       const messages = this.buildMessages(session);
+      if (truncationNote) messages.push({ role: 'system', content: truncationNote });
       let streamed = '';
       let result;
       try {
@@ -500,6 +558,26 @@ export class Agent {
         this.save(session);
         return;
       }
+      const truncated = result?.truncated === true || result?.finishReason === 'length' || result?.finishReason === 'max_tokens';
+      if (truncated) {
+        if (truncationRetries < MAX_TRUNCATED_RETRIES) {
+          truncationRetries += 1;
+          truncationNote = 'La reponse precedente a ete tronquee avant la fin (aucune action executee). Reponds de facon plus concise, ou appelle un seul outil a la fois.';
+          emit({ type: 'status', message: 'Réponse tronquée : nouvelle tentative bornée, aucune action exécutée.' });
+          continue;
+        }
+        const task = this.ensureTask(session);
+        task.status = 'blocked';
+        task.blockedReason = 'reponse tronquee';
+        task.updatedAt = Date.now();
+        delete session._webContext;
+        delete session._webIndex;
+        this.save(session);
+        emit({ type: 'error', message: 'Réponse tronquée deux fois : arrêt sans action (message incomplet non exécuté).' });
+        return;
+      }
+      truncationRetries = 0;
+      truncationNote = '';
       const calls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
       if (calls.length) {
         const sig = JSON.stringify(calls.map((c) => [c.toolId, c.args || {}]));

@@ -10,6 +10,7 @@ import { collectOp15Status, runTerminal, killProcess } from './op15.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
 import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
 import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
+import { addMemory, searchMemory, formatMemoryHits, memoryCoverage, normalizeMemoryItems } from './memory.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -398,7 +399,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   const msgMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/messages$/);
   if (method === 'POST' && msgMatch) {
     const body = await readJson(req);
-    return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, image: body.image, mode: body.mode, signal }));
+    return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, image: body.image, mode: body.mode, deadlineMs: body.deadline_ms, signal }));
   }
   const confirmMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/confirm$/);
   if (method === 'POST' && confirmMatch) {
@@ -598,22 +599,47 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     return sendJson(res, 200, { ok: true });
   }
 
-  // --- memoire ---
+  // --- memoire structuree (faits horodates, supersession, provenance, abstention) ---
   if (method === 'GET' && pathname === '/api/memory') {
-    const items = store.read('memory', []);
-    const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-    const filtered = q ? items.filter((m) => m.text.toLowerCase().includes(q)) : items;
+    const all = normalizeMemoryItems(store.read('memory', []));
+    const q = (url.searchParams.get('q') || '').trim();
+    const asOf = url.searchParams.get('as_of') || undefined;
+    const includeHistory = url.searchParams.get('include_history') === '1' || url.searchParams.get('include_history') === 'true';
+    const activeOnly = url.searchParams.get('active') === '1' || url.searchParams.get('active') === 'true';
+    const kind = url.searchParams.get('kind') || undefined;
+    if (q) {
+      const hits = searchMemory(all, q, { asOf, includeHistory, kind });
+      return sendJson(res, 200, { hits, coverage: memoryCoverage(all), formatted: formatMemoryHits(hits, { query: q, coverage: memoryCoverage(all), includeHistory }) });
+    }
+    let filtered = all;
+    if (activeOnly) filtered = filtered.filter((m) => m.active !== false && !m.supersededBy);
+    if (asOf) {
+      const at = Date.parse(asOf);
+      if (Number.isFinite(at)) filtered = filtered.filter((m) => m.validFrom <= at && (m.validTo === null || at < m.validTo));
+    }
+    if (kind) filtered = filtered.filter((m) => m.kind === kind.toLowerCase());
     return sendJson(res, 200, filtered.slice().reverse());
   }
   if (method === 'POST' && pathname === '/api/memory') {
     const body = await readJson(req);
     const text = String(body.text || '').trim();
     if (!text) return sendJson(res, 400, { error: 'texte vide' });
-    const items = store.read('memory', []);
-    const rec = { id: `m_${Date.now().toString(36)}`, text, source: body.source || 'utilisateur', createdAt: Date.now() };
-    items.push(rec);
-    store.write('memory', items);
-    return sendJson(res, 201, rec);
+    try {
+      const rec = addMemory(store, {
+        text,
+        key: body.key,
+        kind: body.kind || 'fact',
+        source: body.source || 'utilisateur',
+        validFrom: body.valid_from ?? body.validFrom,
+        sessionId: body.session_id ?? body.sessionId,
+        subject: body.subject,
+        predicate: body.predicate,
+        value: body.value,
+      });
+      return sendJson(res, 201, rec);
+    } catch (e) {
+      return sendJson(res, 400, { error: e.message });
+    }
   }
   const memMatch = pathname.match(/^\/api\/memory\/([A-Za-z0-9_-]+)$/);
   if (method === 'DELETE' && memMatch) {

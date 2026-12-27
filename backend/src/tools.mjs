@@ -7,6 +7,15 @@ import { TEXT_MODES, buildTextMessages, checkTextOutput } from './textguard.mjs'
 import { GmailAuth } from './gmail.mjs';
 import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
 import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
+import {
+  addMemory as storeAddMemory,
+  searchMemory as searchMemoryCore,
+  formatMemoryHits,
+  memoryCoverage,
+  addEvidence,
+  searchEvidence,
+} from './memory.mjs';
+import { classifySource, retrievalVerdict } from './coverage.mjs';
 
 const MAX_RESULT = 8000;
 const truncate = (s, n = MAX_RESULT) => (s.length > n ? `${s.slice(0, n)}… [tronqué]` : s);
@@ -36,8 +45,8 @@ async function bridgeAvailable(path) {
   return ok;
 }
 
-async function bridgeGet(path) {
-  const r = await fetch(`${bridgeBase()}${path}`, { headers: bridgeHeaders(), signal: AbortSignal.timeout(5000) });
+async function bridgeGet(path, timeoutMs = 5000) {
+  const r = await fetch(`${bridgeBase()}${path}`, { headers: bridgeHeaders(), signal: AbortSignal.timeout(timeoutMs) });
   const t = await r.text();
   if (!r.ok) throw new Error(`pont natif HTTP ${r.status} : ${t.slice(0, 200)}`);
   return t.slice(0, 7000);
@@ -521,28 +530,117 @@ export class ToolRegistry {
 
     this.register({
       id: 'memory_add',
-      description: 'Enregistre un souvenir durable sur l\'utilisateur ou une preference (stockage local).',
+      description: 'Enregistre un souvenir durable horodate (preference, fait, tache). Une nouvelle valeur pour la meme cle remplace l\'ancienne dans la vue active tout en conservant l\'historique et sa provenance.',
       kind: 'memory',
       confirm: false,
-      params: { text: { type: 'string', description: 'Texte du souvenir', required: true } },
-      execute: async ({ text }) => {
-        const items = this.store.read('memory', []);
-        const rec = { id: `m_${Date.now().toString(36)}`, text: String(text), source: 'modele', createdAt: Date.now() };
-        items.push(rec);
-        this.store.write('memory', items);
-        return `Souvenir enregistre (#${rec.id}) : ${rec.text}`;
+      params: {
+        text: { type: 'string', description: 'Texte du souvenir', required: true },
+        key: { type: 'string', description: 'Cle stable optionnelle (ex: user:habite, user:prefere). Deduite si absente.' },
+        kind: { type: 'string', description: 'Type: preference | fact | task | hypothesis (defaut fact)' },
+        source: { type: 'string', description: 'Source du souvenir (utilisateur, modele, session...)' },
+        valid_from: { type: 'string', description: 'Date de debut de validite (ISO ou timestamp ms), defaut maintenant' },
+        session_id: { type: 'string', description: 'Session d\'origine (optionnel)' },
+      },
+      execute: async ({ text, key, kind, source, valid_from, session_id }, ctx = {}) => {
+        const rec = storeAddMemory(this.store, {
+          text,
+          key,
+          kind,
+          source: source || 'modele',
+          validFrom: valid_from,
+          sessionId: session_id || ctx.sessionId || null,
+        });
+        const sup = rec.supersedes ? ` (remplace #${rec.supersedes}, conserve dans l'historique)` : '';
+        return `Souvenir enregistre (#${rec.id}, cle=${rec.key || 'aucune'})${sup} : ${rec.text}`;
       },
     });
 
     this.register({
       id: 'memory_search',
-      description: 'Recherche dans les souvenirs locaux.',
+      description: 'Recherche dans les souvenirs locaux (vue active par defaut, option historique et date as_of). Repond explicitement par une abstention si aucun fait ne permet de conclure.',
       kind: 'memory',
+      confirm: false,
+      params: {
+        query: { type: 'string', description: 'Mots a rechercher', required: true },
+        as_of: { type: 'string', description: 'Date (ISO ou timestamp ms) pour interroger l\'etat de la memoire a cette date' },
+        include_history: { type: 'boolean', description: 'Inclure les faits remplaces (historique)' },
+        kind: { type: 'string', description: 'Filtrer par type (preference, fact, task...)' },
+      },
+      execute: async ({ query, as_of, include_history, kind }) => {
+        const all = this.store.read('memory', []);
+        const hits = searchMemoryCore(all, query, { asOf: as_of, includeHistory: include_history, kind }).slice(0, 10);
+        const cov = memoryCoverage(all);
+        return formatMemoryHits(hits, { query, coverage: cov, includeHistory: include_history === true });
+      },
+    });
+
+    this.register({
+      id: 'memory_history',
+      description: 'Liste tous les souvenirs avec leur statut (actif ou remplace par) pour auditer une mise a jour de connaissance.',
+      kind: 'memory',
+      confirm: false,
+      params: { limit: { type: 'number', description: 'Nombre max (defaut 30)' } },
+      execute: async ({ limit }) => {
+        const all = this.store.read('memory', []);
+        const cov = memoryCoverage(all);
+        if (!all.length) return 'Aucun souvenir enregistre.';
+        const n = Math.max(1, Math.min(100, Number(limit) || 30));
+        const rows = all.slice(-n).reverse().map((h) => {
+          const state = h.supersededBy ? `remplace par #${h.supersededBy}` : (h.active === false ? 'inactif' : 'actif');
+          const dates = `du ${new Date(h.validFrom || h.createdAt || 0).toISOString().slice(0, 10)}` +
+            (h.validTo ? ` au ${new Date(h.validTo).toISOString().slice(0, 10)}` : '');
+          return `#${h.id} [${h.kind || 'fact'}] ${state} ${dates} : ${h.text} (source=${h.source || 'inconnu'})`;
+        });
+        return `Memoire: ${cov.active} actif(s), ${cov.superseded} remplace(s), ${cov.total} total.\n${rows.join('\n')}`;
+      },
+    });
+
+    this.register({
+      id: 'evidence_add',
+      description: 'Enregistre ou met a jour une preuve/hypothese dans le registre (statut hypothese|validee|refutee|remplacee|incertaine, source, contradiction).',
+      kind: 'evidence',
+      confirm: false,
+      params: {
+        claim: { type: 'string', description: 'Affirmation ou hypothese', required: true },
+        status: { type: 'string', description: 'hypothese | validee | refutee | remplacee | incertaine' },
+        source: { type: 'string', description: 'Source de la preuve' },
+        contradicts: { type: 'string', description: 'Affirmation contredite (optionnel)' },
+        note: { type: 'string', description: 'Note (optionnel)' },
+      },
+      execute: async ({ claim, status, source, contradicts, note }) => {
+        const rec = addEvidence(this.store, { claim, status, source, contradicts, note });
+        return `Preuve #${rec.id} [${rec.status}] ${rec.claim}${rec.contradicts ? ` (contredit: ${rec.contradicts})` : ''}${rec.source ? ` — source=${rec.source}` : ''}`;
+      },
+    });
+
+    this.register({
+      id: 'evidence_search',
+      description: 'Recherche dans le registre de preuves (hypotheses, validite, contradictions).',
+      kind: 'evidence',
       confirm: false,
       params: { query: { type: 'string', description: 'Mots a rechercher', required: true } },
       execute: async ({ query }) => {
-        const hits = searchMemory(this.store.read('memory', []), query).slice(0, 10);
-        return hits.length ? hits.map((h) => `#${h.id} ${h.text}`).join('\n') : 'Aucun souvenir correspondant.';
+        const hits = searchEvidence(this.store, query).slice(0, 20);
+        if (!hits.length) return `Aucune preuve correspondant a "${query}" (abstention).`;
+        return hits.map((e) => `#${e.id} [${e.status}] ${e.claim}${e.contradicts ? ` (contredit: ${e.contradicts})` : ''}${e.source ? ` — ${e.source}` : ''}`).join('\n');
+      },
+    });
+
+    this.register({
+      id: 'rag_coverage',
+      description: 'Verifie la couverture d\'une source dans un manifeste d\'ingestion et des repertoires charges (SOURCE_ABSENTE, REPERTOIRE_NON_CHARGE, RECHERCHE_SANS_RESULTAT ou RESULTAT_TROUVE).',
+      kind: 'diagnostic',
+      confirm: false,
+      params: {
+        manifest: { type: 'string', description: 'Liste de chemins du manifeste separes par des virgules ou sauts de ligne', required: true },
+        loaded_dirs: { type: 'string', description: 'Repertoires charges, separes par des virgules ou sauts de ligne' },
+        source: { type: 'string', description: 'Chemin source recherche', required: true },
+        hits: { type: 'number', description: 'Nombre de resultats obtenus (defaut 0)' },
+      },
+      execute: async ({ manifest, loaded_dirs, source, hits }) => {
+        const split = (s) => String(s || '').split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
+        const res = retrievalVerdict({ manifest: split(manifest), loadedDirs: split(loaded_dirs), source, hits: Number(hits) || 0 });
+        return JSON.stringify(res);
       },
     });
 
@@ -714,6 +812,37 @@ export class ToolRegistry {
           const verdict = checkTextOutput(m, src, raw);
           if (verdict.ok) return verdict.text;
           lastReason = verdict.reason;
+        }
+        // Reparation par segment (doc 04) : pour rewrite/fix, retenter phrase par phrase et ne
+        // remplacer que les phrases validees ; une phrase en echec conserve sa version source.
+        if ((m === 'rewrite' || m === 'fix') && ctx.complete) {
+          const parts = src.split(/(?<=[.!?;])\s+|\n+/).map((p) => p.trim()).filter(Boolean);
+          if (parts.length > 1 && parts.length <= 12) {
+            const merged = [];
+            let changed = false;
+            let segFailures = 0;
+            for (const part of parts) {
+              if (part.length < 8) { merged.push(part); continue; }
+              try {
+                const rawSeg = await ctx.complete(buildTextMessages(m, part, `segment: ${lastReason}`), { maxTokens: 512 });
+                const v = checkTextOutput(m, part, rawSeg);
+                if (v.ok) {
+                  merged.push(v.text.trim());
+                  if (v.text.trim() !== part) changed = true;
+                } else {
+                  merged.push(part);
+                  segFailures += 1;
+                }
+              } catch {
+                merged.push(part);
+                segFailures += 1;
+              }
+            }
+            if (changed) {
+              const note = segFailures ? ` [${segFailures} phrase(s) conservee(s) telle(s) quelle(s) apres controle]` : '';
+              return `${merged.join(' ')}${note}`;
+            }
+          }
         }
         const conseil = m === 'translate_en'
           ? 'Traduction refusee : choisir un autre moteur autorise ou reessayer plus tard.'
@@ -1347,6 +1476,18 @@ export class ToolRegistry {
       },
     });
 
+    this.register({
+      id: 'aicore_trials',
+      description: 'Journal des essais AICore/Gemini Nano (version Android/AICore, ML Kit, client, visibilite, etat, code, duree) sans le contenu des prompts.',
+      kind: 'aicore',
+      confirm: false,
+      params: {},
+      available: async () => ({ ok: true, reason: '' }),
+      execute: async () => {
+        try { return await bridgeGet('/aicore/trials', 5000); } catch (e) { return `Journal AICore indisponible : ${e.message}`; }
+      },
+    });
+
     const aiCoreFeature = (id, description, promptBuilder) => this.register({
       id,
       description,
@@ -1405,7 +1546,16 @@ export class ToolRegistry {
         if (await this.bridgeUp('/aiunit/status')) return bridgePost('/aiunit/translate', { text: String(text), from: from || undefined, to: to || undefined });
         if (!(await tkUsable())) throw new Error('AI Unit / traduction OEM indisponible (ni pont natif ni OP15 Toolkit)');
         const res = await this.invokeToolkit('translate_text_oem', { text: String(text) });
-        return `Traduction OEM ColorOS (OP15 Toolkit) : ${res}`;
+        const s = String(res ?? '').trim();
+        // Ne jamais presenter un panneau/erreur comme une traduction effective.
+        const invalid = !s || /panneau|non extrait|indisponible|erreur|echec|échec|timeout|délai|delai/i.test(s);
+        return JSON.stringify({
+          provider: 'coloros-oem-toolkit',
+          status: invalid ? 'unavailable' : 'ok',
+          translated: !invalid,
+          text: invalid ? null : s,
+          detail: invalid ? s.slice(0, 300) : undefined,
+        });
       },
     });
 
@@ -1442,6 +1592,15 @@ export class ToolRegistry {
       params: { text: { type: 'string', required: true } },
       available: nativeAvail,
       execute: async ({ text }) => bridgePost('/oem/speak', { text: String(text) }, 30000),
+    });
+    this.register({
+      id: 'mem_sample',
+      description: 'Echantillon memoire/thermique structure (PSS/RSS app, processus Node separes, MemAvailable, zram, capteurs thermiques) via le pont natif, pour les cycles Q40.',
+      kind: 'diagnostic',
+      confirm: false,
+      params: {},
+      available: nativeAvail,
+      execute: async () => bridgeGet('/diag/sample', 8000),
     });
     this.register({
       id: 'thermal_probe',
@@ -1726,6 +1885,12 @@ export const BUILTIN_APP_CARDS = {
 const TOOL_KEYWORDS = {
   memory_add: ['souvenir', 'memoire', 'retiens', 'retenir', 'note'],
   memory_search: ['souvenir', 'memoire', 'cherche', 'sait'],
+  memory_history: ['souvenir', 'memoire', 'historique', 'remplace', 'audit'],
+  evidence_add: ['preuve', 'hypothese', 'contradiction', 'validation', 'memoire'],
+  evidence_search: ['preuve', 'hypothese', 'contradiction', 'validation', 'memoire'],
+  rag_coverage: ['rag', 'couverture', 'manifeste', 'source', 'index', 'recherche'],
+  mem_sample: ['memoire', 'pss', 'zram', 'diagnostic', 'fuite', 'ram', 'thermique'],
+  aicore_trials: ['aicore', 'journal', 'essais', 'diagnostic', 'gemini'],
   list_tools: ['outils', 'liste', 'capacites'],
   tool_docs: ['outil', 'documentation', 'aide', 'comment'],
   app_card: ['app', 'application', 'carte', 'package', 'usage'],
@@ -1798,16 +1963,6 @@ const TOOL_KEYWORDS = {
   model_download: ['telecharger', 'télécharger', 'telechargement', 'téléchargement', 'download', 'modele', 'modèle', 'mobiinfer', 'qwen4', 'qwen3', 'minicpm'],
 };
 
-export function searchMemory(items, query) {
-  const words = String(query || '').toLowerCase().split(/\W+/).filter((w) => w.length > 2);
-  if (!words.length) return [];
-  return items
-    .map((item) => {
-      const text = item.text.toLowerCase();
-      const score = words.reduce((n, w) => n + (text.includes(w) ? 1 : 0), 0);
-      return { item, score };
-    })
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .map((x) => x.item);
+export function searchMemory(items, query, opts = {}) {
+  return searchMemoryCore(items, query, opts);
 }
