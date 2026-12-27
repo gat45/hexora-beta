@@ -125,7 +125,30 @@ Studio/SDK 35/JDK 17, Elixir 1.19/OTP 28, Docker.
 - Inventaire des apps (`android_apps`) et voix navigateur ; **pas** de dépendance Elixir/Docker.
 - **À ajouter** : pont accessibilité natif, wake-word / STT on-device, inventaire enrichi.
 
-## 7. ToolFunnel — https://github.com/Rendeverance/toolfunnel
+## 7 bis. Assistant hybride OP15 (`F:\oneplus\assistant_hybride_op15`)
+
+Client Android mince pour `llama-server` (PC RTX 3060 `192.168.1.115:8090` ~35 t/s ou HTP local
+`127.0.0.1:8543` 4-6 t/s) : chat SSE, photo vision (image réduite 768 px JPEG 85 en `image_url`),
+partage Android, rédacteur `PROCESS_TEXT` (Réécrire / Corriger / Traduire / Résumer avec
+`ProcessTextGuard` : refus des réponses conversationnelles, recopies > 8 mots, nombres perdus,
+Markdown non demandé, sortie démesurée, seconde tentative), voix STT/TTS, recherche Web
+LOCAL/INTERNET/AUTO (DuckDuckGo HTML sans clé, `UrlSafety` anti-SSRF après résolution DNS,
+`WebResearchService` sources numérotées, synthèse citée), rédaction de messages (tons/formats).
+
+**Repris dans Hexora Harness**
+- `web_search`, `web_fetch`, `web_research` : DuckDuckGo HTML, extraction texte + titre, garde-fou
+  anti-SSRF (http/https, blocage loopback/privé/link-local/CGNAT/métadonnées/IPv6 locales,
+  re-vérification DNS à chaque redirection), sources numérotées `[SOURCE n]` traitées comme
+  données non fiables dans le prompt.
+- `text_process` (rewrite / fix / translate_en / summarize) avec garde-fou porté de
+  `ProcessTextGuard` : longueur, préambules conversationnels, Markdown, recopie
+  (`longestCommonWordRun`), faits numériques et dates perdus, et seconde tentative avec consigne
+  de réparation.
+- Miroir écran live dans l'UI (`/api/screen/frame`), équivalent web de l'aperçu téléphone.
+- Reste à porter : pièce jointe image redimensionnée 768 px + `image_url` (vision), routage
+  LOCAL/INTERNET/AUTO explicite, rédaction de messages avec tons/formats.
+
+## 7 ter. ToolFunnel — https://github.com/Rendeverance/toolfunnel
 
 Passerelle MCP et outils locaux, zéro dépendance :
 - **Registre lean** : l'agent ne voit que des **brefs** ; le détail complet d'un outil est

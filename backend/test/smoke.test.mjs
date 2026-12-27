@@ -8,6 +8,8 @@ import { JsonStore } from '../src/store.mjs';
 import { ToolRegistry } from '../src/tools.mjs';
 import { Agent } from '../src/agent.mjs';
 import { complete, parsePromptToolCalls } from '../src/providers.mjs';
+import { checkTextOutput, buildTextMessages, longestCommonWordRun } from '../src/textguard.mjs';
+import { checkUrl } from '../src/web.mjs';
 import { createHarness } from '../src/server.mjs';
 
 function tempDir() {
@@ -261,6 +263,40 @@ test('MCP : facade JSON-RPC (initialize, tools/list, tools/call)', async () => {
     assert.equal(denied.result.isError, true);
   } finally {
     await new Promise((resolve) => harness.server.close(resolve));
+  }
+});
+
+test('traitement de texte garde et garde-fou SSRF', async () => {
+  const src = 'Le rendez-vous du 12 mars 2026 est fixe a 14h30 dans la salle 204.';
+  const ok = checkTextOutput('rewrite', src, 'Dans la salle 204, le 12 mars 2026 a 14h30, se tiendra le rendez-vous convenu.');
+  assert.equal(ok.ok, true);
+  const recopy = checkTextOutput('rewrite', src, src);
+  assert.equal(recopy.ok, false);
+  assert.match(recopy.reason, /recopie/);
+  const lost = checkTextOutput('rewrite', src, 'Un rendez-vous est prevu en mars dans une salle.');
+  assert.equal(lost.ok, false);
+  assert.match(lost.reason, /numerique perdu/);
+  const conv = checkTextOutput('fix', 'bonjour le monde', 'Voici le texte corrige : Bonjour le monde.');
+  assert.equal(conv.ok, false);
+  assert.match(conv.reason, /conversationnelle/);
+  assert.ok(longestCommonWordRun('un deux trois quatre', 'un deux trois quatre') === 4);
+  assert.match(buildTextMessages('summarize', 'texte')[0].content, /resumes/i);
+
+  // outil text_process : reecriture valide, puis refus si le modele recopie deux fois
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, dataDir: dir });
+  const good = await tools.execute('text_process', { mode: 'fix', text: 'Bonjour le monde' }, { complete: async () => 'Bonjour le monde.' });
+  assert.equal(good.ok, true);
+  assert.equal(good.text, 'Bonjour le monde.');
+  const bad = await tools.execute('text_process', { mode: 'rewrite', text: 'Le grand chat noir dort sur le canape du salon depuis ce matin.' }, { complete: async () => 'Le grand chat noir dort sur le canape du salon depuis ce matin.' });
+  assert.equal(bad.ok, true);
+  assert.match(bad.text, /Garde-fou/);
+
+  // SSRF : hotes/plages privees bloques avant toute requete
+  for (const u of ['http://127.0.0.1/', 'http://localhost:8080/', 'http://169.254.169.254/latest/meta-data/', 'http://10.0.0.1/', 'http://192.168.1.1/', 'file:///etc/passwd', 'http://[::1]/']) {
+    const v = await checkUrl(u);
+    assert.equal(v.ok, false, `doit bloquer ${u}`);
   }
 });
 

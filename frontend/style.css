@@ -232,6 +232,8 @@ code { font-family: "Cascadia Code", Consolas, monospace; font-size: .92em; }
 .field.row { flex-direction: row; align-items: center; justify-content: space-between; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
 
+.mirror-wrap { background: #05080f; border: 1px solid var(--border); border-radius: 18px; padding: 8px; display: flex; justify-content: center; }
+.mirror-img { width: 100%; max-width: 300px; border-radius: 12px; display: block; min-height: 120px; background: #0a0f18; object-fit: contain; }
 /* Desktop: centrer, masquer le cadre si fenetre courte */
 @media (max-width: 520px) {
   .phone { width: 100vw; height: 100dvh; border-radius: 0; border: 0; box-shadow: none; }

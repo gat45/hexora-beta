@@ -40,6 +40,7 @@
                 <button type="button" class="chip" data-quick="screen">📸 Écran</button>
                 <button type="button" class="chip" data-quick="ui">👁 Lire l'écran</button>
                 <button type="button" class="chip" data-quick="settings">⚙ Paramètres</button>
+                <button type="button" class="chip" data-quick="web">🌐 Recherche web</button>
               </div>
               <div id="attachment-chip" class="attachment-chip" hidden></div>
               <div class="input-row">
@@ -120,6 +121,23 @@
             </div>
           </section>
 
+          <!-- Miroir ecran du telephone -->
+          <section id="view-screen" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Écran du téléphone</h2>
+                  <p class="muted">Flux live (capture adb toutes les ~1,2 s) — même principe que Droidrun/Mobile MCP sans vision.</p>
+                </div>
+                <label class="muted"><input type="checkbox" id="mirror-auto" checked /> auto</label>
+              </div>
+              <div class="mirror-wrap">
+                <img id="screen-mirror" class="mirror-img" alt="Écran du téléphone" />
+              </div>
+              <div id="mirror-status" class="muted" style="margin-top:8px">Prêt.</div>
+            </div>
+          </section>
+
           <!-- Moteurs & IA -->
           <section id="view-engines" class="view">
             <div class="panel-scroll">
@@ -166,6 +184,7 @@
               <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
               <button class="nav-item tab" data-view="memory"><span>📌</span> Mémoire</button>
               <button class="nav-item tab" data-view="automations"><span>⏱</span> Automatisations</button>
+              <button class="nav-item tab" data-view="screen"><span>📱</span> Écran du téléphone</button>
             </nav>
             <div class="section-label">Conversations</div>
             <div id="session-list" class="session-list"></div>

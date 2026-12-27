@@ -20,10 +20,13 @@ DeepSeek Harness Phone, Omni, ToolFunnel) et de l'expérience Nexus / OP15 / Mob
 - Agent loop (12 tours max), sessions persistantes, compaction du contexte (~24k caractères), mémoire injectée.
 - Fournisseurs OpenAI-compatibles : `qwen4` (8080, protocole texte `TOOL_CALL`, pas de `chat_template_kwargs`),
   `op15` (8899, SSE + tools natifs + `enable_thinking=false`), `custom` ; test de moteur (`/api/providers/:key/test`).
-- **32 outils** : mémoire, contrôle Android complet (UI, tap, swipe, appui long, saisie, touches, lancement,
+- **36 outils** : mémoire, contrôle Android complet (UI, tap, swipe, appui long, saisie, touches, lancement,
   apps, app au premier plan, presse-papiers, notifications, logcat, crash, infos appareil, matériel,
   fichiers lecture/écriture, contacts, calendrier, ouverture URL, capture écran), OP15 Toolkit (GET/POST/DELETE),
-  `device_shell` optionnel, `tool_docs` (doc complète d'un outil), `app_card` (cartes d'usage par application).
+  `device_shell` optionnel, `tool_docs` (doc complète d'un outil), `app_card` (cartes d'usage par application),
+  **recherche web** (`web_search`, `web_fetch`, `web_research` avec garde-fou anti-SSRF et sources `[SOURCE n]`),
+  **traitement de texte gardé** (`text_process` : rewrite / fix / translate_en / summarize, rejet des recopies,
+  pertes de nombres et réponses conversationnelles), **miroir écran** (`GET /api/screen/frame`).
 - Confirmations suspendues + reprise pour toute action sensible ; journal de 200 exécutions ; activation par outil ;
   **épinglage** d'outils (toujours proposés au modèle) et **filtrage par intention** des outils proposés.
 - **Façade MCP** (`POST /mcp`, JSON-RPC 2.0 Streamable HTTP) : `initialize`, `tools/list`, `tools/call` —
@@ -38,6 +41,8 @@ DeepSeek Harness Phone, Omni, ToolFunnel) et de l'expérience Nexus / OP15 / Mob
 - Dictée vocale (Web Speech Recognition) et lecture vocale des réponses (SpeechSynthesis).
 - Pièce jointe texte (📎, fichiers texte/JSON/code jusqu'à 20 000 caractères) envoyée au modèle ; **★ épingler** un outil dans la page Outils ; cartes d'applications éditables dans Mémoire.
 - Onglets Outils (groupés + switch + journal), Mémoire (souvenirs + cartes d'applications), Automatisations, Moteurs & IA.
+- **Écran du téléphone** : miroir live de l'appareil (captures adb renouvelées toutes les ~1,2 s) affiché dans l'UI
+  (page `?view=screen`), sans scrcpy.
 - Sélecteur moteur, réglages fournisseur + bouton « Tester le moteur ».
 - PWA `manifest.webmanifest` + icône, installable sur l'écran d'accueil.
 

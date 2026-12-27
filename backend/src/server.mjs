@@ -162,6 +162,17 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     });
   }
 
+  // --- miroir ecran telephone (capture PNG a la demande, affichee en boucle par le frontend) ---
+  if (method === 'GET' && pathname === '/api/screen/frame') {
+    try {
+      const png = await adb.screencap();
+      res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'Content-Length': png.length });
+      return res.end(png);
+    } catch (e) {
+      return sendJson(res, 503, { error: `Capture indisponible : ${e.message}` });
+    }
+  }
+
   // --- etat des moteurs (MobiInfer Qwen4, OP15 HTP, OP15 Toolkit, ponts Android) ---
   if (method === 'GET' && pathname === '/api/engines') {
     const providers = loadProviders(store);

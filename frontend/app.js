@@ -581,11 +581,52 @@ function switchView(view) {
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { chat: 'NEXUS', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA' }[view] || view;
+  $('#view-title').textContent = { chat: 'NEXUS', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
+  if (view === 'screen') startMirror(); else stopMirror();
   if (view === 'tools') loadTools().catch((e) => alert(e.message));
   if (view === 'memory') { loadMemory().catch((e) => alert(e.message)); loadAppCards().catch((e) => alert(e.message)); }
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
   if (view === 'engines') loadEngines().catch((e) => alert(e.message));
+}
+
+let mirrorTimer = null;
+let mirrorBusy = false;
+
+function stopMirror() {
+  if (mirrorTimer) {
+    clearInterval(mirrorTimer);
+    mirrorTimer = null;
+  }
+  mirrorBusy = false;
+}
+
+function refreshMirror() {
+  if (state.view !== 'screen' || mirrorBusy) return;
+  const auto = $('#mirror-auto');
+  if (auto && !auto.checked) return;
+  const img = $('#screen-mirror');
+  if (!img) return;
+  mirrorBusy = true;
+  img.src = `/api/screen/frame?t=${Date.now()}`;
+}
+
+function startMirror() {
+  stopMirror();
+  const img = $('#screen-mirror');
+  if (img) {
+    img.onload = () => {
+      mirrorBusy = false;
+      const st = $('#mirror-status');
+      if (st) st.textContent = `En direct — ${new Date().toLocaleTimeString('fr-FR')} (${img.naturalWidth}×${img.naturalHeight})`;
+    };
+    img.onerror = () => {
+      mirrorBusy = false;
+      const st = $('#mirror-status');
+      if (st) st.textContent = 'Capture indisponible (adb / appareil).';
+    };
+  }
+  refreshMirror();
+  mirrorTimer = setInterval(refreshMirror, 1200);
 }
 
 async function loadEngines() {
@@ -976,7 +1017,9 @@ function init() {
         ? "Utilise android_screenshot pour capturer l'écran actuel, puis décris ce qui est affiché."
         : c.dataset.quick === 'ui'
           ? "Utilise android_ui pour lire l'écran actuel et résume ce qui est affiché."
-          : "Utilise android_launch pour ouvrir com.android.settings (Paramètres Android).";
+          : c.dataset.quick === 'web'
+            ? "Utilise web_research pour rechercher les dernières actualités sur Android 16, puis synthétise en citant [SOURCE n]."
+            : "Utilise android_launch pour ouvrir com.android.settings (Paramètres Android).";
       switchView('chat');
       sendMessage(q);
     };
@@ -992,6 +1035,10 @@ function init() {
   $('#speak-btn').onclick = toggleSpeak;
   updateSpeakBtn();
   $('#attach-btn').onclick = () => $('#file-input').click();
+  const mirrorImg = $('#screen-mirror');
+  if (mirrorImg) mirrorImg.onclick = refreshMirror;
+  const mirrorAuto = $('#mirror-auto');
+  if (mirrorAuto) mirrorAuto.onchange = refreshMirror;
   $('#file-input').onchange = async (ev) => {
     const file = ev.target.files?.[0];
     ev.target.value = '';
@@ -1067,6 +1114,8 @@ function init() {
   renderEmptyState();
   Promise.all([loadHealth(), loadProviders(), loadSessions()]).then(() => loadEngines()).catch(() => {});
   setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
+  const startView = new URLSearchParams(location.search).get('view');
+  if (startView && ['chat', 'tools', 'memory', 'automations', 'engines', 'screen'].includes(startView)) switchView(startView);
 }
 
 init();
