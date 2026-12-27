@@ -17,6 +17,13 @@ function contentText(content) {
   return '';
 }
 
+/** Serialisation canonique (cles triees) pour identifier une action et eviter les doubles effets. */
+function stableStringify(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']';
+  return '{' + Object.keys(value).sort().map((k) => JSON.stringify(k) + ':' + stableStringify(value[k])).join(',') + '}';
+}
+
 /**
  * Agent loop backend :
  * - sessions persistantes (messages au format OpenAI + pending) ;
@@ -268,6 +275,96 @@ export class Agent {
     await this.loop(session, emit, opts.signal);
   }
 
+  /** Journal de tache persistant : chaque action a une cle, un statut et une preuve de resultat. */
+  ensureTask(session) {
+    if (!session.task || typeof session.task !== 'object') {
+      session.task = { id: `task_${session.id}`, revision: 0, status: 'active', createdAt: Date.now(), steps: [] };
+    }
+    if (!Array.isArray(session.task.steps)) session.task.steps = [];
+    return session.task;
+  }
+
+  actionKey(call) {
+    return `${call.toolId}:${stableStringify(call.args || {})}`;
+  }
+
+  taskStep(session, call) {
+    const task = this.ensureTask(session);
+    const key = this.actionKey(call);
+    // Derniere entree correspondant a l'action (une confirmation en attente ou un effet incertain
+    // doit etre retrouve avant toute nouvelle execution).
+    for (let i = task.steps.length - 1; i >= 0; i--) {
+      const s = task.steps[i];
+      if (s && s.key === key) return s;
+    }
+    return null;
+  }
+
+  isEffectful(call) {
+    const tool = this.tools.get(call.toolId);
+    if (tool?.confirm) return true;
+    if (tool?.readOnly === true) return false;
+    if (tool?.readOnly === false) return true;
+    const id = String(call.toolId || '');
+    if (/^(memory_search|note_list|tool_docs|list_|web_|android_ui|android_apps|android_foreground|android_screenshot|android_info|android_device_info|android_battery|android_hardware|android_logcat|android_contacts|android_calendar_read|root_status|root_files|root_hardware|aicore_status|aiunit_status|oem_status|oem_thermal|gmail_status|gmail_search|model_list|op15_)/.test(id)) return false;
+    return true; // conservateur : toute autre action est traitee comme effet potentiel
+  }
+
+  /** Execute une action une seule fois par cle ; rejoue le resultat deja prouve sans double effet. */
+  async executeWithLedger(session, call, provider) {
+    const task = this.ensureTask(session);
+    const key = this.actionKey(call);
+    const existing = this.taskStep(session, call);
+    const effectful = this.isEffectful(call);
+    if (existing && effectful) {
+      if (existing.status === 'done' && existing.ok === true) {
+        return { ok: true, text: existing.text || '', durationMs: 0, reused: true };
+      }
+      if (existing.status === 'started' || existing.status === 'awaiting_confirmation') {
+        const msg = `Effet incertain (${call.toolId}) : action deja engagee sans preuve de fin. Verifier l'etat avant de relancer.`;
+        return { ok: false, text: msg, durationMs: 0, uncertain: true };
+      }
+    }
+    let step = existing;
+    if (!step) {
+      step = { key, callId: call.id, toolId: call.toolId, args: call.args || {}, status: 'started', startedAt: Date.now(), decision: null };
+      task.steps.push(step);
+    } else {
+      step.status = 'started';
+      step.startedAt = Date.now();
+    }
+    task.revision += 1;
+    task.status = 'running';
+    task.updatedAt = Date.now();
+    this.save(session); // intention persistee AVANT l'effet
+    let result;
+    try {
+      result = await this.tools.execute(call.toolId, call.args, {
+        sessionId: session.id,
+        taskId: task.id,
+        idempotencyKey: key,
+        complete: async (messages) => {
+          const r = await this.completeImpl(provider, messages, [], () => {}, {});
+          return r.content || '';
+        },
+      });
+    } catch (e) {
+      step.status = 'error';
+      step.finishedAt = Date.now();
+      step.text = String(e?.message || e);
+      task.status = 'active';
+      this.save(session);
+      throw e;
+    }
+    step.status = 'done';
+    step.ok = Boolean(result?.ok);
+    step.text = String(result?.text ?? '').slice(0, 4000);
+    step.durationMs = result?.durationMs || 0;
+    step.finishedAt = Date.now();
+    this.save(session); // preuve persistee apres l'effet
+    return result;
+  }
+
   /** Confirme ou annule l'action en attente, puis reprend la boucle (meme flux SSE). */
   async confirm(sessionId, approve, emit) {
     const session = this.getSession(sessionId);
@@ -287,25 +384,33 @@ export class Agent {
     const provider = providers[session.provider] || providers.qwen4;
     if (!approve || expired) {
       const msg = expired ? 'Action expiree (annulee).' : "Action annulee par l'utilisateur.";
+      const step = this.taskStep(session, call);
+      if (step) {
+        step.status = expired ? 'expired' : 'cancelled';
+        step.decision = expired ? 'expired' : 'denied';
+        step.finishedAt = Date.now();
+      }
       session.messages.push({ role: 'tool', tool_call_id: call.id, content: msg });
       this.save(session);
       emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: false, cancelled: true, text: msg, durationMs: 0 });
     } else {
       emit({ type: 'tool_start', id: call.id, toolId: call.toolId, args: call.args, approved: true });
-      const result = await this.tools.execute(call.toolId, call.args, {
-        sessionId: session.id,
-        complete: async (messages) => {
-          const r = await this.completeImpl(provider, messages, [], () => {}, {});
-          return r.content || '';
-        },
-      });
+      const preStep = this.taskStep(session, call);
+      if (preStep && preStep.status === 'awaiting_confirmation') {
+        preStep.status = 'approved';
+        preStep.decision = 'approved';
+        this.save(session);
+      }
+      const result = await this.executeWithLedger(session, call, provider);
+      const step = this.taskStep(session, call);
+      if (step) { step.decision = 'approved'; step.callId = call.id; this.save(session); }
       session.messages.push({
         role: 'tool',
         tool_call_id: call.id,
         content: result.ok ? result.text : `ERREUR: ${result.text}`,
       });
       this.save(session);
-      emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: result.ok, text: result.text, durationMs: result.durationMs });
+      emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: result.ok, text: result.text, durationMs: result.durationMs, reused: Boolean(result.reused), uncertain: Boolean(result.uncertain) });
     }
     const state = await this.processCalls(session, pending.remaining || [], emit, provider);
     this.save(session);
@@ -319,6 +424,12 @@ export class Agent {
       const tool = this.tools.get(call.toolId);
       emit({ type: 'tool_start', id: call.id, toolId: call.toolId, args: call.args });
       if (tool?.confirm) {
+        const task = this.ensureTask(session);
+        const key = this.actionKey(call);
+        if (!this.taskStep(session, call)) {
+          task.steps.push({ key, callId: call.id, toolId: call.toolId, args: call.args || {}, status: 'awaiting_confirmation', createdAt: Date.now(), decision: null });
+          task.revision += 1;
+        }
         session.pending = {
           call,
           remaining: calls.slice(i + 1),
@@ -336,19 +447,14 @@ export class Agent {
         });
         return 'paused';
       }
-      const result = await this.tools.execute(call.toolId, call.args, {
-        sessionId: session.id,
-        complete: async (messages) => {
-          const r = await this.completeImpl(provider, messages, [], () => {}, {});
-          return r.content || '';
-        },
-      });
+      const result = await this.executeWithLedger(session, call, provider);
       session.messages.push({
         role: 'tool',
         tool_call_id: call.id,
         content: result.ok ? result.text : `ERREUR: ${result.text}`,
       });
-      emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: result.ok, text: result.text, durationMs: result.durationMs });
+      this.save(session);
+      emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: result.ok, text: result.text, durationMs: result.durationMs, reused: Boolean(result.reused), uncertain: Boolean(result.uncertain) });
     }
     return 'continue';
   }
@@ -356,6 +462,7 @@ export class Agent {
   async loop(session, emit, signal) {
     const providers = loadProviders(this.store);
     const provider = providers[session.provider] || providers.qwen4;
+    let lastToolSig = '';
     for (let step = 0; step < this.maxSteps; step++) {
       if (signal?.aborted) {
         this.save(session);
@@ -395,6 +502,20 @@ export class Agent {
       }
       const calls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
       if (calls.length) {
+        const sig = JSON.stringify(calls.map((c) => [c.toolId, c.args || {}]));
+        if (sig === lastToolSig) {
+          const task = this.ensureTask(session);
+          task.status = 'blocked';
+          task.blockedReason = 'aucun progres : meme action repetee deux fois';
+          task.updatedAt = Date.now();
+          this.save(session);
+          emit({ type: 'error', message: 'Aucun progres : la meme action a ete repetee deux fois. Changer de methode ou verifier l\'etat avant de relancer.' });
+          return;
+        }
+        lastToolSig = sig;
+        const task = this.ensureTask(session);
+        task.status = 'active';
+        task.updatedAt = Date.now();
         session.messages.push({
           role: 'assistant',
           content: result.content || '',
@@ -411,12 +532,19 @@ export class Agent {
       }
       const text = result.content || streamed || 'Reponse vide';
       session.messages.push({ role: 'assistant', content: text });
+      const task = this.ensureTask(session);
+      task.status = 'completed';
+      task.updatedAt = Date.now();
       delete session._webContext;
       delete session._webIndex;
       this.save(session);
       emit({ type: 'done', message: text, tokensPerSecond: result.tokensPerSecond || null, usage: result.usage || null });
       return;
     }
+    const task = this.ensureTask(session);
+    task.status = 'blocked';
+    task.blockedReason = `plafond de ${this.maxSteps} etapes atteint`;
+    task.updatedAt = Date.now();
     delete session._webContext;
     delete session._webIndex;
     emit({ type: 'error', message: `Plafond de ${this.maxSteps} etapes atteint sans reponse finale.` });

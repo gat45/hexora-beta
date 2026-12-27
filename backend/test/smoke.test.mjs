@@ -592,3 +592,122 @@ test('HTTP : sante, sessions, memoire, SSE et confirmation', async () => {
     await new Promise((resolve) => harness.server.close(resolve));
   }
 });
+
+test('qualite texte : negations, conditions, noms, nombres en mots et ajouts', () => {
+  const src = 'Ne confirme pas les trois commandes avant le 6 juin, sauf si Lea valide les 120 EUR.';
+  // perte de negation et de condition
+  assert.equal(checkTextOutput('fix', src, 'Confirme les 3 commandes avant le 6 juin, Lea valide les 120 EUR.').ok, false);
+  // perte de nombre en mots (trois/trois)
+  const noWordNum = checkTextOutput('rewrite', 'Trois dossiers sont prets pour le 12 mars 2026.', 'Des dossiers sont prets pour le 12 mars 2026.');
+  assert.equal(noWordNum.ok, false);
+  assert.match(noWordNum.reason, /numerique perdu/);
+  // nom/entite perdu (Lea)
+  const lostName = checkTextOutput('rewrite', src, 'Il ne faut pas confirmer trois commandes avant le 6 juin, sauf si une personne valide 120 EUR.');
+  assert.equal(lostName.ok, false);
+  assert.match(lostName.reason, /nom\/entite/);
+  // question perdue
+  assert.equal(checkTextOutput('fix', 'Peux-tu confirmer le 12 mars ?', 'Tu peux confirmer le 12 mars.').ok, false);
+  // resume : ajout numerique non prouve et negation perdue
+  assert.equal(checkTextOutput('summarize', 'Le delai est de 14 jours sans exception.', 'Le delai est de 14 jours, soit 21 jours au total.').ok, false);
+  assert.equal(checkTextOutput('summarize', 'Ne pas envoyer le brouillon avant validation.', 'Le brouillon est pret.').ok, false);
+  // traduction : conserve nombres/negation, langue anglaise attendue
+  assert.equal(checkTextOutput('translate_en', 'Ne pas envoyer les 3 fichiers.', 'Do not send the 3 files.').ok, true);
+  assert.equal(checkTextOutput('translate_en', 'Ne pas envoyer les 3 fichiers.', 'Envoyer les 3 fichiers.').ok, false);
+  // fallback : source conservee et raison indiquee
+  const tools = new ToolRegistry({ store: new JsonStore(tempDir()), adb: noAdb, toolkit: false, bridge: false, dataDir: tempDir() });
+  return tools.execute('text_process', { mode: 'fix', text: src }, { complete: async () => 'Confirme tout.' }).then((r) => {
+    assert.equal(r.ok, true);
+    assert.match(r.text, /Garde-fou/);
+    assert.match(r.text, /Texte source conserve/);
+    assert.ok(r.text.includes(src));
+  });
+});
+
+test('agent : journal de tache, reprise sans double effet et blocage sans progres', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
+  let effects = 0;
+  tools.register({
+    id: 'write_once',
+    description: 'effet de test',
+    kind: 'test',
+    confirm: false,
+    params: { v: { type: 'string', required: true } },
+    execute: async ({ v }) => { effects++; return `ecrit:${v}`; },
+  });
+
+  // 1) effet deja engage (status started) -> pas de seconde execution, avertissement
+  {
+    const dir2 = tempDir();
+    const store2 = new JsonStore(dir2);
+    const tools2 = new ToolRegistry({ store: store2, adb: noAdb, toolkit: false, bridge: false, dataDir: dir2 });
+    let n = 0;
+    tools2.register({ id: 'write_once', description: 'effet', kind: 'test', confirm: false, params: { v: { type: 'string', required: true } }, execute: async () => { n++; return 'ok'; } });
+    const agent2 = new Agent({ store: store2, tools: tools2, completeImpl: async () => ({ content: '', toolCalls: [{ id: 'c1', toolId: 'write_once', args: { v: 'x' } }] }) });
+    const s = agent2.createSession({ title: 'reprise' });
+    s.task = { id: 'task_reprise', revision: 1, status: 'running', steps: [{ key: 'write_once:{"v":"x"}', callId: 'old', toolId: 'write_once', args: { v: 'x' }, status: 'started' }] };
+    agent2.save(s);
+    let step = 0;
+    const fake = async () => {
+      step++;
+      if (step === 1) return { content: '', toolCalls: [{ id: 'c2', toolId: 'write_once', args: { v: 'x' } }] };
+      return { content: 'Verifie.', toolCalls: [] };
+    };
+    agent2.completeImpl = fake;
+    const events = [];
+    await agent2.runMessage(s.id, 'continue', (e) => events.push(e));
+    assert.equal(n, 0, 'aucun double effet apres interruption incertaine');
+    assert.ok(events.some((e) => e.type === 'tool_end' && e.uncertain === true));
+    const saved = agent2.getSession(s.id);
+    assert.ok(saved.task.steps.some((x) => x.key === 'write_once:{"v":"x"}'));
+  }
+
+  // 2) resultat deja prouve -> reutilise sans re-executer
+  {
+    let step = 0;
+    const agent = new Agent({ store, tools, completeImpl: async () => {
+      step++;
+      if (step === 1) return { content: '', toolCalls: [{ id: 'a1', toolId: 'write_once', args: { v: 'y' } }] };
+      return { content: 'Fait.', toolCalls: [] };
+    } });
+    const sid = await agent.runMessage('', 'ecris y', () => {});
+    assert.equal(effects, 1);
+    const s = agent.getSession(sid);
+    assert.ok(s.task.steps.find((x) => x.key === 'write_once:{"v":"y"}' && x.status === 'done' && x.ok === true));
+    agent.completeImpl = async () => ({ content: '', toolCalls: [{ id: 'a2', toolId: 'write_once', args: { v: 'y' } }] });
+    const events2 = [];
+    // deuxieme tour : meme action -> reutilisee
+    const agent2 = new Agent({ store, tools, completeImpl: async () => {
+      if (!events2.some((e) => e.type === 'text')) return { content: '', toolCalls: [{ id: 'a2', toolId: 'write_once', args: { v: 'y' } }] };
+      return { content: 'Deja fait.', toolCalls: [] };
+    } });
+    // simule un nouvel appel sur la meme session avec la boucle appelant 2 fois la meme action:
+    // le premier tour doit reutiliser sans nouvelle execution
+    const before = effects;
+    let calls = 0;
+    agent2.completeImpl = async () => {
+      calls++;
+      if (calls === 1) return { content: '', toolCalls: [{ id: 'a2', toolId: 'write_once', args: { v: 'y' } }] };
+      return { content: 'Deja fait.', toolCalls: [] };
+    };
+    const ev3 = [];
+    await agent2.runMessage(sid, 'refais pareil', (e) => ev3.push(e));
+    assert.equal(effects, before, 'effet deja prouve non rejoue');
+    assert.ok(ev3.some((e) => e.type === 'tool_end' && e.reused === true));
+  }
+
+  // 3) deux actions identiques consecutives sans progres -> blocage documente
+  {
+    const dir3 = tempDir();
+    const store3 = new JsonStore(dir3);
+    const tools3 = new ToolRegistry({ store: store3, adb: noAdb, toolkit: false, bridge: false, dataDir: dir3 });
+    let q = 0;
+    tools3.register({ id: 'read_x', description: 'lecture', kind: 'test', confirm: false, params: {}, available: async () => true, execute: async () => { q++; return 'x'; } });
+    const agent3 = new Agent({ store: store3, tools: tools3, completeImpl: async () => ({ content: '', toolCalls: [{ id: `c${q}`, toolId: 'read_x', args: {} }] }) });
+    const ev = [];
+    const sid = await agent3.runMessage('', 'boucle', (e) => ev.push(e));
+    assert.ok(ev.some((e) => e.type === 'error' && /Aucun progres/i.test(e.message)));
+    assert.equal(agent3.getSession(sid).task.status, 'blocked');
+  }
+});

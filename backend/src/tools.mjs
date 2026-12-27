@@ -715,7 +715,10 @@ export class ToolRegistry {
           if (verdict.ok) return verdict.text;
           lastReason = verdict.reason;
         }
-        return `Garde-fou : sortie refusee (${lastReason}). Texte source conserve.`;
+        const conseil = m === 'translate_en'
+          ? 'Traduction refusee : choisir un autre moteur autorise ou reessayer plus tard.'
+          : 'Texte source conserve inchange.';
+        return `Garde-fou : sortie refusee (${lastReason}). ${conseil}\n${src}`;
       },
     });
 

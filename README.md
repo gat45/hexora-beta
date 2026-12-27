@@ -73,6 +73,7 @@ node --test
 - `docs/12-COMPLEMENTS-AUDIT.md` — notifications, écriture root atomique, diagnostic PSS/thermique, limites.
 - `docs/13-CORRECTIONS-AUDIT-Q40.md` — validation GGUF/experts stricte, sérialisation start/stop/cancel, télémétrie native, corrections `/qwen/complete`, limites Q40.
 - `docs/14-SESSION-544-Q40-ROOT-TRACE.md` — #544 reconstruit/testé, trace 0→39 réelle, backend non-root, essai qwen4_serve.
+- `docs/15-AGENT-TEXTE-VERIFIEURS-PAPIERS.md` — journal de tâche/idempotence (doc 01, τ-bench), garde-fou texte renforcé (doc 04), pré/post-vérification `/ui/act` (V-Droid), limites LongMemEval.
 
 ## Licence / clean-room
 
