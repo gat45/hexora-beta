@@ -26,7 +26,7 @@ Qwen4 (MobiInfer, Hexagon HTP v81) embarqué dans le processus de l'app.
 - `GET /qwen/status`, `POST /qwen/start|stop|cancel` (`stop` + `wait_ms` renvoie le bilan du
   nettoyage), `POST /qwen/complete` (≤128 jetons, `[DONE]` obligatoire, TTFT, jetons, débit
   prefill/décodage corrigé N−1, `finish_reason`, télémétrie native), `GET /qwen/telemetry`,
-  `POST /qwen/telemetry/reset`.
+  `POST /qwen/telemetry/reset`, `POST/GET /qwen/route-trace` (trace MoE par couche/expert 0..39).
 - `GET /diag/sample` : PSS/RSS, threads, fds, mémoire, thermique, batterie.
 - `GET /ui/observe`, `POST /ui/act` (`tap`, `tap_text`, `tap_desc`, `tap_id`, `text`, `key`).
 - `GET/POST /screen/frame`, `/ocr`, `/root/exec`, `/root/write` (atomique), `/aicore/*`,
@@ -72,6 +72,7 @@ node --test
 - `docs/11-AUDIT-CROISE-7DD02B3.md` — audit croisé (identité GGUF, UI observe/act, contrôle génération).
 - `docs/12-COMPLEMENTS-AUDIT.md` — notifications, écriture root atomique, diagnostic PSS/thermique, limites.
 - `docs/13-CORRECTIONS-AUDIT-Q40.md` — validation GGUF/experts stricte, sérialisation start/stop/cancel, télémétrie native, corrections `/qwen/complete`, limites Q40.
+- `docs/14-SESSION-544-Q40-ROOT-TRACE.md` — #544 reconstruit/testé, trace 0→39 réelle, backend non-root, essai qwen4_serve.
 
 ## Licence / clean-room
 
