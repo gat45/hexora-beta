@@ -258,6 +258,16 @@ test('provider Hexora Q40 : contrat strict (128 jetons, 64 Kio, role tool refuse
   // tous les fournisseurs restent presents
   const store = new JsonStore(tempDir());
   assert.ok(loadProviders(store).hexora && loadProviders(store).qwen4);
+  // cle API locale Qwen lue depuis le fichier prive du backend
+  const keyFile = path.join(tempDir(), 'qwen_api.key');
+  fs.writeFileSync(keyFile, '0123456789abcdef0123456789abcdef\n');
+  process.env.HEXORA_QWEN_KEY_FILE = keyFile;
+  try {
+    const p = loadProviders(store).qwen4;
+    assert.equal(p.apiKey, '0123456789abcdef0123456789abcdef');
+  } finally {
+    delete process.env.HEXORA_QWEN_KEY_FILE;
+  }
 });
 
 test('mission : checkpoint persistant et rapport intermediaire attache a la tache', async () => {

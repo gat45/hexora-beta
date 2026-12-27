@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 /**
  * Fournisseurs d'inference compatibles OpenAI (/v1/chat/completions).
  * - streaming SSE (llama.cpp/OpenAI) ou reponse en bloc (clone MobiInfer 8080) ;
@@ -62,6 +64,13 @@ export function loadProviders(store) {
   const out = {};
   for (const [key, def] of Object.entries(DEFAULT_PROVIDERS)) {
     out[key] = { ...def, ...(saved[key] || {}) };
+  }
+  // Cle API locale Qwen (par processus) partagee via fichier prive du backend.
+  if (out.qwen4 && !out.qwen4.apiKey && process.env.HEXORA_QWEN_KEY_FILE) {
+    try {
+      const key = fs.readFileSync(process.env.HEXORA_QWEN_KEY_FILE, 'utf8').trim();
+      if (key) out.qwen4.apiKey = key;
+    } catch { /* fichier pas encore cree */ }
   }
   return out;
 }
@@ -161,7 +170,9 @@ async function ensureQwenVisionIfNeeded(provider, messages) {
     const r = await fetch(`${base}/qwen/vision/ensure`, {
       method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(45000),
     });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const text = (await r.text()).trim();
+    if (!r.ok) throw new Error(`HTTP ${r.status} ${text.slice(0, 160)}`);
+    if (!/^vision (deja )?chargee/i.test(text)) throw new Error(text.slice(0, 240) || 'reponse vide');
   } catch (e) {
     throw new Error(`Chargement vision Qwen4 impossible : ${e.message}`);
   }

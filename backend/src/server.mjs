@@ -229,7 +229,8 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       const p = providers[key];
       const startedAt = Date.now();
       try {
-        const r = await fetch(`${String(p.baseUrl).replace(/\/+$/, '')}/models`, { signal: AbortSignal.timeout(2500) });
+        const headers = p.apiKey ? { Authorization: `Bearer ${p.apiKey}` } : {};
+        const r = await fetch(`${String(p.baseUrl).replace(/\/+$/, '')}/models`, { headers, signal: AbortSignal.timeout(2500) });
         const txt = await r.text();
         let models = [];
         try { models = (JSON.parse(txt).data || []).map((m) => m.id); } catch {}

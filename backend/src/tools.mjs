@@ -1236,6 +1236,28 @@ export class ToolRegistry {
     });
 
     this.register({
+      id: 'gpu_probe',
+      description: 'Sonde LECTURE SEULE du GPU Adreno (modele, frequence, bibliotheques OpenCL/Vulkan presentes). Ne signifie pas que le backend GPU est integre au moteur d inference.',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => {
+        const cmd = [
+          'getprop ro.board.platform',
+          'getprop ro.hardware.vulkan',
+          'cat /sys/class/kgsl/kgsl-3d0/gpu_model 2>/dev/null',
+          'cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>/dev/null',
+          'cat /sys/class/kgsl/kgsl-3d0/devfreq/cur_freq 2>/dev/null',
+          'ls -l /vendor/lib64/libOpenCL.so /vendor/lib64/libvulkan.so /system/lib64/libvulkan.so 2>/dev/null',
+          'dumpsys SurfaceFlinger 2>/dev/null | grep -iE "GLES:|Vulkan:" | head -4',
+        ].join('; echo ---; ');
+        const out = (await this.adb.shell(cmd, { timeout: 12000 })).trim();
+        return `Sonde GPU (capacite seulement, aucun calcul GPU branche dans Qwen4):\n${out}`;
+      },
+    });
+
+    this.register({
       id: 'android_open_url',
       description: 'Ouvre une URL http(s) dans le navigateur Android.',
       kind: 'device-action',
@@ -1971,6 +1993,7 @@ const TOOL_KEYWORDS = {
   android_crash: ['crash', 'plante', 'erreur', 'bug'],
   android_device_info: ['appareil', 'modele', 'android', 'version', 'infos'],
   android_hardware: ['memoire', 'ram', 'batterie', 'temperature', 'thermique', 'cpu', 'materiel'],
+  gpu_probe: ['gpu', 'adreno', 'opencl', 'vulkan', 'graphique', 'kgsl'],
   android_open_url: ['url', 'navigateur', 'web', 'site'],
   android_files: ['fichier', 'dossier', 'stockage'],
   android_write_file: ['fichier', 'ecris', 'ecrire', 'enregistre', 'dossier'],
