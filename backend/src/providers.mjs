@@ -11,7 +11,7 @@ export const DEFAULT_PROVIDERS = {
     model: 'qwen4-les-hexagon.gguf',
     apiKey: '',
     supportsTools: false,
-    supportsVision: false,
+    supportsVision: true,
     stream: false,
     thinkingKwarg: false,
     maxTokens: 768,

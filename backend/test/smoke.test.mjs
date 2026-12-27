@@ -398,6 +398,7 @@ test('mode LOCAL/INTERNET/AUTO et vision image_url', async () => {
   await agent.runMessage('', 'bonjour', () => {}, { mode: 'AUTO' });
   assert.ok(captured.tools.includes('web_research'));
   // image sans vision : note explicite, pas d image_url
+  store.write('providers', { qwen4: { supportsVision: false } });
   await agent.runMessage('', 'decris', () => {}, { image: 'data:image/png;base64,AAAA' });
   const noVisionMsg = [...captured.messages].reverse().find((m) => m.role === 'user');
   assert.match(noVisionMsg.content, /Image jointe non transmise/);
