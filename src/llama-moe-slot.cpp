@@ -6,7 +6,23 @@
 #include "llama-moe-prefill-error.h"
 #include "llama-moe-lookahead-momentum.h"
 
+#include <cstdio>
+
 using namespace llama_moe_detail;
+
+// HX40 diagnostic (07): localiser la premiere valeur d'expert hors plage sans modifier
+// le routage ni corriger l'identifiant. Passe par le callback log llama (logcat).
+static void hx_id(const char * point, unsigned long long epoch, int layer,
+                  size_t i, int width, int id, int limit) {
+    char msg[256];
+    const long long row = width > 0 ? (long long) (i / (size_t) width) : -1;
+    const int rank = width > 0 ? int(i % (size_t) width) : -1;
+    std::snprintf(msg, sizeof msg,
+        "HX40 %s epoch=%llu layer=%d i=%llu row=%lld rank=%d id=%d limit=%d width=%d",
+        point, epoch, layer, (unsigned long long) i, row, rank, id, limit, width);
+    LLAMA_LOG_ERROR("%s\n", msg);
+    std::fprintf(stderr, "%s\n", msg);
+}
 
 
 llama_moe_slot_runtime::impl::impl(const llama_model & model) :
@@ -4891,6 +4907,11 @@ int llama_moe_slot_runtime::impl::process_build_demand_request(
     int n_unique = 0;
     for (size_t i = 0; i < experts.size(); ++i) {
         if (experts[i] < 0 || experts[i] >= n_expert) {
+            hx_id("INVALID", (unsigned long long) trace_context.epoch, layer, i,
+                  (int) n_used, (int) experts[i], (int) n_expert);
+            if (handoff_trace.enabled()) {
+                handoff_trace.emit("DEMAND_INVALID", trace_context, experts[i], -1, (int32_t) i);
+            }
             throw std::runtime_error("MoE expert id is out of range");
         }
         if (exp_min_row && (size_t) experts[i] < exp_min_row->size()) {
@@ -7182,6 +7203,17 @@ void llama_moe_slot_runtime::process(
         pimpl->read_i32_ids(expert_ids, experts);
         pimpl->readids_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
     }
+    {
+        const int width = (int) expert_ids->ne[0];
+        const int limit = (int) pimpl->n_expert;
+        for (size_t j = 0; j < experts.size(); ++j) {
+            if (experts[j] < 0 || experts[j] >= limit) {
+                hx_id("READ_A", (unsigned long long) trace_context.epoch, layer, j,
+                      width, (int) experts[j], limit);
+                break;
+            }
+        }
+    }
     if (layer == pimpl->first_moe_layer) {
         observe_l0_experts(experts.data(), n_rows, (int32_t) expert_ids->ne[0]);
     }
@@ -7436,6 +7468,17 @@ void llama_moe_slot_runtime::process_decode_phase_a(
         const int64_t t0 = now_ns();
         pimpl->read_i32_ids(expert_ids, experts);
         pimpl->readids_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
+    }
+    {
+        const int width = (int) expert_ids->ne[0];
+        const int limit = (int) pimpl->n_expert;
+        for (size_t j = 0; j < experts.size(); ++j) {
+            if (experts[j] < 0 || experts[j] >= limit) {
+                hx_id("READ_B", (unsigned long long) trace_context.epoch, layer, j,
+                      width, (int) experts[j], limit);
+                break;
+            }
+        }
     }
     if (layer == pimpl->first_moe_layer) {
         observe_l0_experts(experts.data(), n_rows, (int32_t) expert_ids->ne[0]);

@@ -1202,6 +1202,16 @@ struct ggml_backend_hexagon_device_context {
                 live_events.load(std::memory_order_acquire),
                 live_borrows.load(std::memory_order_acquire),
                 all_quiesc);
+        GGML_LOG_WARN("HX40 RECOVER dev=%s allow=%d action=%d fatal=%d "
+                      "err=%u back=%u buf=%u evt=%u borrow=%u quiet=%d "
+                      "req=%llu rsp=%llu recovery=%llu\n",
+            c_name(), int(allow_recreate), int(action), int(dsp_fatal),
+            unsigned(sess->last_error.load()), unsigned(live_backends.load()),
+            unsigned(live_buffers.load()), unsigned(live_events.load()),
+            unsigned(live_borrows.load()), int(all_quiesc),
+            (unsigned long long) sess->batch_req_seq.load(),
+            (unsigned long long) sess->batch_rsp_seq.load(),
+            (unsigned long long) sess->recovery_gen.load());
         switch (action) {
             case ggml_hexagon_session_recovery_action::drain_and_clear_error:
                 if (!sess->drain_and_clear_nonfatal_error() && allow_recreate &&
