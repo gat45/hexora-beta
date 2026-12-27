@@ -26,12 +26,31 @@ static uint64_t ggml_gallocr_tensor_signature(const struct ggml_tensor * t, int 
     uint64_t h = 1469598103934665603ULL; // FNV-1a offset basis
 #define HASH_BYTE(b) do { h ^= (uint64_t)(uint8_t)(b); h *= 1099511628211ULL; } while (0)
     HASH_BYTE((uint8_t) t->op);
+    HASH_BYTE((uint8_t) t->type);
     for (int d = 0; d < GGML_MAX_DIMS; d++) {
         for (int b = 0; b < 8; b++) HASH_BYTE((uint8_t)(t->ne[d] >> (8*b)));
+        for (int b = 0; b < (int) sizeof(t->nb[d]); b++) HASH_BYTE((uint8_t)(t->nb[d] >> (8*b)));
     }
+    // Identite de la chaine de vues SANS pointeur brut : les graphes rebuildes
+    // (reserve vs compute) recréent les tenseurs a d'autres adresses ; hasher
+    // l'adresse de la racine de vue provoquait un faux mismatch des le premier
+    // chargement Qwen4 (model.input_embed). On hashe la structure de vue.
     const struct ggml_tensor * v = t;
-    while (v->view_src) { v = v->view_src; }
-    for (int b = 0; b < (int) sizeof(void*); b++) HASH_BYTE((uint8_t)((uintptr_t) v >> (8*b)));
+    while (v->view_src) {
+        for (int b = 0; b < (int) sizeof(v->view_offs); b++) HASH_BYTE((uint8_t)(v->view_offs >> (8*b)));
+        HASH_BYTE((uint8_t) v->op);
+        HASH_BYTE((uint8_t) v->type);
+        for (int d = 0; d < GGML_MAX_DIMS; d++) {
+            for (int b = 0; b < 8; b++) HASH_BYTE((uint8_t)(v->ne[d] >> (8*b)));
+            for (int b = 0; b < (int) sizeof(v->nb[d]); b++) HASH_BYTE((uint8_t)(v->nb[d] >> (8*b)));
+        }
+        v = v->view_src;
+    }
+    HASH_BYTE((uint8_t) v->op);
+    HASH_BYTE((uint8_t) v->type);
+    for (int d = 0; d < GGML_MAX_DIMS; d++) {
+        for (int b = 0; b < 8; b++) HASH_BYTE((uint8_t)(v->ne[d] >> (8*b)));
+    }
     for (int b = 0; b < (int) sizeof(int); b++) HASH_BYTE((uint8_t)(buffer_id >> (8*b)));
     return h;
 #undef HASH_BYTE
