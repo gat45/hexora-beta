@@ -43,6 +43,16 @@ DeepSeek Harness Phone, Omni, ToolFunnel) et de l'expérience Nexus / OP15 / Mob
 - Onglets Outils (groupés + switch + journal), Mémoire (souvenirs + cartes d'applications), Automatisations, Moteurs & IA.
 - **Écran du téléphone** : miroir live de l'appareil (captures adb renouvelées toutes les ~1,2 s) affiché dans l'UI
   (page `?view=screen`), sans scrcpy.
+- **Onglet OP15** (`?view=op15`) : tableau de bord temps réel (rafraîchi toutes les 2 s) — CPU (charge %,
+  fréquences par cluster), GPU (Adreno, MHz, charge, température), NPU/HTP (Hexagon, CDSP/ADSP), RAM/swap,
+  charge système/uptime, batterie, températures des zones thermiques, stockage `/data`, statut root/Magisk/SELinux.
+  **Terminal intégré** (shell ou `su` root, presets, historique ↑/↓) via `GET /api/op15/status` et
+  `POST /api/op15/terminal`.
+- **Outils gérés par l'agent** : groupe *Root* (`root_status`, `root_hardware`, `root_files` list/read/stat/find,
+  `root_write`, `root_delete`, `root_exec`), *OEM* (`oem_status`, `oem_translate`, `oem_ocr_scan`, `oem_oconnect`),
+  *AICore* (`aicore_status`, `aicore_summarize`, `aicore_proofread`, `aicore_rewrite`) et *AI Unit*
+  (`aiunit_status`, `aiunit_translate`, `aiunit_call`) via le pont natif HTTP `NATIVE_BRIDGE_URL` (défaut
+  `http://127.0.0.1:8790`, chemins `/aicore/*` et `/aiunit/*`) — 53 outils au total, activation/épinglage/journal.
 - Sélecteur moteur, réglages fournisseur + bouton « Tester le moteur ».
 - PWA `manifest.webmanifest` + icône, installable sur l'écran d'accueil.
 

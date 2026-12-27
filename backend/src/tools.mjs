@@ -7,6 +7,45 @@ import { TEXT_MODES, buildTextMessages, checkTextOutput } from './textguard.mjs'
 
 const MAX_RESULT = 8000;
 const truncate = (s, n = MAX_RESULT) => (s.length > n ? `${s.slice(0, n)}… [tronqué]` : s);
+const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+// --- Pont natif Android (AICore / AI Unit) : contrat HTTP local, ex. app hote sur le telephone ---
+const bridgeBase = () => (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+const bridgeCache = new Map();
+
+async function bridgeAvailable(path) {
+  const now = Date.now();
+  const cached = bridgeCache.get(path);
+  if (cached && now - cached.at < 3000) return cached.ok;
+  let ok = false;
+  try {
+    const r = await fetch(`${bridgeBase()}${path}`, { signal: AbortSignal.timeout(1200) });
+    ok = r.ok;
+  } catch {
+    ok = false;
+  }
+  bridgeCache.set(path, { at: now, ok });
+  return ok;
+}
+
+async function bridgeGet(path) {
+  const r = await fetch(`${bridgeBase()}${path}`, { signal: AbortSignal.timeout(5000) });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`pont natif HTTP ${r.status} : ${t.slice(0, 200)}`);
+  return t.slice(0, 7000);
+}
+
+async function bridgePost(path, body, timeoutMs = 25000) {
+  const r = await fetch(`${bridgeBase()}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const t = await r.text();
+  if (!r.ok) throw new Error(`pont natif HTTP ${r.status} : ${t.slice(0, 300)}`);
+  return t.slice(0, 7000);
+}
 
 /**
  * Registre d'outils : chaque outil declare description, parametres, confirmation requise,
@@ -692,6 +731,270 @@ export class ToolRegistry {
       },
     });
 
+    // --- Root (su / Magisk) : exploitation root et explorateur de fichiers systeme ---
+    const rootAvail = async () => {
+      const a = await adbAvail();
+      if (!a.ok) return a;
+      return (await this.adb.rootAvailable()) ? { ok: true, reason: '' } : { ok: false, reason: 'su root refuse (Magisk)' };
+    };
+
+    this.register({
+      id: 'root_status',
+      description: 'Verifie le root sur le telephone (su uid 0), version Android/ROM, noyau, SELinux et Magisk.',
+      kind: 'root',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => {
+        const out = await this.adb.rootShell('id; getprop ro.build.version.release; getprop ro.build.version.oplusrom; uname -r; getenforce; (magisk -v 2>/dev/null || true)', { timeout: 8000 });
+        return /\buid=0\b/.test(out) ? out.trim() : `Root indisponible : ${out.trim()}`;
+      },
+    });
+
+    this.register({
+      id: 'root_hardware',
+      description: 'Monitoring materiel detaille en root : memoire, charge CPU, batterie, zones thermiques, frequences CPU, GPU.',
+      kind: 'root',
+      confirm: false,
+      params: {},
+      available: rootAvail,
+      execute: async () => {
+        const cmd = [
+          'uptime',
+          'head -5 /proc/meminfo',
+          'cat /proc/loadavg',
+          "dumpsys battery | grep -E 'level|status|temperature|voltage'",
+          'for z in /sys/class/thermal/thermal_zone*/type; do t=${z%type}temp; echo "$(cat $z)=$(cat $t 2>/dev/null)"; done',
+          'for f in /sys/devices/system/cpu/cpu[0-7]/cpufreq/scaling_cur_freq; do echo "$f=$(cat $f 2>/dev/null)"; done',
+          'cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>/dev/null',
+          'cat /sys/class/devfreq/*/cur_freq 2>/dev/null | head -6',
+        ].join('; echo ---; ');
+        return (await this.adb.rootShell(cmd, { timeout: 15000 })).trim();
+      },
+    });
+
+    this.register({
+      id: 'root_files',
+      description: 'Explorateur root de fichiers : action=list (ls -la), read (head), stat, find (motif) sur n importe quel chemin du telephone.',
+      kind: 'root',
+      confirm: false,
+      params: {
+        path: { type: 'string', required: true },
+        action: { type: 'string', description: 'list (defaut) | read | stat | find' },
+        pattern: { type: 'string', description: 'Motif pour find (ex: *.db)' },
+        max_bytes: { type: 'number' },
+      },
+      available: rootAvail,
+      execute: async ({ path: p, action, pattern, max_bytes }) => {
+        const act = String(action || 'list').toLowerCase();
+        if (act === 'list') return await this.adb.rootShell(`ls -la ${sq(p)}`);
+        if (act === 'read') {
+          const n = Math.max(100, Math.min(60000, Number(max_bytes) || 6000));
+          return await this.adb.rootShell(`head -c ${n} ${sq(p)}`);
+        }
+        if (act === 'stat') return await this.adb.rootShell(`stat ${sq(p)}`);
+        if (act === 'find') {
+          const pat = String(pattern || '*').replace(/[^A-Za-z0-9_.*?\[\]-]/g, '');
+          return await this.adb.rootShell(`find ${sq(p)} -name ${sq(pat)} 2>/dev/null | head -80`);
+        }
+        throw new Error('action invalide (list|read|stat|find)');
+      },
+    });
+
+    this.register({
+      id: 'root_write',
+      description: 'Ecrit un fichier sur le telephone en root (contenu texte, base64 interne, chmod optionnel). Confirmation requise.',
+      kind: 'root',
+      confirm: true,
+      params: {
+        path: { type: 'string', required: true },
+        content: { type: 'string', required: true },
+        mode: { type: 'string', description: 'Mode octal optionnel, ex: 644' },
+      },
+      available: rootAvail,
+      execute: async ({ path: p, content, mode }) => {
+        const b64 = Buffer.from(String(content), 'utf8').toString('base64');
+        const chmod = String(mode || '').replace(/[^0-7]/g, '');
+        const cmd = `printf '%s' '${b64}' | base64 -d > ${sq(p)}${chmod ? ` && chmod ${chmod} ${sq(p)}` : ''} && ls -la ${sq(p)}`;
+        return await this.adb.rootShell(cmd, { timeout: 20000 });
+      },
+    });
+
+    this.register({
+      id: 'root_delete',
+      description: 'Supprime un fichier ou dossier sur le telephone en root (rm -rf). Confirmation requise.',
+      kind: 'root',
+      confirm: true,
+      params: { path: { type: 'string', required: true } },
+      available: rootAvail,
+      execute: async ({ path: p }) => await this.adb.rootShell(`rm -rf -- ${sq(p)} && echo "Supprime : ${String(p).replace(/"/g, '')}"`),
+    });
+
+    this.register({
+      id: 'root_exec',
+      description: 'Execute une commande shell en root (uid 0) sur le telephone. Confirmation requise ; timeout max 30 s.',
+      kind: 'root',
+      confirm: true,
+      params: { cmd: { type: 'string', required: true }, timeout_ms: { type: 'number' } },
+      available: rootAvail,
+      execute: async ({ cmd, timeout_ms }) => {
+        const timeout = Math.max(1000, Math.min(30000, Number(timeout_ms) || 15000));
+        const out = await this.adb.rootShell(String(cmd), { timeout });
+        return out.trim() || '(commande executee, aucune sortie)';
+      },
+    });
+
+    // --- OEM ColorOS / OnePlus ---
+    const OEM_PACKAGES = [
+      'com.coloros.translate', 'com.coloros.ocrscanner', 'com.coloros.baseocrscanner',
+      'com.oplus.linker', 'com.oplus.aiunit', 'com.oplus.overlay.aicore',
+      'com.op15.toolkit', 'com.op15.aicoreprobe', 'com.research.aiunitaidlprobe',
+      'com.op15.opencoderoot',
+    ];
+    this.register({
+      id: 'oem_status',
+      description: 'Etat des composants OEM OnePlus/ColorOS installes (traduction, OCR, O+Connect, AI Unit, AICore, OP15 Toolkit).',
+      kind: 'oem',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => {
+        const installed = new Set(await this.adb.installedPackages());
+        return OEM_PACKAGES.map((p) => `${installed.has(p) ? '[present]' : '[absent] '} ${p}`).join('\n');
+      },
+    });
+
+    this.register({
+      id: 'oem_translate',
+      description: 'Ouvre le traducteur ColorOS (com.coloros.translate), avec un texte a traduire si fourni.',
+      kind: 'oem',
+      confirm: true,
+      params: { text: { type: 'string', description: 'Texte a traduire (optionnel)' } },
+      available: adbAvail,
+      execute: async ({ text }) => {
+        if (!(await this.adb.hasPackage('com.coloros.translate'))) throw new Error('com.coloros.translate non installe');
+        if (text) {
+          const cmd = `am start -a android.intent.action.PROCESS_TEXT -t text/plain --es android.intent.extra.PROCESS_TEXT ${sq(text)} --ez android.intent.extra.PROCESS_TEXT_READONLY true -p com.coloros.translate`;
+          const out = await this.adb.shell(cmd).catch((e) => String(e.message || e));
+          if (!/Error/.test(out)) return `Traducteur ColorOS ouvert avec le texte.\n${out.trim().slice(0, 200)}`;
+        }
+        return `Traducteur ColorOS lance.\n${(await this.adb.shell('monkey -p com.coloros.translate -c android.intent.category.LAUNCHER 1')).trim().slice(0, 200)}`;
+      },
+    });
+
+    this.register({
+      id: 'oem_ocr_scan',
+      description: 'Ouvre le scanner OCR ColorOS (com.coloros.ocrscanner ou baseocrscanner). Aucun retour automatique du texte.',
+      kind: 'oem',
+      confirm: true,
+      params: {},
+      available: adbAvail,
+      execute: async () => {
+        for (const pkg of ['com.coloros.ocrscanner', 'com.coloros.baseocrscanner']) {
+          if (!(await this.adb.hasPackage(pkg))) continue;
+          const out = pkg === 'com.coloros.ocrscanner'
+            ? await this.adb.shell('am start -a coloros.intent.action.SCANNER_MAIN_PAGE -n com.coloros.ocrscanner/com.oplus.scanner.ui.main.CameraActivity').catch((e) => String(e.message || e))
+            : await this.adb.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+          return `Scanner OCR ouvert (${pkg}).\n${String(out).trim().slice(0, 200)}`;
+        }
+        throw new Error('aucun scanner OCR ColorOS installe');
+      },
+    });
+
+    this.register({
+      id: 'oem_oconnect',
+      description: 'Ouvre O+Connect (com.oplus.linker) sur le telephone.',
+      kind: 'oem',
+      confirm: true,
+      params: {},
+      available: adbAvail,
+      execute: async () => {
+        if (!(await this.adb.hasPackage('com.oplus.linker'))) throw new Error('com.oplus.linker non installe');
+        const out = await this.adb.shell('monkey -p com.oplus.linker -c android.intent.category.LAUNCHER 1');
+        return `O+Connect lance.\n${out.trim().slice(0, 200)}`;
+      },
+    });
+
+    // --- AICore / Gemini Nano (pont natif Android, contrat HTTP /aicore/*) ---
+    const aicoreAvail = async () => (await bridgeAvailable('/aicore/status'))
+      ? { ok: true, reason: '' }
+      : { ok: false, reason: `pont natif AICore non joignable (${bridgeBase()}) — l'app Android hote doit exposer /aicore/status` };
+
+    this.register({
+      id: 'aicore_status',
+      description: 'Statut AICore / Gemini Nano via le pont natif Android (resume, correction, reformulation : telechargement et disponibilite).',
+      kind: 'aicore',
+      confirm: false,
+      params: {},
+      available: async () => ({ ok: true, reason: '' }),
+      execute: async () => {
+        try { return await bridgeGet('/aicore/status'); }
+        catch (e) { return `AICore indisponible : ${e.message}. Pont natif attendu sur ${bridgeBase()}/aicore/status.`; }
+      },
+    });
+
+    const aiCoreFeature = (id, path, description, field) => this.register({
+      id,
+      description,
+      kind: 'aicore',
+      confirm: false,
+      params: { text: { type: 'string', required: true } },
+      available: aicoreAvail,
+      execute: async ({ text }) => bridgePost(path, { [field]: String(text) }),
+    });
+    aiCoreFeature('aicore_summarize', '/aicore/summarize', 'Resume un texte en quelques points via AICore / Gemini Nano (pont natif Android).', 'text');
+    aiCoreFeature('aicore_proofread', '/aicore/proofread', 'Corrige un texte via AICore / Gemini Nano (pont natif Android).', 'text');
+    aiCoreFeature('aicore_rewrite', '/aicore/rewrite', 'Reformule un texte via AICore / Gemini Nano (pont natif Android).', 'text');
+
+    // --- AI Unit OPPO/OnePlus (pont natif Android, contrat HTTP /aiunit/*) ---
+    const aiunitAvail = async () => (await bridgeAvailable('/aiunit/status'))
+      ? { ok: true, reason: '' }
+      : { ok: false, reason: `pont natif AI Unit non joignable (${bridgeBase()}) — l'app Android hote doit exposer /aiunit/status` };
+
+    this.register({
+      id: 'aiunit_status',
+      description: 'Statut AI Unit (com.oplus.aiunit) via le pont natif Android : fonctions reellement disponibles.',
+      kind: 'aiunit',
+      confirm: false,
+      params: {},
+      available: async () => ({ ok: true, reason: '' }),
+      execute: async () => {
+        try { return await bridgeGet('/aiunit/status'); }
+        catch (e) { return `AI Unit indisponible : ${e.message}. Pont natif attendu sur ${bridgeBase()}/aiunit/status.`; }
+      },
+    });
+
+    this.register({
+      id: 'aiunit_translate',
+      description: 'Traduit un texte via AI Unit (com.oplus.aiunit) a travers le pont natif Android.',
+      kind: 'aiunit',
+      confirm: false,
+      params: {
+        text: { type: 'string', required: true },
+        from: { type: 'string', description: 'Langue source (optionnel)' },
+        to: { type: 'string', description: 'Langue cible (optionnel, ex: fr)' },
+      },
+      available: aiunitAvail,
+      execute: async ({ text, from, to }) => bridgePost('/aiunit/translate', { text: String(text), from: from || undefined, to: to || undefined }),
+    });
+
+    this.register({
+      id: 'aiunit_call',
+      description: 'Appelle une methode generique exposee par AI Unit via le pont natif Android (nom de methode + parametres JSON). Confirmation requise.',
+      kind: 'aiunit',
+      confirm: true,
+      params: {
+        method: { type: 'string', required: true },
+        params_json: { type: 'string', description: 'Objet JSON des parametres (defaut {})' },
+      },
+      available: aiunitAvail,
+      execute: async ({ method, params_json }) => {
+        let params = {};
+        try { params = params_json ? JSON.parse(params_json) : {}; } catch { throw new Error('params_json invalide'); }
+        return bridgePost('/aiunit/call', { method: String(method), params });
+      },
+    });
+
     // --- OP15 Toolkit (API HTTP locale 8766, optionnelle) ---
     const toolkitBase = () => (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
     this.register({
@@ -813,6 +1116,23 @@ const TOOL_KEYWORDS = {
   op15_toolkit_get: ['toolkit', 'op15', 'api'],
   op15_toolkit_post: ['toolkit', 'op15', 'api', 'action'],
   device_shell: ['shell', 'commande', 'terminal', 'adb'],
+  root_status: ['root', 'su', 'magisk', 'rooter'],
+  root_hardware: ['root', 'materiel', 'temperature', 'thermique', 'batterie', 'frequence', 'cpu', 'gpu', 'ram', 'memoire', 'capteur', 'monitoring'],
+  root_files: ['root', 'fichier', 'fichiers', 'explorateur', 'dossier', 'systeme', 'data', 'liste', 'lis', 'lire', 'cherche'],
+  root_write: ['root', 'ecris', 'ecrire', 'fichier', 'systeme', 'modifie'],
+  root_delete: ['root', 'supprime', 'efface', 'fichier', 'dossier'],
+  root_exec: ['root', 'su', 'commande', 'shell', 'exec', 'systeme'],
+  oem_status: ['oem', 'coloros', 'oneplus', 'oplus', 'composant', 'statut'],
+  oem_translate: ['traduis', 'traduire', 'traduction', 'traducteur', 'coloros', 'oem'],
+  oem_ocr_scan: ['ocr', 'scan', 'scanner', 'texte', 'coloros', 'oem'],
+  oem_oconnect: ['oconnect', 'o+connect', 'oplus', 'oem', 'connect'],
+  aicore_status: ['aicore', 'ai core', 'gemini', 'nano', 'ia'],
+  aicore_summarize: ['aicore', 'gemini', 'nano', 'resume', 'resumer', 'synthese', 'ia'],
+  aicore_proofread: ['aicore', 'gemini', 'nano', 'corrige', 'corriger', 'orthographe', 'ia'],
+  aicore_rewrite: ['aicore', 'gemini', 'nano', 'reformule', 'reformuler', 'reecris', 'ia'],
+  aiunit_status: ['aiunit', 'ai unit', 'ia', 'oplus', 'oem'],
+  aiunit_translate: ['aiunit', 'ai unit', 'traduis', 'traduire', 'traduction', 'ia'],
+  aiunit_call: ['aiunit', 'ai unit', 'ia', 'oplus', 'oem'],
 };
 
 export function searchMemory(items, query) {

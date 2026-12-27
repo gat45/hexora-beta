@@ -121,6 +121,48 @@
             </div>
           </section>
 
+          <!-- OP15 : tableau de bord materiel + terminal -->
+          <section id="view-op15" class="view">
+            <div class="panel-scroll" id="op15-scroll">
+              <div class="op15-head">
+                <div>
+                  <h2 id="op15-model">OP15</h2>
+                  <p class="muted" id="op15-sub">Lecture de l'appareil…</p>
+                </div>
+                <div class="op15-actions">
+                  <span id="op15-root-badge" class="pill">root ?</span>
+                  <button id="op15-refresh" class="btn ghost" title="Rafraîchir">↻</button>
+                </div>
+              </div>
+              <div id="op15-error" class="error-bubble" hidden></div>
+              <div id="op15-dash" class="dash-grid"></div>
+              <div id="op15-temps" class="dash-card span-2"></div>
+
+              <div class="term-card">
+                <div class="term-head">
+                  <span class="term-title">Terminal OP15</span>
+                  <label class="term-root"><input type="checkbox" id="term-root" checked /> root (su)</label>
+                  <button id="term-clear" class="btn ghost sm">Effacer</button>
+                </div>
+                <pre id="term-out" class="term-out" aria-live="polite"></pre>
+                <form id="term-form" class="term-form">
+                  <span class="term-prompt">$</span>
+                  <input id="term-input" type="text" placeholder="Commande… (ex: top -b -n 1 | head)" autocomplete="off" spellcheck="false" />
+                  <button type="submit" id="term-run" class="btn primary sm">Exécuter</button>
+                </form>
+                <div class="term-presets" id="term-presets">
+                  <button type="button" class="chip" data-cmd="uptime">uptime</button>
+                  <button type="button" class="chip" data-cmd="free -m">free -m</button>
+                  <button type="button" class="chip" data-cmd="top -b -n 1 | head -15">top</button>
+                  <button type="button" class="chip" data-cmd="dumpsys battery | head -12">batterie</button>
+                  <button type="button" class="chip" data-cmd="getprop | grep -iE 'hexagon|npu|soc'">hexagon</button>
+                  <button type="button" class="chip" data-cmd="ls -la /data/adb/modules">modules Magisk</button>
+                  <button type="button" class="chip" data-cmd="logcat -d -t 40">logcat</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <!-- Miroir ecran du telephone -->
           <section id="view-screen" class="view">
             <div class="panel-scroll">
@@ -179,12 +221,15 @@
             </div>
             <button id="new-chat" class="btn primary block">＋ Nouvelle conversation</button>
             <nav class="nav">
+              <div class="nav-label">Pilotage</div>
               <button class="nav-item tab active" data-view="chat"><span>💬</span> Chat</button>
+              <button class="nav-item tab" data-view="op15"><span>⚡</span> OP15</button>
+              <button class="nav-item tab" data-view="screen"><span>📱</span> Écran du téléphone</button>
+              <div class="nav-label">Configuration</div>
               <button class="nav-item tab" data-view="engines"><span>🧠</span> Moteurs &amp; IA</button>
               <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
               <button class="nav-item tab" data-view="memory"><span>📌</span> Mémoire</button>
               <button class="nav-item tab" data-view="automations"><span>⏱</span> Automatisations</button>
-              <button class="nav-item tab" data-view="screen"><span>📱</span> Écran du téléphone</button>
             </nav>
             <div class="section-label">Conversations</div>
             <div id="session-list" class="session-list"></div>

@@ -581,12 +581,202 @@ function switchView(view) {
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { chat: 'NEXUS', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
+  $('#view-title').textContent = { chat: 'NEXUS', op15: 'OP15', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
   if (view === 'screen') startMirror(); else stopMirror();
+  if (view === 'op15') startOp15(); else stopOp15();
   if (view === 'tools') loadTools().catch((e) => alert(e.message));
   if (view === 'memory') { loadMemory().catch((e) => alert(e.message)); loadAppCards().catch((e) => alert(e.message)); }
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
   if (view === 'engines') loadEngines().catch((e) => alert(e.message));
+}
+
+// ---------- OP15 : tableau de bord materiel + terminal ----------
+let op15Timer = null;
+let op15Busy = false;
+
+function stopOp15() {
+  if (op15Timer) {
+    clearInterval(op15Timer);
+    op15Timer = null;
+  }
+  op15Busy = false;
+}
+
+function startOp15() {
+  stopOp15();
+  loadOp15();
+  op15Timer = setInterval(() => {
+    if (state.view === 'op15' && !document.hidden) loadOp15();
+  }, 2000);
+}
+
+async function loadOp15() {
+  if (op15Busy) return;
+  op15Busy = true;
+  try {
+    const res = await fetch('/api/op15/status');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    renderOp15(data);
+    const err = $('#op15-error');
+    if (err) err.hidden = true;
+  } catch (e) {
+    const err = $('#op15-error');
+    if (err) { err.hidden = false; err.textContent = e.message; }
+  } finally {
+    op15Busy = false;
+  }
+}
+
+function fmtGb(kb) { return (Number(kb || 0) / 1048576).toFixed(1); }
+function fmtUptime(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  return `${d ? `${d}j ` : ''}${h}h ${m}m`;
+}
+function barClass(pct) { return pct >= 85 ? 'err' : pct >= 65 ? 'warn' : ''; }
+function tempClass(t) { return t >= 60 ? 'err' : t >= 45 ? 'warn' : ''; }
+
+function renderOp15(d) {
+  const dev = d.device || {};
+  const root = d.root || {};
+  const cpu = d.cpu || {};
+  const gpu = d.gpu || {};
+  const npu = d.npu || {};
+  const mem = d.memory || {};
+  const load = d.load || {};
+  const bat = d.battery || {};
+  const modelEl = $('#op15-model');
+  if (modelEl) modelEl.textContent = `OP15 · ${dev.model || 'OnePlus 15'}`;
+  const subEl = $('#op15-sub');
+  if (subEl) subEl.textContent = `Android ${dev.android || '?'} · ROM ${dev.rom || '?'} · ${dev.soc || dev.platform || ''} · maj ${new Date(d.collectedAt).toLocaleTimeString('fr-FR')}`;
+  const badge = $('#op15-root-badge');
+  if (badge) {
+    badge.textContent = root.available ? 'root uid 0' : 'sans root';
+    badge.className = `pill ${root.available ? 'ok' : 'err'}`;
+  }
+
+  const cpuPct = cpu.usagePercent;
+  const clusters = (cpu.clusters || []).map((c) => {
+    const pct = c.maxMhz ? Math.min(100, Math.round((c.avgMhz / c.maxMhz) * 100)) : 0;
+    return `<div class="cluster">
+      <div class="cluster-row"><span>${escapeHtml(c.policy)} · ${c.cores.length} cœurs</span><span>${c.avgMhz} / ${c.maxMhz} MHz</span></div>
+      <div class="bar ${barClass(pct)}"><i style="width:${pct}%"></i></div>
+    </div>`;
+  }).join('');
+
+  const npuDev = (npu.relevant && npu.relevant.length ? npu.relevant : npu.devfreq || []).filter((f) => f.name && !/kgsl-3d0|gpu/i.test(f.name)).slice(0, 3);
+  const npuProp = (npu.props || []).find((p) => /hexagon|htp/i.test(p));
+  const npuText = npuDev.length
+    ? npuDev.map((f) => `${f.name}: ${f.curMhz ?? '?'}${f.maxMhz ? ` / ${f.maxMhz}` : ''} MHz${f.loadPercent != null ? ` · ${f.loadPercent}%` : ''}`).join('<br>')
+    : (npuProp ? escapeHtml(npuProp) : '');
+
+  const memPct = mem.usedPercent || 0;
+  const batPct = bat.level != null ? bat.level : 0;
+  const gpuPct = gpu.busyPercent != null ? gpu.busyPercent : (gpu.freqMhz && gpu.maxMhz ? Math.round((gpu.freqMhz / gpu.maxMhz) * 100) : null);
+
+  const storage = (d.storage || []).map((s) => {
+    const pct = Math.min(100, Number(s.usedPercent) || 0);
+    return `<div class="cluster">
+      <div class="cluster-row"><span>${escapeHtml(s.mount)}</span><span>${fmtGb(s.usedKb)} / ${fmtGb(s.totalKb)} Go (${pct}%)</span></div>
+      <div class="bar ${barClass(pct)}"><i style="width:${pct}%"></i></div>
+    </div>`;
+  }).join('');
+
+  const cards = [
+    `<div class="dash-card">
+      <div class="dash-top"><span class="dash-label">CPU</span><span class="dash-unit">${cpu.cores?.length || 0} cœurs</span></div>
+      <div class="dash-value">${cpuPct != null ? `${cpuPct.toFixed(1)}<span class="dash-unit"> %</span>` : '—'}</div>
+      ${cpuPct != null ? `<div class="bar ${barClass(cpuPct)}"><i style="width:${cpuPct}%"></i></div>` : ''}
+      ${clusters || '<div class="dash-sub">Fréquences indisponibles</div>'}
+    </div>`,
+    `<div class="dash-card">
+      <div class="dash-top"><span class="dash-label">GPU</span><span class="dash-unit">${escapeHtml(gpu.model || 'Adreno')}</span></div>
+      <div class="dash-value">${gpu.freqMhz != null ? `${gpu.freqMhz}<span class="dash-unit"> MHz</span>` : '—'}</div>
+      ${gpuPct != null ? `<div class="bar ${barClass(gpuPct)}"><i style="width:${gpuPct}%"></i></div>` : ''}
+      <div class="dash-sub">${gpu.maxMhz ? `max ${gpu.maxMhz} MHz · ` : ''}charge ${gpu.busyPercent != null ? `${gpu.busyPercent}%` : '—'}${gpu.tempC != null ? ` · ${gpu.tempC} °C` : ''}</div>
+    </div>`,
+    `<div class="dash-card">
+      <div class="dash-top"><span class="dash-label">NPU / HTP</span><span class="dash-unit">Hexagon</span></div>
+      <div class="dash-value" style="font-size:15px">${escapeHtml((npu.summary || 'Hexagon HTP v81').split(' · ')[0])}</div>
+      <div class="dash-sub">${escapeHtml(npu.summary || '')}${npuText ? `<br>${npuText}` : ''}</div>
+    </div>`,
+    `<div class="dash-card">
+      <div class="dash-top"><span class="dash-label">RAM</span><span class="dash-unit">${memPct}%</span></div>
+      <div class="dash-value">${fmtGb(mem.usedKb)}<span class="dash-unit"> / ${fmtGb(mem.totalKb)} Go</span></div>
+      <div class="bar ${barClass(memPct)}"><i style="width:${Math.min(100, memPct)}%"></i></div>
+      <div class="dash-sub">dispo ${fmtGb(mem.availableKb)} Go${mem.swapTotalKb ? ` · swap ${fmtGb(mem.swapTotalKb - mem.swapFreeKb)}/${fmtGb(mem.swapTotalKb)} Go` : ''}</div>
+    </div>`,
+    `<div class="dash-card">
+      <div class="dash-top"><span class="dash-label">Charge</span><span class="dash-unit">${fmtUptime(load.uptimeSec)}</span></div>
+      <div class="dash-value">${Number(load.l1 || 0).toFixed(2)}</div>
+      <div class="dash-sub">load 1m / 5m / 15m : ${Number(load.l1 || 0).toFixed(2)} · ${Number(load.l5 || 0).toFixed(2)} · ${Number(load.l15 || 0).toFixed(2)}</div>
+    </div>`,
+    `<div class="dash-card">
+      <div class="dash-top"><span class="dash-label">Batterie</span><span class="dash-unit">${escapeHtml(bat.status || '')}</span></div>
+      <div class="dash-value">${bat.level != null ? `${bat.level}<span class="dash-unit"> %</span>` : '—'}</div>
+      <div class="bar ${bat.level != null && bat.level <= 15 ? 'err' : ''}"><i style="width:${batPct}%"></i></div>
+      <div class="dash-sub">${bat.tempC != null ? `${bat.tempC} °C` : 'temp —'}${bat.voltageMv ? ` · ${(bat.voltageMv / 1000).toFixed(2)} V` : ''}</div>
+    </div>`,
+    `<div class="dash-card span-2">
+      <div class="dash-top"><span class="dash-label">Root / système</span><span class="pill ${root.available ? 'ok' : 'err'}">${root.available ? (root.id || 'uid 0') : 'non disponible'}</span></div>
+      <div class="dash-sub">
+        Magisk : ${escapeHtml(root.magisk || '—')}<br>
+        SELinux : ${escapeHtml(root.selinux || '—')} · noyau ${escapeHtml(root.kernel || '—')}<br>
+        ${d.rootUsed ? 'Sonde exécutée en root (su).' : 'Sonde exécutée sans root.'}
+      </div>
+    </div>`,
+    storage ? `<div class="dash-card span-2">
+      <div class="dash-top"><span class="dash-label">Stockage</span><span class="dash-unit">/data</span></div>
+      ${storage}
+    </div>` : '',
+  ];
+  const dash = $('#op15-dash');
+  if (dash) dash.innerHTML = cards.join('');
+
+  const tempsEl = $('#op15-temps');
+  if (tempsEl) {
+    const list = d.thermal || [];
+    const max = d.maxTempC;
+    tempsEl.innerHTML = `
+      <div class="dash-top">
+        <span class="dash-label">Températures (zones thermiques)</span>
+        <span class="pill ${max == null ? '' : max >= 60 ? 'err' : max >= 45 ? '' : 'ok'}">max ${max != null ? `${max} °C` : '—'}</span>
+      </div>
+      <div class="temp-chips">
+        ${list.length ? list.map((t) => `<span class="temp-chip ${tempClass(t.tempC)}">${escapeHtml(t.type)} · ${t.tempC} °C</span>`).join('') : '<span class="dash-sub">Aucune zone thermique lisible.</span>'}
+      </div>`;
+  }
+}
+
+const termHistory = [];
+let termHistIdx = -1;
+
+async function runTerm(cmd) {
+  const clean = String(cmd || '').trim();
+  if (!clean) return;
+  const out = $('#term-out');
+  const root = $('#term-root')?.checked;
+  const btn = $('#term-run');
+  out.textContent += `${out.textContent ? '\n' : ''}$ ${clean}\n`;
+  termHistory.push(clean);
+  termHistIdx = termHistory.length;
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/op15/terminal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ cmd: clean, root }),
+    });
+    const data = await res.json().catch(() => ({ error: 'réponse invalide' }));
+    if (!data.ok) throw new Error(data.error || 'échec');
+    out.textContent += `${data.output || '(aucune sortie)'}\n[${data.root ? 'root' : 'shell'} · ${data.durationMs} ms]\n`;
+  } catch (e) {
+    out.textContent += `[erreur] ${e.message}\n`;
+  } finally {
+    if (btn) btn.disabled = false;
+    out.scrollTop = out.scrollHeight;
+  }
 }
 
 let mirrorTimer = null;
@@ -717,12 +907,17 @@ async function loadTools() {
   list.innerHTML = '';
   const groupOf = (id) => {
     if (id.startsWith('op15_toolkit')) return 'OP15 Toolkit (API 8766)';
+    if (id.startsWith('root_')) return 'Root (su / Magisk)';
+    if (id.startsWith('oem_')) return 'OEM (ColorOS / OnePlus)';
+    if (id.startsWith('aicore_')) return 'IA locale — AICore / Gemini Nano';
+    if (id.startsWith('aiunit_')) return 'IA locale — AI Unit (com.oplus.aiunit)';
+    if (id.startsWith('web_')) return 'Recherche Web';
     if (id.startsWith('android_')) return 'Android (adb)';
     if (id.startsWith('memory_')) return 'Mémoire';
     if (id === 'device_shell') return 'Shell (optionnel)';
     return 'Harnais';
   };
-  const order = ['Harnais', 'Mémoire', 'Android (adb)', 'OP15 Toolkit (API 8766)', 'Shell (optionnel)'];
+  const order = ['Harnais', 'Mémoire', 'Android (adb)', 'Root (su / Magisk)', 'OEM (ColorOS / OnePlus)', 'IA locale — AICore / Gemini Nano', 'IA locale — AI Unit (com.oplus.aiunit)', 'OP15 Toolkit (API 8766)', 'Recherche Web', 'Shell (optionnel)'];
   const byGroup = new Map();
   for (const t of tools) {
     const g = groupOf(t.id);
@@ -1039,6 +1234,32 @@ function init() {
   if (mirrorImg) mirrorImg.onclick = refreshMirror;
   const mirrorAuto = $('#mirror-auto');
   if (mirrorAuto) mirrorAuto.onchange = refreshMirror;
+
+  // OP15 : terminal + rafraichissement manuel
+  const termOut = $('#term-out');
+  if (termOut) termOut.textContent = 'Prêt — commandes exécutées sur le téléphone via adb (root coché = su).\n';
+  $('#op15-refresh').onclick = () => loadOp15();
+  $('#term-clear').onclick = () => { if (termOut) termOut.textContent = 'Prêt.\n'; };
+  $('#term-form').onsubmit = (ev) => {
+    ev.preventDefault();
+    const inp = $('#term-input');
+    const cmd = inp.value;
+    inp.value = '';
+    runTerm(cmd);
+  };
+  document.querySelectorAll('#term-presets .chip').forEach((b) => {
+    b.onclick = () => runTerm(b.dataset.cmd);
+  });
+  $('#term-input').addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowUp') {
+      if (termHistIdx > 0) { termHistIdx--; ev.target.value = termHistory[termHistIdx] || ''; }
+      ev.preventDefault();
+    } else if (ev.key === 'ArrowDown') {
+      if (termHistIdx < termHistory.length - 1) { termHistIdx++; ev.target.value = termHistory[termHistIdx] || ''; }
+      else { termHistIdx = termHistory.length; ev.target.value = ''; }
+      ev.preventDefault();
+    }
+  });
   $('#file-input').onchange = async (ev) => {
     const file = ev.target.files?.[0];
     ev.target.value = '';
@@ -1115,7 +1336,7 @@ function init() {
   Promise.all([loadHealth(), loadProviders(), loadSessions()]).then(() => loadEngines()).catch(() => {});
   setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
   const startView = new URLSearchParams(location.search).get('view');
-  if (startView && ['chat', 'tools', 'memory', 'automations', 'engines', 'screen'].includes(startView)) switchView(startView);
+  if (startView && ['chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'screen'].includes(startView)) switchView(startView);
 }
 
 init();

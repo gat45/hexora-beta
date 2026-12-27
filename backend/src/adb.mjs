@@ -64,6 +64,39 @@ export class Adb {
     return this.run(['shell', cmd]);
   }
 
+  /** Execute une commande en root (uid 0) sur le telephone via su (Magisk). */
+  rootShell(cmd, { timeout = 20000 } = {}) {
+    return this.run(['shell', `su -c ${shq(String(cmd))}`], { timeout });
+  }
+
+  async rootAvailable() {
+    try {
+      const out = await this.rootShell('id', { timeout: 6000 });
+      return /\buid=0\b/.test(out);
+    } catch {
+      return false;
+    }
+  }
+
+  async hasPackage(pkg) {
+    try {
+      const out = await this.shell(`pm list packages ${String(pkg).replace(/[^A-Za-z0-9._]/g, '')}`);
+      return out.split(/\r?\n/).some((l) => l.trim() === `package:${pkg}`);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Liste des packages installes contenant un filtre (cote PC, sans pipe shell). */
+  async installedPackages() {
+    try {
+      const out = await this.shell('pm list packages');
+      return out.split(/\r?\n/).map((l) => l.replace(/^package:/, '').trim()).filter(Boolean);
+    } catch {
+      return [];
+    }
+  }
+
   async screencap() {
     return this.run(['exec-out', 'screencap', '-p'], { binary: true, timeout: 20000 });
   }

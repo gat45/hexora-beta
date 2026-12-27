@@ -6,6 +6,7 @@ import { JsonStore } from './store.mjs';
 import { Adb } from './adb.mjs';
 import { ToolRegistry, BUILTIN_APP_CARDS } from './tools.mjs';
 import { Agent } from './agent.mjs';
+import { collectOp15Status, runTerminal } from './op15.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -149,6 +150,8 @@ export function createHarness(options = {}) {
   return { server, agent, tools, store, adb, pluginsReady };
 }
 
+let op15Cache = { at: 0, data: null };
+
 async function handleApi({ req, res, url, pathname, method, store, tools, agent, adb }) {
   // --- sante ---
   if (method === 'GET' && pathname === '/api/health') {
@@ -160,6 +163,28 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       providers: Object.keys(loadProviders(store)),
       time: Date.now(),
     });
+  }
+
+  // --- OP15 : tableau de bord materiel (CPU/NPU/RAM/GPU/charge/temperature/root) + terminal ---
+  if (method === 'GET' && pathname === '/api/op15/status') {
+    const now = Date.now();
+    if (op15Cache.data && now - op15Cache.at < 700) return sendJson(res, 200, op15Cache.data);
+    try {
+      const data = await collectOp15Status(adb);
+      op15Cache = { at: Date.now(), data };
+      return sendJson(res, 200, data);
+    } catch (e) {
+      return sendJson(res, 503, { error: `OP15 indisponible : ${e.message}` });
+    }
+  }
+  if (method === 'POST' && pathname === '/api/op15/terminal') {
+    const body = await readJson(req);
+    try {
+      const out = await runTerminal(adb, body.cmd, body.root === true);
+      return sendJson(res, 200, out);
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
   }
 
   // --- miroir ecran telephone (capture PNG a la demande, affichee en boucle par le frontend) ---
@@ -205,14 +230,22 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     } catch (e) {
       engines.push({ key: 'op15_toolkit', label: 'OP15 Toolkit (API 8766)', kind: 'oem', ok: false, detail: 'injoignable (app/port 8766)', baseUrl: tkUrl });
     }
-    engines.push({
-      key: 'aicore', label: 'AICore / Gemini Nano', kind: 'on-device', ok: false,
-      detail: 'résumé / correction / reformulation via app Android (ML Kit GenAI) — pont natif à brancher',
-    });
-    engines.push({
-      key: 'aiunit', label: 'AI Unit (com.oplus.aiunit)', kind: 'on-device', ok: false,
-      detail: 'fonctions OPPO/OnePlus via Binder — pont natif à brancher',
-    });
+    const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+    for (const [key, label, bridgePath] of [
+      ['aicore', 'AICore / Gemini Nano', '/aicore/status'],
+      ['aiunit', 'AI Unit (com.oplus.aiunit)', '/aiunit/status'],
+    ]) {
+      try {
+        const r = await fetch(`${bridge}${bridgePath}`, { signal: AbortSignal.timeout(1200) });
+        const txt = (await r.text()).replace(/\s+/g, ' ').slice(0, 140);
+        engines.push({ key, label, kind: 'on-device', ok: r.ok, detail: r.ok ? `pont natif connecte — ${txt}` : `pont natif HTTP ${r.status}`, baseUrl: bridge });
+      } catch {
+        engines.push({
+          key, label, kind: 'on-device', ok: false, baseUrl: bridge,
+          detail: `pont natif non joignable (${bridge}) — outils geres par l agent des que l app Android expose ${bridgePath}`,
+        });
+      }
+    }
     return sendJson(res, 200, { engines, adb: await adb.available() });
   }
 

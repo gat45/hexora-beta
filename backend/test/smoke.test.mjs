@@ -10,6 +10,7 @@ import { Agent } from '../src/agent.mjs';
 import { complete, parsePromptToolCalls } from '../src/providers.mjs';
 import { checkTextOutput, buildTextMessages, longestCommonWordRun } from '../src/textguard.mjs';
 import { checkUrl } from '../src/web.mjs';
+import { parseOp15 } from '../src/op15.mjs';
 import { createHarness } from '../src/server.mjs';
 
 function tempDir() {
@@ -264,6 +265,77 @@ test('MCP : facade JSON-RPC (initialize, tools/list, tools/call)', async () => {
   } finally {
     await new Promise((resolve) => harness.server.close(resolve));
   }
+});
+
+test('OP15 : parsing du tableau de bord materiel', () => {
+  const raw = [
+    '@@ID', 'uid=0(root) gid=0(root)',
+    '@@DEV', 'CPH2747', 'OP5E0A', '16', 'V16.1.0', 'SM8850', 'sun', 'Adreno840v2',
+    '@@ROOT', '31.1:MAGISK:R', 'Enforcing', '6.6.0',
+    '@@MEM', 'MemTotal:       15475012 kB', 'MemAvailable:    3000000 kB', 'SwapTotal:       2000000 kB', 'SwapFree:        1000000 kB',
+    '@@LOAD', '6.50 7.30 7.70 1/100 123', '756928.46 100.0',
+    '@@STAT', 'cpu  100 0 100 800 0 0 0 0', 'cpu  150 0 150 1200 0 0 0 0',
+    '@@CPU', 'core=cpu0 online=1 freq=2000000 min=300000 max=3600000 policy=policy0',
+    '@@GPU', '191000000', '1200000000', '10 90', '25 %', '40300', 'Adreno840v2',
+    '@@NPU', '[ro.boot.vendor.qspa.npu]: [enabled]', '[init.svc.vendor.cdsprpcd]: [running]',
+    '@@DEVFREQ', '3d00000.qcom,kgsl-3d0 cur=191000000 max=1200000000 load=5',
+    '@@THERMAL', 'cpu-0=45000=none', 'cpu-hw-trip-0=95000=none', 'soc=52000=none',
+    '@@BAT', '  level: 80', '  temperature: 335', '  voltage: 4200', '  status: 2',
+    '@@STO', 'Filesystem       1K-blocks      Used Available Use% Mounted on', '/dev/block/dm-91 479108156 465892724 13215432 98% /mnt/pass_through',
+  ].join('\n');
+  const d = parseOp15(raw, true);
+  assert.equal(d.device.model, 'CPH2747');
+  assert.equal(d.root.available, true);
+  assert.equal(d.root.magisk, '31.1:MAGISK:R');
+  assert.equal(d.memory.usedPercent, 80.6);
+  assert.equal(d.cpu.usagePercent, 20);
+  assert.equal(d.cpu.cores[0].freqMhz, 2000);
+  assert.equal(d.gpu.model, 'Adreno840v2');
+  assert.equal(d.gpu.freqMhz, 191);
+  assert.equal(d.gpu.maxMhz, 1200);
+  assert.equal(d.gpu.busyPercent, 25);
+  assert.equal(d.gpu.tempC, 40.3);
+  assert.match(d.npu.summary, /Hexagon HTP v81/);
+  assert.match(d.npu.summary, /CDSP actifs/);
+  assert.equal(d.thermal.length, 2, 'les zones trip sont exclues');
+  assert.equal(d.maxTempC, 52);
+  assert.equal(d.battery.level, 80);
+  assert.equal(d.battery.tempC, 33.5);
+  assert.equal(d.storage[0].mount, '/data');
+  assert.equal(d.storage[0].usedPercent, '98%');
+});
+
+test('outils : root, OEM, AICore et AI Unit geres par le registre', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, dataDir: dir });
+  const rows = await tools.list();
+  const ids = new Set(rows.map((r) => r.id));
+  for (const id of ['root_status', 'root_hardware', 'root_files', 'root_write', 'root_delete', 'root_exec',
+    'oem_status', 'oem_translate', 'oem_ocr_scan', 'oem_oconnect',
+    'aicore_status', 'aicore_summarize', 'aicore_proofread', 'aicore_rewrite',
+    'aiunit_status', 'aiunit_translate', 'aiunit_call']) {
+    assert.ok(ids.has(id), `outil manquant : ${id}`);
+  }
+  // sans adb : outils root/OEM indisponibles avec raison
+  assert.equal(rows.find((r) => r.id === 'root_files').available, false);
+  assert.match(rows.find((r) => r.id === 'root_files').reason, /adb/);
+  // sans pont natif : outils AICore / AI Unit indisponibles avec raison explicite
+  const aicore = rows.find((r) => r.id === 'aicore_summarize');
+  assert.equal(aicore.available, false);
+  assert.match(aicore.reason, /pont natif AICore/);
+  const aiunit = rows.find((r) => r.id === 'aiunit_translate');
+  assert.equal(aiunit.available, false);
+  assert.match(aiunit.reason, /pont natif AI Unit/);
+  // confirmation requise pour les actions root / AI Unit generique
+  assert.equal(rows.find((r) => r.id === 'root_exec').confirm, true);
+  assert.equal(rows.find((r) => r.id === 'root_write').confirm, true);
+  assert.equal(rows.find((r) => r.id === 'aiunit_call').confirm, true);
+  assert.equal(rows.find((r) => r.id === 'aicore_summarize').confirm, false);
+  // statut AICore accessible meme sans pont : message explicite, pas de crash
+  const st = await tools.execute('aicore_status', {});
+  assert.equal(st.ok, true);
+  assert.match(st.text, /AICore indisponible|pont natif/);
 });
 
 test('traitement de texte garde et garde-fou SSRF', async () => {
