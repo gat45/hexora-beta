@@ -1685,6 +1685,24 @@ function init() {
     a.remove();
     $('#photo-status').textContent = 'Image retouchée téléchargée.';
   };
+  $('#photo-ocr').onclick = async () => {
+    const url = photoDataUrl();
+    if (!url) return;
+    const out = $('#photo-ocr-out');
+    const btn = $('#photo-ocr');
+    if (out) { out.hidden = false; out.textContent = 'OCR en cours (ML Kit on-device)…'; }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api('/api/ocr', { method: 'POST', body: JSON.stringify({ image: url }) });
+      if (!res.ok) throw new Error(res.error || 'OCR impossible');
+      if (out) out.textContent = res.text;
+      $('#photo-status').textContent = `OCR terminé (${res.text.length} caractères reconnus).`;
+    } catch (e) {
+      if (out) out.textContent = `Erreur OCR : ${e.message}`;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
   $('#photo-send').onclick = () => {
     const url = photoDataUrl();
     if (!url) return;

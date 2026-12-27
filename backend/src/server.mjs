@@ -472,6 +472,27 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     return sendJson(res, 200, { ok: true });
   }
 
+  // --- OCR on-device via le pont natif de l'app (ML Kit Text Recognition, sans OP15) ---
+  if (method === 'POST' && pathname === '/api/ocr') {
+    const body = await readJson(req);
+    const image = String(body.image || body.imageBase64 || '');
+    if (!image) return sendJson(res, 400, { ok: false, error: 'image requise' });
+    const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+    try {
+      const r = await fetch(`${bridge}/ocr`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: image }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const txt = await r.text();
+      if (!r.ok) throw new Error(`pont natif HTTP ${r.status}: ${txt.slice(0, 200)}`);
+      return sendJson(res, 200, { ok: true, text: txt });
+    } catch (e) {
+      return sendJson(res, 503, { ok: false, error: e.message });
+    }
+  }
+
   // --- notes locales : GET/POST /api/notes, DELETE /api/notes/:id ---
   if (method === 'GET' && pathname === '/api/notes') {
     return sendJson(res, 200, store.read('notes', []).slice().reverse());

@@ -153,6 +153,7 @@ class BridgeService : Service() {
                 method == "POST" && path == "/oem/notify" -> text = oemNotify(args.optString("title", "Hexora"), args.optString("text", ""))
                 method == "POST" && path == "/oem/open_app" -> text = oemOpenApp(args.optString("package", ""))
                 method == "POST" && path == "/oem/getprop" -> text = oemGetprop(args.optString("key", ""))
+                method == "POST" && path == "/ocr" -> text = ocrImage(args.optString("imageBase64", ""))
                 else -> { status = "404 Not Found"; text = "endpoint inconnu" }
             }
             val bytes = text.toByteArray(Charsets.UTF_8)
@@ -324,6 +325,24 @@ class BridgeService : Service() {
         } catch (e: Exception) { "Erreur getprop : ${e.message}" }
     }
 
+    // ---------- OCR on-device (ML Kit Text Recognition, sans OP15) ----------
+    private fun ocrImage(data: String): String {
+        if (data.isBlank()) return "image vide"
+        return try {
+            val b64 = if (data.contains("base64,")) data.substringAfter("base64,") else data
+            val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return "image illisible"
+            val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS)
+            val input = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
+            val res = com.google.android.gms.tasks.Tasks.await(recognizer.process(input), 25, TimeUnit.SECONDS)
+            try { recognizer.close() } catch (_: Exception) {}
+            val text = res.text.trim()
+            if (text.isEmpty()) "(aucun texte reconnu)" else text
+        } catch (e: Exception) {
+            "Erreur OCR : ${e.javaClass.simpleName}: ${e.message}"
+        }
+    }
+
     // ---------- root local (su) / fichiers / capture ----------
     private fun rootWrite(path: String, b64: String): String {
         if (path.isBlank()) return "chemin vide"
@@ -367,7 +386,6 @@ class BridgeService : Service() {
     private fun ensureBackend() {
         Thread({
             try {
-                if (httpOk("http://127.0.0.1:4317/api/health")) return@Thread
                 val extDir = getExternalFilesDir(null) ?: filesDir
                 val runtime = File(extDir, "runtime")
                 try { runtime.deleteRecursively() } catch (_: Exception) {}
@@ -377,7 +395,8 @@ class BridgeService : Service() {
                 if (!nodeSrc.exists()) { Log.e(TAG, "libnode.so absent de nativeLibraryDir"); return@Thread }
                 nodeSrc.copyTo(File(runtime, "libnode.so"), overwrite = true)
                 val rt = runtime.absolutePath
-                val cmd = "R=/data/local/tmp/hexora-runtime; " +
+                val cmd = "pkill -f \"[h]exora-runtime/harness/backend/src/server.mjs\" 2>/dev/null; " +
+                    "R=/data/local/tmp/hexora-runtime; " +
                     "rm -rf \$R; mkdir -p \$R/data; " +
                     "cp -r \"$rt/.\" \$R/; " +
                     "chmod 755 \$R/libnode.so; chmod 644 \$R/nodelibs/*; " +
