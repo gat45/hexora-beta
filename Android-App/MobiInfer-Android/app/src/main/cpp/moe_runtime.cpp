@@ -1460,6 +1460,14 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
                 LOGi("debug override: draft_p_min=%.3f", cfg_draft_p_min);
             }
         }
+        // HEXORA_DRAFT_P_MIN : seuil de confiance du draft (DFlash2/DSpark) sans propriete systeme.
+        if (const char * env_pmin = std::getenv("HEXORA_DRAFT_P_MIN"); env_pmin && *env_pmin) {
+            const float parsed = mobiinfer::android_prop_parse_float(env_pmin, -1.0f);
+            if (parsed >= 0.0f && parsed <= 1.0f) {
+                cfg_draft_p_min = parsed;
+                LOGi("env override: draft_p_min=%.3f", cfg_draft_p_min);
+            }
+        }
         if (const int v = mobiinfer::android_prop_get_int("debug.mobiinfer.cache_slots", -1); v >= 8 && v <= 256) {
             benchmark_cache_slots = v;
             LOGi("debug override: cache_slots=%d", benchmark_cache_slots);
@@ -1557,6 +1565,14 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         env, mobiinfer::kMoeSpecAndRuntimePropOverrides, log_debug_env_override);
     const bool baseless_pool_on = env_flag_enabled("LLAMA_MOE_BASELESS_POOL");
     bool chunk_paging_on = env_flag_enabled("LLAMA_MOE_CHUNK_PAGING");
+
+    // HEXORA_NO_DRAFT=1 : desactive le draft/speculatif (DFlash2/MTP) sans toucher aux
+    // fichiers de poids ; utile quand le taux d'acceptation du draft est faible.
+    if (const char * no_draft = std::getenv("HEXORA_NO_DRAFT");
+        no_draft && no_draft[0] == '1' && no_draft[1] == '\0') {
+        impl->dspark = false;
+        LOGi("MoE runtime: draft/speculative desactive par HEXORA_NO_DRAFT=1");
+    }
 
     // Detect speculative draft before planning memory so draft size and verify_rows
     // feed directly into the unified physical memory formula.
