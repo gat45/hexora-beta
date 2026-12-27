@@ -3,11 +3,14 @@ const $ = (s) => document.querySelector(s);
 // Jeton d'installation (injecté dans l'URL au chargement par MainActivity, mémorisé localement).
 const HEXORA_TOKEN = (() => {
   try {
+    const fromHash = new URLSearchParams(location.hash.replace(/^#/, '')).get('token');
     const fromUrl = new URLSearchParams(location.search).get('token');
-    if (fromUrl) {
-      localStorage.setItem('hexora.token', fromUrl);
-      history.replaceState(null, '', location.pathname + location.hash);
-      return fromUrl;
+    const token = fromHash || fromUrl;
+    if (token) {
+      localStorage.setItem('hexora.token', token);
+      // Retire le jeton de l'URL (hash/query) après lecture.
+      history.replaceState(null, '', location.pathname + location.search);
+      return token;
     }
     return localStorage.getItem('hexora.token') || '';
   } catch { return ''; }
