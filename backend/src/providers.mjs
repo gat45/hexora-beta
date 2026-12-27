@@ -144,6 +144,29 @@ function endpointOf(provider) {
   return `${String(provider.baseUrl || '').replace(/\/+$/, '')}/chat/completions`;
 }
 
+function hasImageContent(messages) {
+  return (Array.isArray(messages) ? messages : []).some((m) =>
+    Array.isArray(m.content) && m.content.some((c) => c && c.type === 'image_url'));
+}
+
+/** Charge le projecteur vision Qwen4 a la demande via le pont natif (lazy mmproj). */
+async function ensureQwenVisionIfNeeded(provider, messages) {
+  if (!hasImageContent(messages)) return;
+  if (!String(provider?.baseUrl || '').includes(':8080')) return;
+  const base = String(process.env.NATIVE_BRIDGE_URL || '').replace(/\/+$/, '');
+  if (!base) return;
+  try {
+    const headers = { 'Content-Type': 'application/json' };
+    if (process.env.NATIVE_BRIDGE_TOKEN) headers['X-Hexora-Token'] = process.env.NATIVE_BRIDGE_TOKEN;
+    const r = await fetch(`${base}/qwen/vision/ensure`, {
+      method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(45000),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  } catch (e) {
+    throw new Error(`Chargement vision Qwen4 impossible : ${e.message}`);
+  }
+}
+
 async function callFetch(fetchImpl, url, init) {
   try {
     return await fetchImpl(url, init);
@@ -211,6 +234,8 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
 
   const headers = { 'Content-Type': 'application/json' };
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+
+  await ensureQwenVisionIfNeeded(provider, outbound);
 
   let content = '';
   let nativeCalls = [];
