@@ -180,6 +180,7 @@ HX40 RECOVER dev=HTP0 allow=0 action=0 fatal=0 err=1 back=0 buf=85 evt=0 borrow=
   reload, ou isoler le moteur dans un processus dédié. Aucun identifiant n'est corrigé
   silencieusement.
 - APK final (avec support TOP8 désactivé par défaut) :
-  SHA-256 `6AC9C26FFD3CB13393667054B4902BDD35DEAE10665F769E03A1D47FE4D1A004`
+  SHA-256 `6835E240446A3C3BD68D4CC33A2EA9B60BBAE65FAC4FE1DC57C005F10515D0D1`
   (86 991 522 octets). L'appareil a été remis en état de marche par `force-stop` + relance
-  (processus neuf), Qwen4 prêt, backend non-root actif.
+  (processus neuf), Qwen4 prêt, backend non-root actif, outils `mission_checkpoint`/`mission_status`
+  présents dans `/api/tools`.

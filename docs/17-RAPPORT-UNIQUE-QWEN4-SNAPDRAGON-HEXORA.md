@@ -69,7 +69,7 @@ homogènes et ne sont pas tous revalidés.
 - Appareil CPH2747 : Qwen4 prêt après relance propre, backend Node non-root actif, traces
   désactivées ; `diag/sample` PSS/zram/24 zones thermiques/Node séparé opérationnel.
 - APK : `I:\hexora\clone-compare\hexora-harness.apk`
-  SHA-256 `6AC9C26FFD3CB13393667054B4902BDD35DEAE10665F769E03A1D47FE4D1A004`
+  SHA-256 `6835E240446A3C3BD68D4CC33A2EA9B60BBAE65FAC4FE1DC57C005F10515D0D1`
   (86 991 522 octets).
 - Native : `libllama.so` 5 285 528 o SHA-256 `75031888…` (TOP8 inclus, inactif par défaut) ;
   `libggml-hexagon.so` 1 574 072 o SHA-256 `D4532817…`.
