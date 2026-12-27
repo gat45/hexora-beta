@@ -114,4 +114,5 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         mtmd
         voxcpm2_runtime
         android
+        dl
         log)

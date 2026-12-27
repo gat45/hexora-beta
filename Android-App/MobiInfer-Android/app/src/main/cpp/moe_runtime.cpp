@@ -24,6 +24,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include "hx39.hpp"
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1981,6 +1982,11 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         memory_budget_mb, probe.context_size, htp_arch, is_q4_0_layer);
     const int default_prefetch = v81_prefetch_profile ? 8 : plan.prefetch;
     int prefetch = config_had_prefetch ? cfg_prefetch : default_prefetch;
+    if (hx39::enabled("HEXORA_HX39_NO_LOOKAHEAD")) {
+        prefetch = 0;
+        impl->refresh = 0;
+        LOGi("HX39 B requested before window planning");
+    }
     if (prefetch != plan.prefetch) {
         // Keep the total decode window within the budget when comparing prefetch depths.
         impl->cache_slots += plan.prefetch - prefetch;
@@ -2512,6 +2518,10 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     env.set_int("LLAMA_MOE_WINDOW_MAX_ROWS", chunk_paging_on ? verify_rows : 8);
     env.set_bool("LLAMA_MOE_EXPERT_READY", impl->ready != 0);
     env.set_bool("LLAMA_MOE_PREFETCH_REFRESH", impl->refresh != 0);
+    LOGi("HX39 initial cache=%d lookahead=%s depth=%s refresh=%s opencl=%s routed=0",
+         impl->cache_slots, hx39::value("LLAMA_MOE_LOOKAHEAD_PREFETCH"),
+         hx39::value("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH"),
+         hx39::value("LLAMA_MOE_PREFETCH_REFRESH"), hx39::probe().c_str());
     LOGi("MoE runtime: expert configuration: cache=%d prefetch=%d io_threads=%d dynamic_window=%d baseless=%d chunk_paging=%d",
          impl->cache_slots, prefetch, io_threads, dynamic_window ? 1 : 0,
          baseless_pool_on ? 1 : 0, chunk_paging_on ? 1 : 0);
@@ -2648,6 +2658,7 @@ bool MoeRuntime::Impl::apply_vision_memory_budget(
     out_plan = moe_plan_memory(out_probe);
     int vcache = out_plan.cache_slots;
     int vpref = out_plan.prefetch;
+    if (hx39::enabled("HEXORA_HX39_NO_LOOKAHEAD")) vpref = 0;
     const int min_vcache = std::min(std::max(1, out_plan.n_expert), std::max(8, out_plan.n_expert_used));
     chunk_paging_active = apply_planned_window_envs(
         env_guard, vcache, vpref, out_plan.chunk, chunk_paging_active,
@@ -2700,6 +2711,10 @@ bool MoeRuntime::Impl::apply_vision_memory_budget(
         refresh = 0;
         env_guard.set("LLAMA_MOE_PREFETCH_REFRESH", "0");
     }
+    LOGi("HX39 resized cache=%d lookahead=%s depth=%s refresh=%s", cache_slots,
+         hx39::value("LLAMA_MOE_LOOKAHEAD_PREFETCH"),
+         hx39::value("LLAMA_MOE_LOOKAHEAD_PREFETCH_DEPTH"),
+         hx39::value("LLAMA_MOE_PREFETCH_REFRESH"));
     mobiinfer::reset_vision_layer_windows(env_guard, custom_layer_windows);
     return true;
 }
