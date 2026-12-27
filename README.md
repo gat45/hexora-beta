@@ -23,8 +23,10 @@ Qwen4 (MobiInfer, Hexagon HTP v81) embarqué dans le processus de l'app.
 ## Routes natives principales (pont 8790, jeton requis)
 
 - `GET /health` : AICore présent, binaire `su`, root autorisé réellement.
-- `GET /qwen/status`, `POST /qwen/start|stop|cancel`, `POST /qwen/complete` (TTFT, jetons,
-  débit prefill/décodage, `finish_reason`).
+- `GET /qwen/status`, `POST /qwen/start|stop|cancel` (`stop` + `wait_ms` renvoie le bilan du
+  nettoyage), `POST /qwen/complete` (≤128 jetons, `[DONE]` obligatoire, TTFT, jetons, débit
+  prefill/décodage corrigé N−1, `finish_reason`, télémétrie native), `GET /qwen/telemetry`,
+  `POST /qwen/telemetry/reset`.
 - `GET /diag/sample` : PSS/RSS, threads, fds, mémoire, thermique, batterie.
 - `GET /ui/observe`, `POST /ui/act` (`tap`, `tap_text`, `tap_desc`, `tap_id`, `text`, `key`).
 - `GET/POST /screen/frame`, `/ocr`, `/root/exec`, `/root/write` (atomique), `/aicore/*`,
@@ -69,6 +71,7 @@ node --test
 - `docs/10-AUDIT-RESIDUEL.md` — audit résiduel Qwen4/cycle de vie.
 - `docs/11-AUDIT-CROISE-7DD02B3.md` — audit croisé (identité GGUF, UI observe/act, contrôle génération).
 - `docs/12-COMPLEMENTS-AUDIT.md` — notifications, écriture root atomique, diagnostic PSS/thermique, limites.
+- `docs/13-CORRECTIONS-AUDIT-Q40.md` — validation GGUF/experts stricte, sérialisation start/stop/cancel, télémétrie native, corrections `/qwen/complete`, limites Q40.
 
 ## Licence / clean-room
 
