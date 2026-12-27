@@ -18,6 +18,40 @@
 //#define AT_PRINTF(...) GGML_LOG_DEBUG(__VA_ARGS__)
 #define AT_PRINTF(...)
 
+// ---- Plan identity fingerprint (recupere de htp-npu-runtime/ab-wt, fix #28448) ----
+// Hash FNV-1a structurel+positionnel du tenseur a une position du graphe :
+// op, dimensions, chaine de vues, buffer id. Ce n'est PAS une preuve de validite
+// du plan : c'est un detecteur d'identite que les compteurs/tailles ne voient pas.
+static uint64_t ggml_gallocr_tensor_signature(const struct ggml_tensor * t, int buffer_id) {
+    uint64_t h = 1469598103934665603ULL; // FNV-1a offset basis
+#define HASH_BYTE(b) do { h ^= (uint64_t)(uint8_t)(b); h *= 1099511628211ULL; } while (0)
+    HASH_BYTE((uint8_t) t->op);
+    for (int d = 0; d < GGML_MAX_DIMS; d++) {
+        for (int b = 0; b < 8; b++) HASH_BYTE((uint8_t)(t->ne[d] >> (8*b)));
+    }
+    const struct ggml_tensor * v = t;
+    while (v->view_src) { v = v->view_src; }
+    for (int b = 0; b < (int) sizeof(void*); b++) HASH_BYTE((uint8_t)((uintptr_t) v >> (8*b)));
+    for (int b = 0; b < (int) sizeof(int); b++) HASH_BYTE((uint8_t)(buffer_id >> (8*b)));
+    return h;
+#undef HASH_BYTE
+}
+
+static uint64_t ggml_gallocr_node_signature(const struct ggml_tensor * node, int node_buffer_id) {
+    uint64_t h = ggml_gallocr_tensor_signature(node, node_buffer_id);
+    for (int j = 0; j < GGML_MAX_SRC; j++) {
+        const struct ggml_tensor * src = node->src[j];
+        if (src == NULL) {
+            h ^= 0x9e3779b97f4a7c15ULL;
+            h *= 1099511628211ULL;
+        } else {
+            h ^= ggml_gallocr_tensor_signature(src, -1);
+            h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+
 // ops that return true for this function must not use restrict pointers for their backend implementations
 bool ggml_op_can_inplace(enum ggml_op op) {
     switch (op) {
@@ -486,6 +520,9 @@ struct leaf_alloc {
 struct node_alloc {
     struct tensor_alloc dst;
     struct tensor_alloc src[GGML_MAX_SRC];
+
+    // Empreinte du tenseur pour lequel le plan a ete construit (diagnostic + garde).
+    uint64_t debug_signature;
 };
 
 struct ggml_gallocr {
@@ -504,6 +541,10 @@ struct ggml_gallocr {
     int n_leafs;
 
     uint64_t alloc_gen;
+
+    // Nombre de mismatches plan/identite detectes par needs_realloc() depuis le
+    // dernier reserve. Expose par ggml_gallocr_debug_mismatch_count() (tests).
+    int debug_mismatch_count;
 };
 
 static uint64_t ggml_gallocr_next_alloc_gen(void) {
@@ -1417,6 +1458,7 @@ static bool ggml_gallocr_reserve_n_impl(
     for (int i = 0; i < galloc->n_buffers; i++) {
         ggml_dyn_tallocr_reset(galloc->buf_tallocs[i]);
     }
+    galloc->debug_mismatch_count = 0;
 
     // allocate in hash table
     ggml_gallocr_alloc_graph_impl(galloc, graph, node_buffer_ids, leaf_buffer_ids);
@@ -1454,6 +1496,8 @@ static bool ggml_gallocr_reserve_n_impl(
                 node_alloc->src[j].size_max = ggml_backend_buft_get_alloc_size(galloc->bufts[hn->buffer_id], src);
             }
         }
+        // Empreinte de l'identite du tenseur a cette position du plan.
+        node_alloc->debug_signature = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
     }
     if (galloc->n_leafs < graph->n_leafs) {
         free(galloc->leaf_allocs);
@@ -1599,6 +1643,23 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
     for (int i = 0; i < graph->n_nodes; i++) {
         struct ggml_tensor * node = graph->nodes[i];
         struct node_alloc * node_alloc = &galloc->node_allocs[i];
+
+        // Fix #28448 : les controles stock ne comparent que les compteurs et les
+        // tailles par position, jamais l'identite. Un graphe a topologie dynamique
+        // (routage MoE) peut garder compteurs/tailles identiques avec un AUTRE
+        // tenseur en position i -> reutilisation silencieuse d'un plan perime
+        // (deux tenseurs vivants partagent un slot). Un mismatch d'empreinte force
+        // donc un realloc : un faux positif coute un realloc, un faux negatif
+        // corrompt silencieusement la memoire.
+        uint64_t sig = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
+        if (node_alloc->debug_signature != 0 && node_alloc->debug_signature != sig) {
+            galloc->debug_mismatch_count++;
+            GGML_LOG_ERROR("%s: plan/identity mismatch at node %d (%s): plan signature %016llx, current %016llx (counts/sizes matched, but tensor at this position differs from the one the plan was built for - forcing realloc to avoid silent corruption)\n",
+                __func__, i, node->name,
+                (unsigned long long) node_alloc->debug_signature,
+                (unsigned long long) sig);
+            return true;
+        }
 
         if (!ggml_gallocr_node_needs_realloc(galloc, node, &node_alloc->dst)) {
 #ifndef NDEBUG
@@ -1751,4 +1812,8 @@ size_t ggml_backend_alloc_ctx_tensors_from_buft_size(struct ggml_context * ctx, 
 
 ggml_backend_buffer_t ggml_backend_alloc_ctx_tensors(struct ggml_context * ctx, ggml_backend_t backend) {
     return ggml_backend_alloc_ctx_tensors_from_buft(ctx, ggml_backend_get_default_buffer_type(backend));
+}
+
+int ggml_gallocr_debug_mismatch_count(ggml_gallocr_t galloc) {
+    return galloc->debug_mismatch_count;
 }

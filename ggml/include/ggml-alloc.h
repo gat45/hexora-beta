@@ -78,6 +78,11 @@ GGML_API size_t ggml_gallocr_get_buffer_size(ggml_gallocr_t galloc, int buffer_i
 // generation to confirm all cached tensor->data addresses remain valid.
 GGML_API uint64_t ggml_gallocr_get_alloc_gen(ggml_gallocr_t galloc);
 
+// Nombre de mismatches plan/identite detectes par needs_realloc() depuis le dernier
+// reserve (0 = plan compatible avec l'identite par position du graphe). Utile aux
+// tests de regression contre la corruption silencieuse (tests/test-alloc.cpp).
+GGML_API int ggml_gallocr_debug_mismatch_count(ggml_gallocr_t galloc);
+
 // Utils
 // Create a buffer and allocate all the tensors in a ggml_context
 
