@@ -7969,6 +7969,15 @@ ggml_backend_reg_t ggml_backend_opencl_reg(void) {
 }
 
 GGML_BACKEND_DL_IMPL(ggml_backend_opencl_reg)
+#ifndef GGML_BACKEND_DL
+// Export dynamique explicite (libggml-opencl.so est charge via ggml_backend_load).
+extern "C" {
+GGML_BACKEND_API ggml_backend_reg_t ggml_backend_init(void);
+}
+ggml_backend_reg_t ggml_backend_init(void) {
+    return ggml_backend_opencl_reg();
+}
+#endif
 
 //------------------------------------------------------------------------------
 // Debugging utils
