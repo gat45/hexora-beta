@@ -627,6 +627,56 @@ export class ToolRegistry {
     });
 
     this.register({
+      id: 'mission_checkpoint',
+      description: 'Sauvegarde un checkpoint de mission/audit (objectif, faits, hypotheses, tests faits/restants, contradictions, confiance, prochain test) pour reprendre sans refaire l\'analyse.',
+      kind: 'mission',
+      confirm: false,
+      params: {
+        objective: { type: 'string', description: 'Objectif courant', required: true },
+        facts: { type: 'string', description: 'Faits nouveaux/preuves (texte ou liste JSON)' },
+        hypotheses: { type: 'string', description: 'Hypotheses courantes' },
+        tests_done: { type: 'string', description: 'Tests executes' },
+        tests_pending: { type: 'string', description: 'Tests restants' },
+        contradictions: { type: 'string', description: 'Contradictions ou hypotheses refutees' },
+        confidence: { type: 'string', description: 'Confiance courante (0-1 ou texte)' },
+        next_action: { type: 'string', description: 'Prochaine action / prochain test read-only' },
+        report_snapshot: { type: 'string', description: 'Resume court du rapport intermediaire' },
+      },
+      execute: async (args, ctx = {}) => {
+        const now = Date.now();
+        const prev = this.store.read('mission_checkpoint', null) || {};
+        const rec = {
+          objective: String(args.objective || '').trim(),
+          facts: args.facts !== undefined ? String(args.facts) : (prev.facts || ''),
+          hypotheses: args.hypotheses !== undefined ? String(args.hypotheses) : (prev.hypotheses || ''),
+          tests_done: args.tests_done !== undefined ? String(args.tests_done) : (prev.tests_done || ''),
+          tests_pending: args.tests_pending !== undefined ? String(args.tests_pending) : (prev.tests_pending || ''),
+          contradictions: args.contradictions !== undefined ? String(args.contradictions) : (prev.contradictions || ''),
+          confidence: args.confidence !== undefined ? String(args.confidence) : (prev.confidence || ''),
+          next_action: args.next_action !== undefined ? String(args.next_action) : (prev.next_action || ''),
+          report_snapshot: args.report_snapshot !== undefined ? String(args.report_snapshot) : (prev.report_snapshot || ''),
+          sessionId: ctx.sessionId || prev.sessionId || null,
+          updatedAt: now,
+        };
+        this.store.write('mission_checkpoint', rec);
+        return `Checkpoint sauvegarde (${new Date(now).toISOString()}) : objectif=${rec.objective}\nProchain test : ${rec.next_action || '(non precise)'}\nConfiance : ${rec.confidence || '(non precise)'}`;
+      },
+    });
+
+    this.register({
+      id: 'mission_status',
+      description: 'Relit le dernier checkpoint de mission/audit sauvegarde.',
+      kind: 'mission',
+      confirm: false,
+      params: {},
+      execute: async () => {
+        const rec = this.store.read('mission_checkpoint', null);
+        if (!rec) return 'Aucun checkpoint de mission sauvegarde.';
+        return JSON.stringify(rec, null, 2);
+      },
+    });
+
+    this.register({
       id: 'rag_coverage',
       description: 'Verifie la couverture d\'une source dans un manifeste d\'ingestion et des repertoires charges (SOURCE_ABSENTE, REPERTOIRE_NON_CHARGE, RECHERCHE_SANS_RESULTAT ou RESULTAT_TROUVE).',
       kind: 'diagnostic',
@@ -1888,6 +1938,8 @@ const TOOL_KEYWORDS = {
   memory_history: ['souvenir', 'memoire', 'historique', 'remplace', 'audit'],
   evidence_add: ['preuve', 'hypothese', 'contradiction', 'validation', 'memoire'],
   evidence_search: ['preuve', 'hypothese', 'contradiction', 'validation', 'memoire'],
+  mission_checkpoint: ['checkpoint', 'mission', 'audit', 'reprendre', 'hypothese', 'rapport'],
+  mission_status: ['checkpoint', 'mission', 'audit', 'reprendre', 'hypothese', 'rapport'],
   rag_coverage: ['rag', 'couverture', 'manifeste', 'source', 'index', 'recherche'],
   mem_sample: ['memoire', 'pss', 'zram', 'diagnostic', 'fuite', 'ram', 'thermique'],
   aicore_trials: ['aicore', 'journal', 'essais', 'diagnostic', 'gemini'],

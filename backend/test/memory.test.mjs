@@ -260,6 +260,36 @@ test('provider Hexora Q40 : contrat strict (128 jetons, 64 Kio, role tool refuse
   assert.ok(loadProviders(store).hexora && loadProviders(store).qwen4);
 });
 
+test('mission : checkpoint persistant et rapport intermediaire attache a la tache', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
+  const r = await tools.execute('mission_checkpoint', {
+    objective: 'localiser id invalide apres reload',
+    facts: 'READ_A et INVALID identiques couche 0',
+    hypotheses: 'tampon non reinitialise',
+    tests_done: '1 cycle stop/start',
+    tests_pending: 'TOP8, hash buffers',
+    contradictions: 'hypothese erreur DSP refutee (err=1 signifie OK)',
+    confidence: '0.8',
+    next_action: 'verifier scratch_experts apres reload',
+  });
+  assert.equal(r.ok, true);
+  assert.match(r.text, /Checkpoint sauvegarde/);
+  const st = await tools.execute('mission_status', {});
+  assert.match(st.text, /localiser id invalide/);
+  assert.match(st.text, /scratch_experts/);
+  assert.match(st.text, /tampon non reinitialise/);
+
+  // le checkpoint de tache est attache aux transitions paused/completed/blocked
+  const agent = new Agent({ store, tools, completeImpl: async () => ({ content: 'ok', toolCalls: [] }) });
+  const sid = await agent.runMessage('', 'mission simple', () => {});
+  const task = agent.getSession(sid).task;
+  assert.equal(task.status, 'completed');
+  assert.equal(task.checkpoint.status, 'completed');
+  assert.equal(typeof task.checkpoint.updatedAt, 'number');
+});
+
 test('texte : reparation par segment (phrase fautive conservee, autres phrases validees)', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);

@@ -302,6 +302,23 @@ export class Agent {
     return `${call.toolId}:${stableStringify(call.args || {})}`;
   }
 
+  /** Checkpoint compact attache a la tache (reprise sans refaire l'analyse). */
+  updateCheckpoint(session, status, reason = null, nextAction = null) {
+    const task = this.ensureTask(session);
+    const steps = Array.isArray(task.steps) ? task.steps : [];
+    task.checkpoint = {
+      updatedAt: Date.now(),
+      status,
+      reason,
+      goal: task.goal || null,
+      stepsDone: steps.filter((s) => s.status === 'done' && s.ok).length,
+      stepsTotal: steps.length,
+      pendingConfirmation: session.pending ? session.pending.description : null,
+      nextAction: nextAction || (session.pending ? 'attendre la decision utilisateur sur la confirmation en attente' : null),
+    };
+    return task.checkpoint;
+  }
+
   taskStep(session, call) {
     const task = this.ensureTask(session);
     const key = this.actionKey(call);
@@ -478,6 +495,7 @@ export class Agent {
           taskId: task.id,
           revision: task.revision,
         };
+        this.updateCheckpoint(session, 'paused', 'confirmation requise');
         this.save(session);
         emit({
           type: 'confirmation',
@@ -519,6 +537,7 @@ export class Agent {
         taskNow.status = 'blocked';
         taskNow.blockedReason = 'echeance depassee';
         taskNow.updatedAt = Date.now();
+        this.updateCheckpoint(session, 'blocked', 'echeance depassee');
         delete session._webContext;
         delete session._webIndex;
         this.save(session);
@@ -570,6 +589,7 @@ export class Agent {
         task.status = 'blocked';
         task.blockedReason = 'reponse tronquee';
         task.updatedAt = Date.now();
+        this.updateCheckpoint(session, 'blocked', 'reponse tronquee');
         delete session._webContext;
         delete session._webIndex;
         this.save(session);
@@ -613,6 +633,7 @@ export class Agent {
       const task = this.ensureTask(session);
       task.status = 'completed';
       task.updatedAt = Date.now();
+      this.updateCheckpoint(session, 'completed');
       delete session._webContext;
       delete session._webIndex;
       this.save(session);
@@ -623,6 +644,7 @@ export class Agent {
     task.status = 'blocked';
     task.blockedReason = `plafond de ${this.maxSteps} etapes atteint`;
     task.updatedAt = Date.now();
+    this.updateCheckpoint(session, 'blocked', task.blockedReason);
     delete session._webContext;
     delete session._webIndex;
     emit({ type: 'error', message: `Plafond de ${this.maxSteps} etapes atteint sans reponse finale.` });
