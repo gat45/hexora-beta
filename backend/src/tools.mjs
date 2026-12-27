@@ -1470,6 +1470,90 @@ export class ToolRegistry {
       execute: async ({ key }) => bridgePost('/oem/getprop', { key: String(key) }),
     });
 
+    this.register({
+      id: 'listen_speech',
+      description: 'Ecoute le microphone du telephone et retourne le texte reconnu (STT natif Android, hors ligne si disponible).',
+      kind: 'oem',
+      confirm: false,
+      params: { language: { type: 'string', description: 'Code langue (defaut fr-FR)' }, timeout_ms: { type: 'number', description: 'Duree max d ecoute (defaut 12000)' } },
+      available: nativeAvail,
+      execute: async ({ language, timeout_ms }) => bridgePost('/oem/listen', { language: language || 'fr-FR', timeout_ms: Number(timeout_ms) || 12000 }, 35000),
+    });
+    this.register({
+      id: 'oem_boost',
+      description: 'Active ou desactive le mode performance fixe Android (cmd power set-fixed-performance-mode-enabled). Confirmation requise.',
+      kind: 'oem',
+      confirm: true,
+      params: { enable: { type: 'boolean', required: true, description: 'true pour activer, false pour desactiver' } },
+      available: nativeAvail,
+      execute: async ({ enable }) => bridgePost('/oem/boost', { enable: enable === true || String(enable).toLowerCase() === 'true' }),
+    });
+    this.register({
+      id: 'oem_gameopt',
+      description: 'Lance l ecran GameOpt/COSA (com.oplus.cosa) ou retourne son statut (action=launch|status).',
+      kind: 'oem',
+      confirm: true,
+      params: { action: { type: 'string', required: true, description: 'launch ou status' } },
+      available: adbAvail,
+      execute: async ({ action }) => {
+        const a = String(action || '').toLowerCase();
+        if (a === 'status') {
+          const out = await this.adb.shell('pidof com.oplus.cosa; dumpsys activity activities | grep -iE "cosa|gameopt" | head -4');
+          return `GameOpt/COSA : ${out.trim() || 'processus non actif / aucune activite visible'}`;
+        }
+        const out = await this.adb.shell('monkey -p com.oplus.cosa -c android.intent.category.LAUNCHER 1');
+        return `GameOpt/COSA lance.\n${String(out).trim().slice(0, 240)}`;
+      },
+    });
+    this.register({
+      id: 'oem_remotecontrol',
+      description: 'Lance l ecran Remote Control (com.oplus.remotecontrol) ou retourne son statut (action=launch|status).',
+      kind: 'oem',
+      confirm: true,
+      params: { action: { type: 'string', required: true, description: 'launch ou status' } },
+      available: adbAvail,
+      execute: async ({ action }) => {
+        const a = String(action || '').toLowerCase();
+        if (a === 'status') {
+          const out = await this.adb.shell('pidof com.oplus.remotecontrol; dumpsys activity activities | grep -i remotecontrol | head -4');
+          return `Remote Control : ${out.trim() || 'processus non actif / aucune activite visible'}`;
+        }
+        const out = await this.adb.shell('monkey -p com.oplus.remotecontrol -c android.intent.category.LAUNCHER 1');
+        return `Remote Control lance.\n${String(out).trim().slice(0, 240)}`;
+      },
+    });
+    this.register({
+      id: 'oem_security_audit',
+      description: 'Audit securite lecture seule : etat verified boot, bootloader verrouille, SELinux, debuggable, patch securite, version ROM.',
+      kind: 'forensics',
+      confirm: false,
+      params: {},
+      available: adbAvail,
+      execute: async () => (await this.adb.rootShell('getprop ro.boot.verifiedbootstate; getprop ro.boot.flash.locked; getprop ro.debuggable; getenforce; getprop ro.build.version.security_patch; getprop ro.build.version.oplusrom', { timeout: 8000 })).trim(),
+    });
+    this.register({
+      id: 'forensics_probe',
+      description: 'Sondes forensics en lecture seule : kallsyms (recherche symbole), dmesg (filtre), remoteproc (etat DSP), iomem (IOMMU/DMA), modules noyau, version/cmdline.',
+      kind: 'forensics',
+      confirm: false,
+      params: { action: { type: 'string', required: true, description: 'kallsyms|dmesg|remoteproc|iomem|modules|version' }, target: { type: 'string', description: 'symbole (kallsyms) ou motif (dmesg)' } },
+      available: adbAvail,
+      execute: async ({ action, target }) => {
+        const a = String(action || '').toLowerCase();
+        const t = String(target || '').replace(/[^A-Za-z0-9_.| -]/g, '').slice(0, 80);
+        let cmd;
+        if (a === 'kallsyms') cmd = t ? `grep -c ${t} /proc/kallsyms 2>/dev/null; grep ${t} /proc/kallsyms 2>/dev/null | head -5` : 'wc -l /proc/kallsyms; head -8 /proc/kallsyms';
+        else if (a === 'dmesg') cmd = `dmesg | grep -iE ${t || 'error|fail|warn'} | tail -25`;
+        else if (a === 'remoteproc') cmd = 'for r in /sys/class/remoteproc/remoteproc*; do echo $(basename $r) name=$(cat $r/name 2>/dev/null) state=$(cat $r/state 2>/dev/null); done';
+        else if (a === 'iomem') cmd = 'grep -iE dma|iommu|smmu /proc/iomem | head -30';
+        else if (a === 'modules') cmd = 'ls /sys/module | head -40';
+        else if (a === 'version') cmd = 'uname -a; cat /proc/version; cat /proc/cmdline';
+        else throw new Error('action invalide (kallsyms|dmesg|remoteproc|iomem|modules|version)');
+        const out = await this.adb.rootShell(cmd, { timeout: 12000 });
+        return String(out).trim() || '(aucune sortie)';
+      },
+    });
+
     // --- OP15 Toolkit (API HTTP locale 8766, optionnelle) ---
     const toolkitBase = () => (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
     this.register({
@@ -1617,6 +1701,12 @@ const TOOL_KEYWORDS = {
   send_notification: ['notification', 'notifier', 'alerte'],
   open_app_native: ['ouvre', 'ouvrir', 'lance', 'application', 'app'],
   getprop_native: ['propriete', 'getprop', 'systeme', 'ro.'],
+  listen_speech: ['ecoute', 'micro', 'voix', 'parle', 'dicte', 'stt', 'reconnaissance'],
+  oem_boost: ['boost', 'performance', 'turbo', 'game', 'jeu', 'rapide'],
+  oem_gameopt: ['gameopt', 'cosa', 'jeu', 'performance', 'oplus'],
+  oem_remotecontrol: ['remote', 'controle', 'distance', 'pc', 'oplus'],
+  oem_security_audit: ['securite', 'audit', 'bootloader', 'selinux', 'verified', 'forensics'],
+  forensics_probe: ['forensics', 'kallsyms', 'dmesg', 'remoteproc', 'iommu', 'noyau', 'kernel', 'dsp'],
 };
 
 export function searchMemory(items, query) {

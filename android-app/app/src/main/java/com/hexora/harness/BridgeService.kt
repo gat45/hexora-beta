@@ -5,17 +5,26 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.io.BufferedReader
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.java.GenerativeModelFutures
 import org.json.JSONObject
@@ -156,6 +165,8 @@ class BridgeService : Service() {
                 method == "POST" && path == "/ocr" -> text = ocrImage(args.optString("imageBase64", ""))
                 method == "GET" && path == "/aiunit/status" -> text = aiunitStatus()
                 method == "POST" && path == "/aiunit/translate" -> text = OemTranslate.request(this, args.optString("text", ""))
+                method == "POST" && path == "/oem/listen" -> text = oemListen(args.optLong("timeout_ms", 12000), args.optString("language", "fr-FR"))
+                method == "POST" && path == "/oem/boost" -> text = oemBoost(args.optBoolean("enable", true))
                 else -> { status = "404 Not Found"; text = "endpoint inconnu" }
             }
             val bytes = text.toByteArray(Charsets.UTF_8)
@@ -325,6 +336,62 @@ class BridgeService : Service() {
             p.waitFor(3, TimeUnit.SECONDS)
             if (out.isEmpty()) "(propriete vide)" else out
         } catch (e: Exception) { "Erreur getprop : ${e.message}" }
+    }
+
+    // ---------- STT natif (SpeechRecognizer) + boost performance ----------
+    private fun oemListen(timeoutMs: Long, language: String): String {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return "Permission micro refusee (accorde RECORD_AUDIO a Hexora Harness)"
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return "Reconnaissance vocale indisponible sur cet appareil"
+        val latch = CountDownLatch(1)
+        val result = AtomicReference("")
+        Handler(Looper.getMainLooper()).post {
+            var sr: SpeechRecognizer? = null
+            try {
+                sr = SpeechRecognizer.createSpeechRecognizer(this)
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) {
+                        if (result.get().isBlank()) result.set("Erreur reconnaissance vocale (code $error)")
+                        latch.countDown()
+                    }
+                    override fun onResults(results: Bundle?) {
+                        val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        result.set(list?.firstOrNull()?.trim() ?: "")
+                        latch.countDown()
+                    }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+                    .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                sr.startListening(intent)
+                Handler(Looper.getMainLooper()).postDelayed({
+                    try { sr?.stopListening(); sr?.destroy() } catch (_: Exception) {}
+                    latch.countDown()
+                }, timeoutMs.coerceIn(2000, 30000))
+            } catch (e: Exception) {
+                result.set("Erreur STT : ${e.message}")
+                latch.countDown()
+            }
+        }
+        latch.await(timeoutMs.coerceIn(2000, 30000) + 2000, TimeUnit.MILLISECONDS)
+        val text = result.get().trim()
+        return if (text.isBlank()) "Aucune parole reconnue (timeout ${timeoutMs} ms)" else text
+    }
+
+    private fun oemBoost(enable: Boolean): String {
+        val flag = if (enable) "true" else "false"
+        val out = rootExec("cmd power set-fixed-performance-mode-enabled $flag 2>&1", 6000)
+        val state = if (enable) "active" else "desactive"
+        return "Mode performance fixe $state (cmd power set-fixed-performance-mode-enabled $flag).${if (out.isNotBlank()) " $out" else ""}"
     }
 
     // ---------- AI Unit / traduction OEM (sans OP15 Toolkit) ----------

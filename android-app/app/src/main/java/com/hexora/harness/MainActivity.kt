@@ -1,8 +1,10 @@
 package com.hexora.harness
 
 import android.annotation.SuppressLint
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -135,6 +137,9 @@ class MainActivity : Activity() {
         try {
             startForegroundService(Intent(this, BridgeService::class.java))
         } catch (_: Exception) { /* pont natif optionnel si refus OS */ }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            try { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 77) } catch (_: Exception) {}
+        }
         web.loadUrl(startUrl)
     }
 
