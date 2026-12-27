@@ -1399,9 +1399,9 @@ export class ToolRegistry {
         method: { type: 'string', required: true },
         params_json: { type: 'string', description: 'Objet JSON des parametres (defaut {})' },
       },
-      available: async () => (await this.bridgeUp('/aiunit/status'))
+      available: async () => (await this.bridgeUp('/aiunit/call'))
         ? { ok: true, reason: '' }
-        : { ok: false, reason: `pont natif AI Unit non joignable (${bridgeBase()})` },
+        : { ok: false, reason: `AI Unit Binder generique non implemente dans le pont natif (${bridgeBase()})` },
       execute: async ({ method, params_json }) => {
         let params = {};
         try { params = params_json ? JSON.parse(params_json) : {}; } catch { throw new Error('params_json invalide'); }

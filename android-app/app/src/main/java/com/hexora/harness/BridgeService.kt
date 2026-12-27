@@ -154,6 +154,8 @@ class BridgeService : Service() {
                 method == "POST" && path == "/oem/open_app" -> text = oemOpenApp(args.optString("package", ""))
                 method == "POST" && path == "/oem/getprop" -> text = oemGetprop(args.optString("key", ""))
                 method == "POST" && path == "/ocr" -> text = ocrImage(args.optString("imageBase64", ""))
+                method == "GET" && path == "/aiunit/status" -> text = aiunitStatus()
+                method == "POST" && path == "/aiunit/translate" -> text = OemTranslate.request(this, args.optString("text", ""))
                 else -> { status = "404 Not Found"; text = "endpoint inconnu" }
             }
             val bytes = text.toByteArray(Charsets.UTF_8)
@@ -323,6 +325,22 @@ class BridgeService : Service() {
             p.waitFor(3, TimeUnit.SECONDS)
             if (out.isEmpty()) "(propriete vide)" else out
         } catch (e: Exception) { "Erreur getprop : ${e.message}" }
+    }
+
+    // ---------- AI Unit / traduction OEM (sans OP15 Toolkit) ----------
+    private fun aiunitStatus(): String {
+        return try {
+            val pi = packageManager.getPackageInfo("com.oplus.aiunit", 0)
+            val v = if (android.os.Build.VERSION.SDK_INT >= 28) pi.versionName else pi.versionName
+            val perms = try {
+                packageManager.getPackageInfo("com.oplus.aiunit", android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions?.size ?: 0
+            } catch (_: Exception) { 0 }
+            "com.oplus.aiunit installe (version $v, $perms permissions declarees). " +
+                "Traduction OEM disponible via com.coloros.translate (pont natif Hexora). " +
+                "Appel Binder generique AI Unit non implemente dans le pont natif."
+        } catch (e: Exception) {
+            "com.oplus.aiunit non installe sur cet appareil (${e.message})"
+        }
     }
 
     // ---------- OCR on-device (ML Kit Text Recognition, sans OP15) ----------
