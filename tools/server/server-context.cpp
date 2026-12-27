@@ -353,7 +353,14 @@ struct server_slot {
     int get_n_draft_max() const {
         GGML_ASSERT(task);
 
-        if (!can_speculate()) {
+        // Experimental process-wide gate. Set before the first request.
+        static const bool hx_no_proposals = [] {
+            const char *v = std::getenv("HEXORA_NO_PROPOSALS");
+            const bool active = v && v[0] == '1' && v[1] == 0;
+            if (active) { SRV_INF("%s", "HX34 proposals disabled; draft remains resident\n"); }
+            return active;
+        }();
+        if (hx_no_proposals || !can_speculate()) {
             return 0;
         }
 
