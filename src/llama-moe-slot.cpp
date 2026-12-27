@@ -7,6 +7,8 @@
 #include "llama-moe-lookahead-momentum.h"
 
 #include <cstdio>
+#include <cstring>
+#include <cstdint>
 
 using namespace llama_moe_detail;
 
@@ -22,6 +24,24 @@ static void hx_id(const char * point, unsigned long long epoch, int layer,
         point, epoch, layer, (unsigned long long) i, row, rank, id, limit, width);
     LLAMA_LOG_ERROR("%s\n", msg);
     std::fprintf(stderr, "%s\n", msg);
+}
+
+// HX41 : meme valeur vue en I32 / hex / F32 pour detecter un float32 relu comme index.
+static void hx_bits(const char * point, unsigned long long epoch, int layer,
+                    long long row, const int32_t * ids, size_t count) {
+    if (!ids) return;
+    for (size_t r = 0; r < count; ++r) {
+        uint32_t bits = 0;
+        float f = 0.0f;
+        std::memcpy(&bits, &ids[r], sizeof(bits));
+        std::memcpy(&f, &bits, sizeof(f));
+        char msg[256];
+        std::snprintf(msg, sizeof msg,
+            "HX40 BITS point=%s epoch=%llu layer=%d row=%lld rank=%zu i32=%d hex=%08x f32=%.9g",
+            point, epoch, layer, row, r, (int) ids[r], (unsigned) bits, (double) f);
+        LLAMA_LOG_ERROR("%s\n", msg);
+        std::fprintf(stderr, "%s\n", msg);
+    }
 }
 
 
@@ -4909,6 +4929,13 @@ int llama_moe_slot_runtime::impl::process_build_demand_request(
         if (experts[i] < 0 || experts[i] >= n_expert) {
             hx_id("INVALID", (unsigned long long) trace_context.epoch, layer, i,
                   (int) n_used, (int) experts[i], (int) n_expert);
+            if (n_used > 0) {
+                const size_t row_start = (i / (size_t) n_used) * (size_t) n_used;
+                const size_t cnt = std::min<size_t>((size_t) n_used, experts.size() - row_start);
+                hx_bits("INVALID", (unsigned long long) trace_context.epoch, layer,
+                        (long long) (row_start / (size_t) n_used),
+                        experts.data() + row_start, cnt);
+            }
             if (handoff_trace.enabled()) {
                 handoff_trace.emit("DEMAND_INVALID", trace_context, experts[i], -1, (int32_t) i);
             }
@@ -7210,6 +7237,21 @@ void llama_moe_slot_runtime::process(
             if (experts[j] < 0 || experts[j] >= limit) {
                 hx_id("READ_A", (unsigned long long) trace_context.epoch, layer, j,
                       width, (int) experts[j], limit);
+                if (width > 0) {
+                    const size_t row_start = (j / (size_t) width) * (size_t) width;
+                    const size_t cnt = std::min<size_t>((size_t) width, experts.size() - row_start);
+                    hx_bits("READ_A", (unsigned long long) trace_context.epoch, layer,
+                            (long long) (row_start / (size_t) width),
+                            experts.data() + row_start, cnt);
+                }
+                LLAMA_LOG_ERROR("HX40 TENSOR point=READ_A epoch=%llu layer=%d name=%s type=%d "
+                    "ne=%lld,%lld,%lld,%lld nb=%zu,%zu,%zu,%zu data=%p buffer=%p\n",
+                    (unsigned long long) trace_context.epoch, layer, expert_ids->name,
+                    (int) expert_ids->type,
+                    (long long) expert_ids->ne[0], (long long) expert_ids->ne[1],
+                    (long long) expert_ids->ne[2], (long long) expert_ids->ne[3],
+                    expert_ids->nb[0], expert_ids->nb[1], expert_ids->nb[2], expert_ids->nb[3],
+                    (const void *) expert_ids->data, (const void *) expert_ids->buffer);
                 break;
             }
         }
@@ -7476,6 +7518,13 @@ void llama_moe_slot_runtime::process_decode_phase_a(
             if (experts[j] < 0 || experts[j] >= limit) {
                 hx_id("READ_B", (unsigned long long) trace_context.epoch, layer, j,
                       width, (int) experts[j], limit);
+                if (width > 0) {
+                    const size_t row_start = (j / (size_t) width) * (size_t) width;
+                    const size_t cnt = std::min<size_t>((size_t) width, experts.size() - row_start);
+                    hx_bits("READ_B", (unsigned long long) trace_context.epoch, layer,
+                            (long long) (row_start / (size_t) width),
+                            experts.data() + row_start, cnt);
+                }
                 break;
             }
         }
