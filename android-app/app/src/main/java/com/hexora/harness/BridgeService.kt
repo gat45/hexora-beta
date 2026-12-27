@@ -6,7 +6,16 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import java.io.BufferedReader
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import com.google.mlkit.genai.prompt.Generation
 import com.google.mlkit.genai.prompt.java.GenerativeModelFutures
 import org.json.JSONObject
@@ -30,6 +39,9 @@ class BridgeService : Service() {
     private var running = false
     private val workers = Executors.newCachedThreadPool()
     private val suLock = Object()
+    @Volatile private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    private val ttsInitLatch = CountDownLatch(1)
 
     companion object {
         const val PORT = 8790
@@ -46,6 +58,15 @@ class BridgeService : Service() {
             .setContentText("Pont natif actif (AICore / root)")
             .build()
         startForeground(2, notif)
+        try {
+            tts = TextToSpeech(applicationContext) { st ->
+                ttsReady = (st == TextToSpeech.SUCCESS)
+                if (ttsReady) {
+                    try { tts?.language = Locale.FRENCH } catch (_: Exception) {}
+                }
+                ttsInitLatch.countDown()
+            }
+        } catch (_: Exception) { ttsInitLatch.countDown() }
         startServer()
     }
 
@@ -55,6 +76,7 @@ class BridgeService : Service() {
 
     override fun onDestroy() {
         running = false
+        try { tts?.shutdown() } catch (_: Exception) {}
         try { server?.close() } catch (_: Exception) {}
         workers.shutdownNow()
         super.onDestroy()
@@ -111,6 +133,12 @@ class BridgeService : Service() {
                 method == "POST" && path == "/aicore/rewrite" -> text = aiCoreGenerate("Reformule ce texte français sans changer le sens ni les faits. Réponds uniquement par le texte reformulé :\n\n" + args.optString("text", ""))
                 method == "GET" && path == "/root/status" -> text = rootExec("id; getenforce; (magisk -v 2>/dev/null || true)", 8000)
                 method == "POST" && path == "/root/exec" -> text = rootExec(args.optString("cmd", ""), 20000)
+                method == "POST" && path == "/oem/speak" -> text = oemSpeak(args.optString("text", ""))
+                method == "GET" && path == "/oem/thermal" -> text = oemThermal()
+                method == "POST" && path == "/oem/vibrate" -> text = oemVibrate(args.optLong("ms", 400))
+                method == "POST" && path == "/oem/notify" -> text = oemNotify(args.optString("title", "Hexora"), args.optString("text", ""))
+                method == "POST" && path == "/oem/open_app" -> text = oemOpenApp(args.optString("package", ""))
+                method == "POST" && path == "/oem/getprop" -> text = oemGetprop(args.optString("key", ""))
                 else -> { status = "404 Not Found"; text = "endpoint inconnu" }
             }
             val bytes = text.toByteArray(Charsets.UTF_8)
@@ -188,6 +216,98 @@ class BridgeService : Service() {
         } catch (e: Exception) {
             "Erreur generateContent() AICore : ${e.javaClass.simpleName}: ${e.message}"
         }
+    }
+
+    // ---------- OEM / systeme (sans OP15 Toolkit) ----------
+    private fun oemSpeak(text: String): String {
+        if (text.isBlank()) return "texte vide"
+        if (!ttsReady) {
+            try { ttsInitLatch.await(4, TimeUnit.SECONDS) } catch (_: Exception) {}
+        }
+        val engine = tts
+        if (engine == null || !ttsReady) return "TTS indisponible sur cet appareil"
+        return try {
+            val latch = CountDownLatch(1)
+            val id = "hexora_${System.currentTimeMillis()}"
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) { latch.countDown() }
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) { latch.countDown() }
+                override fun onError(utteranceId: String?, errorCode: Int) { latch.countDown() }
+            })
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            val ok = latch.await(20, TimeUnit.SECONDS)
+            if (ok) "Texte lu a voix haute (TTS natif Hexora)." else "Lecture TTS encore en cours (timeout 20 s)."
+        } catch (e: Exception) {
+            "Erreur TTS : ${e.message}"
+        }
+    }
+
+    private fun oemThermal(): String {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm == null) return "PowerManager indisponible"
+        val names = mapOf(
+            PowerManager.THERMAL_STATUS_NONE to "Aucun",
+            PowerManager.THERMAL_STATUS_LIGHT to "Leger",
+            PowerManager.THERMAL_STATUS_MODERATE to "Modere",
+            PowerManager.THERMAL_STATUS_SEVERE to "Severe",
+            PowerManager.THERMAL_STATUS_CRITICAL to "Critique",
+            PowerManager.THERMAL_STATUS_EMERGENCY to "Urgence",
+            PowerManager.THERMAL_STATUS_SHUTDOWN to "Arret imminent",
+        )
+        val status = pm.currentThermalStatus
+        val headroom = try { pm.getThermalHeadroom(10) } catch (_: Exception) { Float.NaN }
+        return "Statut thermique (PowerManager) : $status (${names[status] ?: "inconnu"})\nHeadroom immediat : $headroom"
+    }
+
+    private fun oemVibrate(ms: Long): String {
+        val vib = if (android.os.Build.VERSION.SDK_INT >= 31) {
+            getSystemService(VibratorManager::class.java)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION") getSystemService(Vibrator::class.java)
+        }
+        if (vib == null || !vib.hasVibrator()) return "Vibrateur indisponible"
+        val dur = ms.coerceIn(50, 2000)
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= 26) vib.vibrate(VibrationEffect.createOneShot(dur, VibrationEffect.DEFAULT_AMPLITUDE))
+            else { @Suppress("DEPRECATION") vib.vibrate(dur) }
+            "Vibration ${dur} ms."
+        } catch (e: Exception) { "Erreur vibration : ${e.message}" }
+    }
+
+    private fun oemNotify(title: String, text: String): String {
+        val nm = getSystemService(NotificationManager::class.java) ?: return "NotificationManager indisponible"
+        nm.createNotificationChannel(NotificationChannel("hexora_alert", "Hexora Harness", NotificationManager.IMPORTANCE_DEFAULT))
+        val n = Notification.Builder(this, "hexora_alert")
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(title.ifBlank { "Hexora Harness" })
+            .setContentText(text)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(1001, n)
+        return "Notification postee : $title"
+    }
+
+    private fun oemOpenApp(pkg: String): String {
+        val clean = pkg.trim()
+        if (clean.isEmpty()) return "package vide"
+        val intent = packageManager.getLaunchIntentForPackage(clean) ?: return "Aucune activite de lancement pour $clean"
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            startActivity(intent)
+            "Application lancee : $clean"
+        } catch (e: Exception) { "Erreur lancement : ${e.message}" }
+    }
+
+    private fun oemGetprop(key: String): String {
+        if (key.isBlank()) return "cle vide"
+        return try {
+            val p = ProcessBuilder("/system/bin/getprop", key).redirectErrorStream(true).start()
+            val out = p.inputStream.bufferedReader().use { it.readText() }.trim()
+            p.waitFor(3, TimeUnit.SECONDS)
+            if (out.isEmpty()) "(propriete vide)" else out
+        } catch (e: Exception) { "Erreur getprop : ${e.message}" }
     }
 
     // ---------- root local (su) ----------

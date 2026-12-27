@@ -1582,7 +1582,7 @@ function init() {
     const file = ev.target.files?.[0];
     ev.target.value = '';
     if (!file) return;
-    if (file.type.startsWith('image/')) {
+    if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(file.name || '')) {
       try {
         const image = await fileToResizedDataUrl(file, 768, 0.85);
         state.attachment = { kind: 'image', name: file.name, image };

@@ -1,4 +1,4 @@
-import fs from 'node:fs';
+﻿import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Adb } from './adb.mjs';
@@ -92,7 +92,8 @@ function normalizeToolkitArgs(schema, args) {
  * type, disponibilite reelle et execution. Persiste l'activation et le journal.
  */
 export class ToolRegistry {
-  constructor({ store, adb = new Adb(), allowShell = false, dataDir, toolkit = true }) {
+  constructor({ store, adb = new Adb(), allowShell = false, dataDir, toolkit = true, bridge = true }) {
+    this.useBridge = bridge !== false;
     this.store = store;
     this.adb = adb;
     this.allowShell = allowShell;
@@ -263,6 +264,8 @@ export class ToolRegistry {
     }
     return true;
   }
+
+  async bridgeUp(p) { return this.useBridge ? bridgeAvailable(p) : false; }
 
   async resolveToolkitToken() {
     if (this.toolkitToken) return this.toolkitToken;
@@ -1304,7 +1307,7 @@ export class ToolRegistry {
 
     // --- AICore / Gemini Nano : pont natif /aicore/* si dispo, sinon OP15 Toolkit (aicore_generate) ---
     const tkUsable = async () => this.useToolkit && (await toolkitAvailable());
-    const aicoreAvail = async () => ((await bridgeAvailable('/aicore/status')) || (await tkUsable()))
+    const aicoreAvail = async () => ((await this.bridgeUp('/aicore/status')) || (await tkUsable()))
       ? { ok: true, reason: '' }
       : { ok: false, reason: `AICore non joignable (pont natif ${bridgeBase()} ni OP15 Toolkit ${toolkitBaseUrl()})` };
 
@@ -1334,7 +1337,7 @@ export class ToolRegistry {
       available: aicoreAvail,
       execute: async ({ text }) => {
         const src = String(text || '');
-        if (await bridgeAvailable('/aicore/status')) {
+        if (await this.bridgeUp('/aicore/status')) {
           const path = id === 'aicore_summarize' ? '/aicore/summarize' : id === 'aicore_proofread' ? '/aicore/proofread' : '/aicore/rewrite';
           return bridgePost(path, { text: src });
         }
@@ -1346,7 +1349,7 @@ export class ToolRegistry {
     aiCoreFeature('aicore_rewrite', 'Reformule un texte via AICore / Gemini Nano (pont natif ou OP15 Toolkit).', (t) => `Reformule ce texte français sans changer le sens ni les faits. Réponds uniquement par le texte reformulé :\n\n${t}`);
 
     // --- AI Unit OPPO/OnePlus : pont natif /aiunit/* si dispo, sinon sondes + traduction OEM via OP15 Toolkit ---
-    const aiunitAvail = async () => ((await bridgeAvailable('/aiunit/status')) || (await tkUsable()))
+    const aiunitAvail = async () => ((await this.bridgeUp('/aiunit/status')) || (await tkUsable()))
       ? { ok: true, reason: '' }
       : { ok: false, reason: `AI Unit non joignable (pont natif ${bridgeBase()} ni OP15 Toolkit ${toolkitBaseUrl()})` };
 
@@ -1380,7 +1383,7 @@ export class ToolRegistry {
       },
       available: aiunitAvail,
       execute: async ({ text, from, to }) => {
-        if (await bridgeAvailable('/aiunit/status')) return bridgePost('/aiunit/translate', { text: String(text), from: from || undefined, to: to || undefined });
+        if (await this.bridgeUp('/aiunit/status')) return bridgePost('/aiunit/translate', { text: String(text), from: from || undefined, to: to || undefined });
         if (!(await tkUsable())) throw new Error('AI Unit / traduction OEM indisponible (ni pont natif ni OP15 Toolkit)');
         const res = await this.invokeToolkit('translate_text_oem', { text: String(text) });
         return `Traduction OEM ColorOS (OP15 Toolkit) : ${res}`;
@@ -1396,7 +1399,7 @@ export class ToolRegistry {
         method: { type: 'string', required: true },
         params_json: { type: 'string', description: 'Objet JSON des parametres (defaut {})' },
       },
-      available: async () => (await bridgeAvailable('/aiunit/status'))
+      available: async () => (await this.bridgeUp('/aiunit/status'))
         ? { ok: true, reason: '' }
         : { ok: false, reason: `pont natif AI Unit non joignable (${bridgeBase()})` },
       execute: async ({ method, params_json }) => {
@@ -1404,6 +1407,67 @@ export class ToolRegistry {
         try { params = params_json ? JSON.parse(params_json) : {}; } catch { throw new Error('params_json invalide'); }
         return bridgePost('/aiunit/call', { method: String(method), params });
       },
+    });
+
+    // --- Fonctions natives de l'app Android Hexora (pont 8790, sans OP15 Toolkit) ---
+    const nativeUp = () => this.bridgeUp('/health');
+    const nativeAvail = async () => (await nativeUp())
+      ? { ok: true, reason: '' }
+      : { ok: false, reason: `pont natif Hexora non joignable (${bridgeBase()}) — lance l'app Hexora Harness` };
+
+    this.register({
+      id: 'speak_text',
+      description: 'Fait parler le telephone a voix haute (TTS natif de l app Hexora, sans OP15 Toolkit).',
+      kind: 'oem',
+      confirm: false,
+      params: { text: { type: 'string', required: true } },
+      available: nativeAvail,
+      execute: async ({ text }) => bridgePost('/oem/speak', { text: String(text) }, 30000),
+    });
+    this.register({
+      id: 'thermal_probe',
+      description: 'Statut thermique global reel (PowerManager.currentThermalStatus + headroom) via le pont natif Hexora.',
+      kind: 'oem',
+      confirm: false,
+      params: {},
+      available: nativeAvail,
+      execute: async () => bridgeGet('/oem/thermal'),
+    });
+    this.register({
+      id: 'vibrate',
+      description: 'Fait vibrer le telephone (duree en ms, defaut 400).',
+      kind: 'oem',
+      confirm: false,
+      params: { ms: { type: 'number', description: 'Duree en ms (50-2000)' } },
+      available: nativeAvail,
+      execute: async ({ ms }) => bridgePost('/oem/vibrate', { ms: Number(ms) || 400 }),
+    });
+    this.register({
+      id: 'send_notification',
+      description: 'Poste une notification Android visible (titre + texte). Confirmation requise.',
+      kind: 'oem',
+      confirm: true,
+      params: { title: { type: 'string', required: true }, text: { type: 'string', required: true } },
+      available: nativeAvail,
+      execute: async ({ title, text }) => bridgePost('/oem/notify', { title: String(title), text: String(text) }),
+    });
+    this.register({
+      id: 'open_app_native',
+      description: 'Lance une application Android par package depuis l app Hexora (sans adb). Confirmation requise.',
+      kind: 'oem',
+      confirm: true,
+      params: { package: { type: 'string', required: true } },
+      available: nativeAvail,
+      execute: async ({ package: pkg }) => bridgePost('/oem/open_app', { package: String(pkg) }),
+    });
+    this.register({
+      id: 'getprop_native',
+      description: 'Lit une propriete systeme Android (getprop) via le pont natif Hexora.',
+      kind: 'oem',
+      confirm: false,
+      params: { key: { type: 'string', required: true } },
+      available: nativeAvail,
+      execute: async ({ key }) => bridgePost('/oem/getprop', { key: String(key) }),
     });
 
     // --- OP15 Toolkit (API HTTP locale 8766, optionnelle) ---
@@ -1547,6 +1611,12 @@ const TOOL_KEYWORDS = {
   aiunit_status: ['aiunit', 'ai unit', 'ia', 'oplus', 'oem'],
   aiunit_translate: ['aiunit', 'ai unit', 'traduis', 'traduire', 'traduction', 'ia'],
   aiunit_call: ['aiunit', 'ai unit', 'ia', 'oplus', 'oem'],
+  speak_text: ['parle', 'parler', 'voix', 'tts', 'lis', 'lire', 'audio'],
+  thermal_probe: ['thermique', 'temperature', 'chauffe', 'surchauffe', 'headroom'],
+  vibrate: ['vibre', 'vibrer', 'vibration'],
+  send_notification: ['notification', 'notifier', 'alerte'],
+  open_app_native: ['ouvre', 'ouvrir', 'lance', 'application', 'app'],
+  getprop_native: ['propriete', 'getprop', 'systeme', 'ro.'],
 };
 
 export function searchMemory(items, query) {

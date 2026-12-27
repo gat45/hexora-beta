@@ -22,7 +22,7 @@ const noAdb = { devices: async () => [], available: async () => ({ ok: false, re
 test('registre : memoire locale, journal et activation', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   const res = await tools.execute('memory_add', { text: 'je prefere le cafe' });
   assert.equal(res.ok, true);
   const hits = await tools.execute('memory_search', { query: 'cafe' });
@@ -44,7 +44,7 @@ test('registre : memoire locale, journal et activation', async () => {
 test('agent : boucle outil -> resultat -> reponse finale', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   const seen = [];
   let step = 0;
   const fakeComplete = async (provider, messages, availableTools, onDelta) => {
@@ -75,7 +75,7 @@ test('agent : boucle outil -> resultat -> reponse finale', async () => {
 test('agent : action sensible suspendue, confirmer puis reprendre', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   let executed = 0;
   tools.register({
     id: 'danger',
@@ -117,7 +117,7 @@ test('agent : action sensible suspendue, confirmer puis reprendre', async () => 
 test('agent : annulation d une action sensible', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   let executed = 0;
   tools.register({
     id: 'danger2',
@@ -186,7 +186,7 @@ test('protocole texte TOOL_CALL : parsing et fournisseur sans tool-calling', asy
 test('agent : regenerer, editer et compacter le contexte', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   const fakeComplete = async (provider, messages, availableTools, onDelta) => {
     const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
     const text = `Reponse a ${lastUser}`;
@@ -222,7 +222,7 @@ test('agent : regenerer, editer et compacter le contexte', async () => {
 test('outils : app_card, epinglage et filtrage par intention', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   const builtin = await tools.execute('app_card', { package: 'com.android.settings' });
   assert.equal(builtin.ok, true);
   assert.match(builtin.text, /Parametres Android/);
@@ -244,7 +244,7 @@ test('outils : app_card, epinglage et filtrage par intention', async () => {
 
 test('MCP : facade JSON-RPC (initialize, tools/list, tools/call)', async () => {
   const dir = tempDir();
-  const harness = createHarness({ dataDir: dir, frontendDir: path.join(dir, 'no-front'), adb: noAdb, toolkit: false, completeImpl: async () => ({ content: 'x', toolCalls: [] }) });
+  const harness = createHarness({ dataDir: dir, frontendDir: path.join(dir, 'no-front'), adb: noAdb, toolkit: false, bridge: false, completeImpl: async () => ({ content: 'x', toolCalls: [] }) });
   await new Promise((resolve) => harness.server.listen(0, '127.0.0.1', resolve));
   const { port } = harness.server.address();
   const base = `http://127.0.0.1:${port}`;
@@ -316,7 +316,7 @@ test('OP15 : parsing du tableau de bord materiel', () => {
 test('outils : root, OEM, AICore et AI Unit geres par le registre', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   const rows = await tools.list();
   const ids = new Set(rows.map((r) => r.id));
   for (const id of ['root_status', 'root_hardware', 'root_files', 'root_write', 'root_delete', 'root_exec',
@@ -365,7 +365,7 @@ test('traitement de texte garde et garde-fou SSRF', async () => {
   // outil text_process : reecriture valide, puis refus si le modele recopie deux fois
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   const good = await tools.execute('text_process', { mode: 'fix', text: 'Bonjour le monde' }, { complete: async () => 'Bonjour le monde.' });
   assert.equal(good.ok, true);
   assert.equal(good.text, 'Bonjour le monde.');
@@ -383,7 +383,7 @@ test('traitement de texte garde et garde-fou SSRF', async () => {
 test('mode LOCAL/INTERNET/AUTO et vision image_url', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   let captured = null;
   const fakeComplete = async (provider, messages, availableTools, onDelta) => {
     captured = { messages, tools: availableTools.map((t) => t.id), provider };
@@ -414,7 +414,7 @@ test('mode LOCAL/INTERNET/AUTO et vision image_url', async () => {
 test('Gmail OAuth : outils conditionnels et configuration', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   let rows = await tools.list();
   assert.equal(rows.find((r) => r.id === 'gmail_send').available, false);
   assert.match(rows.find((r) => r.id === 'gmail_send').reason, /Gmail non connecte/);
@@ -458,7 +458,7 @@ test('MCP sortant : decouverte et appel via serveur HTTP', async () => {
     const port = srv.address().port;
     const dir = tempDir();
     const store = new JsonStore(dir);
-    const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+    const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
     const rec = await tools.addMcpServer({ name: 'fake', url: `http://127.0.0.1:${port}/mcp` });
     assert.equal(rec.tools, 1);
     assert.equal(rec.error, '');
@@ -480,7 +480,7 @@ test('MCP sortant : decouverte et appel via serveur HTTP', async () => {
 test('outils : plugins locaux charges dynamiquement', async () => {
   const dir = tempDir();
   const store = new JsonStore(dir);
-  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, dataDir: dir });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
   const pluginDir = path.join(dir, 'plugins');
   fs.mkdirSync(pluginDir, { recursive: true });
   fs.writeFileSync(
@@ -503,7 +503,7 @@ test('HTTP : automatisations, edition et regeneration', async () => {
     onDelta(lastText);
     return { content: lastText, toolCalls: [] };
   };
-  const harness = createHarness({ dataDir: dir, frontendDir: path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'frontend'), adb: noAdb, toolkit: false, completeImpl: fakeComplete });
+  const harness = createHarness({ dataDir: dir, frontendDir: path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'frontend'), adb: noAdb, toolkit: false, bridge: false, completeImpl: fakeComplete });
   await new Promise((resolve) => harness.server.listen(0, '127.0.0.1', resolve));
   const { port } = harness.server.address();
   const base = `http://127.0.0.1:${port}`;
@@ -552,7 +552,7 @@ test('HTTP : sante, sessions, memoire, SSE et confirmation', async () => {
   const harness = createHarness({
     dataDir: dir,
     frontendDir: path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'frontend'),
-    adb: noAdb, toolkit: false,
+    adb: noAdb, toolkit: false, bridge: false,
     completeImpl: fakeComplete,
   });
   await new Promise((resolve) => harness.server.listen(0, '127.0.0.1', resolve));
