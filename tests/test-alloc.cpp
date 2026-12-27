@@ -5,6 +5,7 @@
 #include <ggml.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <vector>
 
@@ -1105,6 +1106,11 @@ static void test_buft_get_alloc_size_n_does_not_allocate() {
 // m0/m1 (vivants ensemble) partagent le meme slot. Avec le correctif, le mismatch
 // d'empreinte force un realloc : m0 et m1 ne se chevauchent plus.
 static void test_adversarial_topology_change() {
+#ifdef _WIN32
+    _putenv_s("HEXORA_ALLOC_FNV", "force");
+#else
+    setenv("HEXORA_ALLOC_FNV", "force", 1);
+#endif
     dummy_backend backend = dummy_backend_init(SIZE_MAX);
     ggml_gallocr_ptr galloc;
 

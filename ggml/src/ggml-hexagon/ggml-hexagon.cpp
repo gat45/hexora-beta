@@ -788,6 +788,9 @@ struct ggml_hexagon_session {
     std::unique_ptr<ggml_hexagon_dsp_fatal_state> dsp_fatal_state;
     std::atomic<bool>     quarantine_requires_leak{false};
     mutable std::mutex    flush_mtx;
+    // Serialise la reservation/validation de batch_req_seq (evite deux lots
+    // concurrents avec le meme numero de sequence ; audit FNV/DSP).
+    std::recursive_mutex  seq_mtx;
 
     bool is_dsp_fatal() const {
         if (dsp_fatal_state && dsp_fatal_state->fatal.load(std::memory_order_acquire)) {
@@ -3673,6 +3676,7 @@ void ggml_hexagon_session::flush_batch(size_t min_ops) {
 }
 
 void ggml_hexagon_session::flush_batch_slice(uint32_t start_op, bool keep_batch) {
+    std::lock_guard<std::recursive_mutex> seq_lk(seq_mtx);
     if (start_op >= op_batch->n_ops || this->has_error()) {
         if (!keep_batch) {
             op_batch->reset();
@@ -3786,6 +3790,7 @@ void ggml_hexagon_session::flush_batch_slice(uint32_t start_op, bool keep_batch)
 }
 
 void ggml_hexagon_session::flush_compiled_batch(const ggml_hexagon_compiled_batch & cb, uint32_t start_op) {
+    std::lock_guard<std::recursive_mutex> seq_lk(seq_mtx);
     if (start_op >= cb.h_ops.size() || this->has_error()) {
         return;
     }

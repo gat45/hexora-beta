@@ -19,44 +19,73 @@
 #define AT_PRINTF(...)
 
 // ---- Plan identity fingerprint (recupere de htp-npu-runtime/ab-wt, fix #28448) ----
-// Hash FNV-1a structurel+positionnel du tenseur a une position du graphe :
-// op, dimensions, chaine de vues, buffer id. Ce n'est PAS une preuve de validite
-// du plan : c'est un detecteur d'identite que les compteurs/tailles ne voient pas.
-static uint64_t ggml_gallocr_tensor_signature(const struct ggml_tensor * t, int buffer_id) {
-    uint64_t h = 1469598103934665603ULL; // FNV-1a offset basis
-#define HASH_BYTE(b) do { h ^= (uint64_t)(uint8_t)(b); h *= 1099511628211ULL; } while (0)
-    // Identite topologique SANS dimensions ni adresse brute : reserve et compute
-    // peuvent legitimement differer par la taille de batch (ex. Qwen4 reserve
-    // 256 tokens, compute 24 tokens) ; les tailles sont deja verifiees par
-    // ggml_gallocr_node_needs_realloc (size_max). On hashe donc seulement
-    // l'operation, le type, la structure de vue et le buffer.
-    HASH_BYTE((uint8_t) t->op);
-    HASH_BYTE((uint8_t) t->type);
-    // view_offs depend du batch (ex. linear_attn_qkv_mixed-0 : 8290304 -> 688128
-    // entre reserve 256 tokens et compute 24 tokens) et n'est pas un slot
-    // alloue : on hashe la profondeur de la chaine de vues, pas l'offset.
+// Mode runtime via HEXORA_ALLOC_FNV :
+//   off (defaut) : comportement original MobiInfer, aucun controle FNV.
+//   diagnostic   : empreinte + logs + compteur, AUCUNE reallocation forcee.
+//   force        : empreinte + realloc force sur mismatch (historique).
+static int ggml_gallocr_fnv_mode(void) {
+    const char * v = getenv("HEXORA_ALLOC_FNV");
+    if (!v || !*v || strcmp(v, "off") == 0) return 0;
+    if (strcmp(v, "diagnostic") == 0) return 1;
+    if (strcmp(v, "force") == 0) return 2;
+    return 0;
+}
+
+// Hash FNV-1a 64 bits (offset basis standard 14695981039346656037).
+// Identite topologique sans dimensions, sans view_offs et sans buffer_id :
+// - les dimensions/offsets varient legitimement avec le batch (Qwen4 :
+//   input_embed 256->24, linear_attn_qkv_mixed-0 view_offs 8290304->688128) ;
+// - le buffer_id du plan precedent etait circulaire (FNV05) ; le placement est
+//   controle par le scheduler/les buffer ids, pas par cette empreinte.
+static void ggml_gallocr_hash_tensor(uint64_t * h, const struct ggml_tensor * t) {
+#define HASH_BYTE(b) do { *h ^= (uint64_t)(uint8_t)(b); *h *= 1099511628211ULL; } while (0)
+    // FNV02 : hacher tous les octets de op et type (pas seulement 8 bits).
+    for (size_t i = 0; i < sizeof(t->op); i++) HASH_BYTE(((const uint8_t *) &t->op)[i]);
+    for (size_t i = 0; i < sizeof(t->type); i++) HASH_BYTE(((const uint8_t *) &t->type)[i]);
+    // FNV03/FNV04 : nom stable (ex. layer/op) pour distinguer deux tenseurs de
+    // meme forme ; marqueur si absent, puis chaine de vues (op/type/nom).
+    if (t->name && t->name[0]) {
+        HASH_BYTE(1);
+        for (const char * p = t->name; *p; p++) HASH_BYTE((uint8_t) *p);
+    } else {
+        HASH_BYTE(0);
+    }
     const struct ggml_tensor * v = t;
     while (v->view_src) {
-        HASH_BYTE((uint8_t) v->op);
-        HASH_BYTE((uint8_t) v->type);
+        HASH_BYTE(0xA5);
+        for (size_t i = 0; i < sizeof(v->op); i++) HASH_BYTE(((const uint8_t *) &v->op)[i]);
+        for (size_t i = 0; i < sizeof(v->type); i++) HASH_BYTE(((const uint8_t *) &v->type)[i]);
+        if (v->name && v->name[0]) {
+            for (const char * p = v->name; *p; p++) HASH_BYTE((uint8_t) *p);
+        }
         v = v->view_src;
     }
-    HASH_BYTE((uint8_t) v->op);
-    HASH_BYTE((uint8_t) v->type);
-    for (int b = 0; b < (int) sizeof(int); b++) HASH_BYTE((uint8_t)(buffer_id >> (8*b)));
-    return h;
+    HASH_BYTE(0x5A);
+    for (size_t i = 0; i < sizeof(v->op); i++) HASH_BYTE(((const uint8_t *) &v->op)[i]);
+    for (size_t i = 0; i < sizeof(v->type); i++) HASH_BYTE(((const uint8_t *) &v->type)[i]);
+    if (v->name && v->name[0]) {
+        for (const char * p = v->name; *p; p++) HASH_BYTE((uint8_t) *p);
+    }
 #undef HASH_BYTE
 }
 
+static uint64_t ggml_gallocr_tensor_signature(const struct ggml_tensor * t) {
+    uint64_t h = 14695981039346656037ULL; // FNV-1a offset basis 64 bits
+    ggml_gallocr_hash_tensor(&h, t);
+    return h;
+}
+
 static uint64_t ggml_gallocr_node_signature(const struct ggml_tensor * node, int node_buffer_id) {
-    uint64_t h = ggml_gallocr_tensor_signature(node, node_buffer_id);
+    (void) node_buffer_id;
+    uint64_t h = 14695981039346656037ULL;
+    ggml_gallocr_hash_tensor(&h, node);
     for (int j = 0; j < GGML_MAX_SRC; j++) {
         const struct ggml_tensor * src = node->src[j];
         if (src == NULL) {
             h ^= 0x9e3779b97f4a7c15ULL;
             h *= 1099511628211ULL;
         } else {
-            h ^= ggml_gallocr_tensor_signature(src, -1);
+            h ^= ggml_gallocr_tensor_signature(src);
             h *= 1099511628211ULL;
         }
     }
@@ -1512,8 +1541,8 @@ static bool ggml_gallocr_reserve_n_impl(
             }
         }
         // Empreinte de l'identite du tenseur a cette position du plan.
-        node_alloc->debug_signature = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
-        {
+        if (ggml_gallocr_fnv_mode() != 0) {
+            node_alloc->debug_signature = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
             const struct ggml_tensor * vv = node; int vd = 0;
             while (vv->view_src) { vd++; vv = vv->view_src; }
             node_alloc->debug_op = (uint8_t) node->op;
@@ -1521,6 +1550,8 @@ static bool ggml_gallocr_reserve_n_impl(
             node_alloc->debug_vdepth = (uint8_t) vd;
             node_alloc->debug_voffs = (size_t) node->view_offs;
             node_alloc->debug_buf = node_alloc->dst.buffer_id;
+        } else {
+            node_alloc->debug_signature = 0;
         }
     }
     if (galloc->n_leafs < graph->n_leafs) {
@@ -1669,36 +1700,38 @@ static bool ggml_gallocr_needs_realloc(ggml_gallocr_t galloc, struct ggml_cgraph
         struct node_alloc * node_alloc = &galloc->node_allocs[i];
 
         // Fix #28448 : les controles stock ne comparent que les compteurs et les
-        // tailles par position, jamais l'identite. Un graphe a topologie dynamique
-        // (routage MoE) peut garder compteurs/tailles identiques avec un AUTRE
-        // tenseur en position i -> reutilisation silencieuse d'un plan perime
-        // (deux tenseurs vivants partagent un slot). Un mismatch d'empreinte force
-        // donc un realloc : un faux positif coute un realloc, un faux negatif
-        // corrompt silencieusement la memoire.
-        uint64_t sig = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
-        if (node_alloc->debug_signature != 0 && node_alloc->debug_signature != sig) {
-            galloc->debug_mismatch_count++;
-            {
-                const struct ggml_tensor * vv = node; int vd = 0;
-                while (vv->view_src) { vd++; vv = vv->view_src; }
-                GGML_LOG_ERROR("%s: mismatch fields node %d (%s): op %d->%d type %d->%d vdepth %d->%d voffs %zu->%zu buf %d->%d | srcs ops",
-                    __func__, i, node->name,
-                    (int) node_alloc->debug_op, (int) node->op,
-                    (int) node_alloc->debug_type, (int) node->type,
-                    (int) node_alloc->debug_vdepth, vd,
-                    node_alloc->debug_voffs, (size_t) node->view_offs,
-                    node_alloc->debug_buf, node_alloc->dst.buffer_id);
-                for (int j = 0; j < GGML_MAX_SRC; j++) {
-                    if (node->src[j]) GGML_LOG_ERROR(" s%d(op=%d,type=%d,vd=%d)", j, (int) node->src[j]->op, (int) node->src[j]->type,
-                        node->src[j]->view_src ? 1 : 0);
+        // tailles par position, jamais l'identite. Modes controles par
+        // HEXORA_ALLOC_FNV (off / diagnostic / force).
+        const int fnv_mode = ggml_gallocr_fnv_mode();
+        if (fnv_mode != 0 && node_alloc->debug_signature != 0) {
+            uint64_t sig = ggml_gallocr_node_signature(node, node_alloc->dst.buffer_id);
+            if (node_alloc->debug_signature != sig) {
+                galloc->debug_mismatch_count++;
+                // FNV06 : ne pas affirmer que les tailles coincident avant le controle
+                // ggml_gallocr_node_needs_realloc() ; on rapporte seulement le mode.
+                {
+                    const struct ggml_tensor * vv = node; int vd = 0;
+                    while (vv->view_src) { vd++; vv = vv->view_src; }
+                    GGML_LOG_ERROR("%s: FNV[%s] mismatch node %d (%s): op %d->%d type %d->%d vdepth %d->%d voffs %zu->%zu buf %d->%d",
+                        __func__, fnv_mode == 2 ? "force" : "diagnostic", i, node->name,
+                        (int) node_alloc->debug_op, (int) node->op,
+                        (int) node_alloc->debug_type, (int) node->type,
+                        (int) node_alloc->debug_vdepth, vd,
+                        node_alloc->debug_voffs, (size_t) node->view_offs,
+                        node_alloc->debug_buf, node_alloc->dst.buffer_id);
+                    for (int j = 0; j < GGML_MAX_SRC; j++) {
+                        if (node->src[j]) GGML_LOG_ERROR(" s%d(op=%d,type=%d,vd=%d,name=%s)", j, (int) node->src[j]->op, (int) node->src[j]->type,
+                            node->src[j]->view_src ? 1 : 0, node->src[j]->name ? node->src[j]->name : "?");
+                    }
+                    GGML_LOG_ERROR(" | plan %016llx current %016llx (tailles controlees separement)\n",
+                        (unsigned long long) node_alloc->debug_signature,
+                        (unsigned long long) sig);
                 }
-                GGML_LOG_ERROR("\n");
+                if (fnv_mode == 2) {
+                    return true; // reallocation forcee (historique)
+                }
+                // diagnostic : on continue les controles de taille stock.
             }
-            GGML_LOG_ERROR("%s: plan/identity mismatch at node %d (%s): plan signature %016llx, current %016llx (counts/sizes matched, but tensor at this position differs from the one the plan was built for - forcing realloc to avoid silent corruption)\n",
-                __func__, i, node->name,
-                (unsigned long long) node_alloc->debug_signature,
-                (unsigned long long) sig);
-            return true;
         }
 
         if (!ggml_gallocr_node_needs_realloc(galloc, node, &node_alloc->dst)) {
