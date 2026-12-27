@@ -1461,7 +1461,8 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
             }
         }
         // HEXORA_DRAFT_P_MIN : seuil de confiance du draft (DFlash2/DSpark) sans propriete systeme.
-        if (const char * env_pmin = std::getenv("HEXORA_DRAFT_P_MIN"); env_pmin && *env_pmin) {
+        if (const char * env_pmin = std::getenv("HEXORA_DRAFT_P_MIN");
+            env_pmin && *env_pmin && mobiinfer::android_prop_get("debug.mobiinfer.draft_p_min").empty()) {
             const float parsed = mobiinfer::android_prop_parse_float(env_pmin, -1.0f);
             if (parsed >= 0.0f && parsed <= 1.0f) {
                 cfg_draft_p_min = parsed;
