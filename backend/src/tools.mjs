@@ -1480,6 +1480,15 @@ export class ToolRegistry {
       execute: async ({ language, timeout_ms }) => bridgePost('/oem/listen', { language: language || 'fr-FR', timeout_ms: Number(timeout_ms) || 12000 }, 35000),
     });
     this.register({
+      id: 'overlay_toggle',
+      description: 'Active ou desactive le bouton flottant Hexora (overlay au-dessus des autres apps).',
+      kind: 'oem',
+      confirm: false,
+      params: { enable: { type: 'boolean', required: true, description: 'true pour afficher, false pour retirer' } },
+      available: nativeAvail,
+      execute: async ({ enable }) => bridgePost('/oem/overlay', { enable: enable === true || String(enable).toLowerCase() === 'true' }, 12000),
+    });
+    this.register({
       id: 'oem_boost',
       description: 'Active ou desactive le mode performance fixe Android (cmd power set-fixed-performance-mode-enabled). Confirmation requise.',
       kind: 'oem',
@@ -1701,6 +1710,7 @@ const TOOL_KEYWORDS = {
   send_notification: ['notification', 'notifier', 'alerte'],
   open_app_native: ['ouvre', 'ouvrir', 'lance', 'application', 'app'],
   getprop_native: ['propriete', 'getprop', 'systeme', 'ro.'],
+  overlay_toggle: ['overlay', 'flottant', 'bulle', 'bouton', 'superposition'],
   listen_speech: ['ecoute', 'micro', 'voix', 'parle', 'dicte', 'stt', 'reconnaissance'],
   oem_boost: ['boost', 'performance', 'turbo', 'game', 'jeu', 'rapide'],
   oem_gameopt: ['gameopt', 'cosa', 'jeu', 'performance', 'oplus'],

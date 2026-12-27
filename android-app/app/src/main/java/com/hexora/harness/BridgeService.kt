@@ -167,6 +167,7 @@ class BridgeService : Service() {
                 method == "POST" && path == "/aiunit/translate" -> text = OemTranslate.request(this, args.optString("text", ""))
                 method == "POST" && path == "/oem/listen" -> text = oemListen(args.optLong("timeout_ms", 12000), args.optString("language", "fr-FR"))
                 method == "POST" && path == "/oem/boost" -> text = oemBoost(args.optBoolean("enable", true))
+                method == "POST" && path == "/oem/overlay" -> text = oemOverlay(args.optBoolean("enable", true))
                 else -> { status = "404 Not Found"; text = "endpoint inconnu" }
             }
             val bytes = text.toByteArray(Charsets.UTF_8)
@@ -336,6 +337,27 @@ class BridgeService : Service() {
             p.waitFor(3, TimeUnit.SECONDS)
             if (out.isEmpty()) "(propriete vide)" else out
         } catch (e: Exception) { "Erreur getprop : ${e.message}" }
+    }
+
+    private fun oemOverlay(enable: Boolean): String {
+        if (!enable) {
+            stopService(Intent(this, OverlayService::class.java))
+            return "Bouton flottant desactive."
+        }
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            try {
+                val i = Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+            } catch (_: Exception) {}
+            return "Permission superposition manquante : autorise Hexora Harness dans l'ecran Parametres qui vient de s'ouvrir, puis relance overlay_toggle."
+        }
+        return try {
+            startForegroundService(Intent(this, OverlayService::class.java))
+            "Bouton flottant actif (orbe Hexora deplacable, clic = ouvrir l'app)."
+        } catch (e: Exception) {
+            "Erreur bouton flottant : ${e.message}"
+        }
     }
 
     // ---------- STT natif (SpeechRecognizer) + boost performance ----------
