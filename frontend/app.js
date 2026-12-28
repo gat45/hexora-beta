@@ -166,7 +166,22 @@ function addUserBubble(text, index = null, isLast = false) {
   scrollBottom();
 }
 
-function addAssistantBubble(text, { streaming = false, canRegenerate = false } = {}) {
+function renderMetrics(node, m = {}) {
+  const fmt = (v, digits) => Number.isFinite(Number(v)) && Number(v) >= 0
+    ? Number(v).toLocaleString('fr-FR', { maximumFractionDigits: digits }) : '—';
+  const parts = [
+    'Décodage ' + fmt(m.decode_tps, 2) + ' tok/s',
+    'Préfill ' + fmt(m.prefill_tps, 2) + ' tok/s',
+    'TTFT ' + fmt(m.ttft_ms, 0) + ' ms',
+  ];
+  if (m.decode_tps == null && m.prefill_tps == null && m.ttft_ms == null) return null;
+  const d = document.createElement('div');
+  d.className = 'msg-metrics muted';
+  d.textContent = parts.join(' · ');
+  return d;
+}
+
+function addAssistantBubble(text, { streaming = false, canRegenerate = false, metrics = null } = {}) {
   const el = document.createElement('div');
   el.className = 'msg assistant';
   const bubble = document.createElement('div');
@@ -179,6 +194,10 @@ function addAssistantBubble(text, { streaming = false, canRegenerate = false } =
   md.innerHTML = mdToHtml(text);
   bubble.appendChild(role);
   bubble.appendChild(md);
+  if (metrics) {
+    const mnode = renderMetrics(null, metrics);
+    if (mnode) bubble.appendChild(mnode);
+  }
   if (streaming) {
     const cur = document.createElement('span');
     cur.className = 'muted';
@@ -315,6 +334,12 @@ function handleEvent(e) {
   }
   if (e.type === 'done') {
     if (state.pending) { state.pending = null; renderConfirm(); }
+    if (live && live.bubbleEl) {
+      const old = live.bubbleEl.querySelector('.msg-metrics');
+      if (old) old.remove();
+      const mnode = renderMetrics(null, e.metrics || {});
+      if (mnode) live.bubbleEl.querySelector('.bubble')?.appendChild(mnode);
+    }
     live = null;
     if (e.message) speakText(e.message);
     loadSessions().catch(() => {});
@@ -557,7 +582,7 @@ function renderSessionMessages(session) {
   });
   list.forEach((m, i) => {
     if (m.role === 'user') addUserBubble(m.content || '', i, i === lastUser);
-    else if (m.role === 'assistant' && m.content) addAssistantBubble(m.content, { canRegenerate: i === lastAssistant && !session.pending });
+    else if (m.role === 'assistant' && m.content) addAssistantBubble(m.content, { canRegenerate: i === lastAssistant && !session.pending, metrics: m.metrics || null });
     else if (m.role === 'tool') {
       const info = callInfo.get(m.tool_call_id) || { toolId: 'outil', args: {} };
       const err = String(m.content || '').startsWith('ERREUR');
