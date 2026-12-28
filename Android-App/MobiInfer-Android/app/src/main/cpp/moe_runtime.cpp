@@ -1783,6 +1783,21 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         chunk_paging_on, low_vmem, baseless_pool_on, arch_supports_elastic, n_htp);
     bool shared_pf_dec_pool_on = shared_pf_eligible &&
         (explicit_shared_pf ? env_flag_enabled("LLAMA_MOE_SHARED_PF_DEC_POOL") : true);
+    // HX45 control and shadow must have identical memory and routing policies.
+    const char * hx45_value = std::getenv("HEXORA_HX45");
+    const std::string hx45_mode = hx45_value ? hx45_value : "";
+    const bool hx45_serial = qwen4 && hx39::enabled("HEXORA_OPENCL") && (hx45_mode == "shadow" || hx45_mode == "control" || hx45_mode == "mix62" || hx45_mode == "serial62");
+    if (hx45_serial) {
+        shared_pf_dec_pool_on = false;
+        cfg_prefill_prefetch = 0;
+        cfg_prefill_split = 0;
+        for (const char * k : { "LLAMA_MOE_GLOBAL_POOL", "LLAMA_MOE_CHUNK_POOL_SHARE_SLOTS",
+                "LLAMA_MOE_GLOBAL_SPARE_SLOTS", "LLAMA_MOE_MATMUL_SPLIT", "LLAMA_MOE_DSP_SLOT_FASTPATH",
+                "LLAMA_MOE_DSP_SLOT_MAP_STAGE2", "LLAMA_MOE_DECODE_SPLIT_OVERLAP" }) {
+            if (!env.set(k, "0")) throw std::runtime_error("HX45 cannot set serial mode");
+        }
+        LOGi("HX45 requested mode=%s serial diagnostic", hx45_mode.c_str());
+    }
     probe.is_hybrid_gdn = is_hybrid_gdn_arch;
     if (is_minicpm5 && probe.n_attention_layers < 0 && probe.n_active_layers > 0) {
         // MiniCPM5-15B-A2.5B: 1 leading dense attention layer (blk.0) + n_active_layers (27) MoE layers = 28.
@@ -1982,10 +1997,10 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         memory_budget_mb, probe.context_size, htp_arch, is_q4_0_layer);
     const int default_prefetch = v81_prefetch_profile ? 8 : plan.prefetch;
     int prefetch = config_had_prefetch ? cfg_prefetch : default_prefetch;
-    if (hx39::enabled("HEXORA_HX39_NO_LOOKAHEAD")) {
+    if (hx45_serial || hx39::enabled("HEXORA_HX39_NO_LOOKAHEAD")) {
         prefetch = 0;
         impl->refresh = 0;
-        LOGi("HX39 B requested before window planning");
+        LOGi("HX39/HX45 no lookahead before window planning");
     }
     if (prefetch != plan.prefetch) {
         // Keep the total decode window within the budget when comparing prefetch depths.
@@ -2658,7 +2673,10 @@ bool MoeRuntime::Impl::apply_vision_memory_budget(
     out_plan = moe_plan_memory(out_probe);
     int vcache = out_plan.cache_slots;
     int vpref = out_plan.prefetch;
-    if (hx39::enabled("HEXORA_HX39_NO_LOOKAHEAD")) vpref = 0;
+    const char * hx45_resize = std::getenv("HEXORA_HX45");
+    if (hx39::enabled("HEXORA_HX39_NO_LOOKAHEAD") ||
+        (hx39::enabled("HEXORA_OPENCL") && hx45_resize &&
+         (std::string(hx45_resize)=="control" || std::string(hx45_resize)=="shadow" || std::string(hx45_resize)=="mix62" || std::string(hx45_resize)=="serial62"))) vpref = 0;
     const int min_vcache = std::min(std::max(1, out_plan.n_expert), std::max(8, out_plan.n_expert_used));
     chunk_paging_active = apply_planned_window_envs(
         env_guard, vcache, vpref, out_plan.chunk, chunk_paging_active,

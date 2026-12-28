@@ -5096,6 +5096,20 @@ static ggml_status ggml_backend_hexagon_graph_compute(ggml_backend_t backend, gg
     }
 
     HEX_VERBOSE("ggml-hex: %s graph-compute n_nodes %d\n", sess->c_name(), graph->n_nodes);
+    // HX47 diagnostic only. This is a host dispatch timestamp, not DSP cycles.
+    if (const char * mode = std::getenv("HEXORA_HX45")) {
+        if (!strcmp(mode, "mix62") || !strcmp(mode, "serial62")) {
+            for(int i=0;i<graph->n_nodes;i++){
+                auto * n=graph->nodes[i];
+                if(n && n->op==GGML_OP_MUL_MAT_ID && n->src[2] && n->src[2]->ne[0]==6){
+                    const auto t=std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                    GGML_LOG_INFO("HX47 htp_dispatch dev=%s name=%s ids=6 host_us=%lld\n",
+                                  sess->c_name(),n->name,(long long)t);
+                }
+            }
+        }
+    }
 
     ggml_hexagon_cached_graph local_entry;
 

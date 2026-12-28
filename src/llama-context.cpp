@@ -1,4 +1,7 @@
 #include "llama-context.h"
+#ifdef HX45_ENABLED
+#include "hx45.hpp"
+#endif
 
 #include "ggml.h"
 #include "llama-arch.h"
@@ -3048,6 +3051,18 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     const bool moe_stage2_step = step && moe_slots->begin_graph_step(step->epoch, (int) ubatch.n_tokens);
     step_unwind.stage2 = moe_stage2_step;
+#ifdef HX45_ENABLED
+    if (hx45::shadow_enabled()) {
+        auto * graph45 = res->get_gf();
+        int found45 = 0;
+        for (int j = 0; j < ggml_graph_n_nodes(graph45); ++j) {
+            auto * node45 = ggml_graph_node(graph45, j);
+            if (node45 && std::strstr(node45->name, "hx45_shadow")) ++found45;
+        }
+        LLAMA_LOG_INFO("HX45 submit rows=%lld named=%d nodes=%d\\n",
+            (long long)ubatch.n_tokens, found45, ggml_graph_n_nodes(graph45));
+    }
+#endif
     auto status = graph_compute(res->get_gf(), ubatch.n_tokens > 1);
     bool drained = status != GGML_STATUS_SUCCESS;
     if (moe_stage2_step && !drained) {

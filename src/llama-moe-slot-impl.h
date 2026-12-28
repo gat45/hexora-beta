@@ -10,6 +10,9 @@
 //   - src/llama-moe-slot-prefill.cpp  (prefill routing, install_pending_shared_pf, warm/pf workers, slot_manager)
 
 #include "llama-moe-slot.h"
+#ifdef HX47_ENABLED
+#include "hx47.hpp"
+#endif
 #include "llama.h"
 #include "ggml-hexagon.h"
 #include "llama-moe-env.h"
@@ -893,6 +896,9 @@ struct moe_window_arena {
 } // namespace llama_moe_detail
 
 struct llama_moe_slot_runtime::impl {
+#ifdef HX47_ENABLED
+    hx47::BatchFlight hx47_job;
+#endif
     using moe_io_pool = llama_moe_detail::moe_io_pool;
     using moe_handoff_trace = llama_moe_detail::moe_handoff_trace;
     using moe_handoff_context = llama_moe_detail::moe_handoff_context;

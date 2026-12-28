@@ -1,4 +1,7 @@
 #include "llama-graph.h"
+#ifdef HX45_ENABLED
+#include "hx45.hpp"
+#endif
 
 #include "llama-impl.h"
 #include "llama-model.h"
@@ -2004,6 +2007,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_tensor * prefill_ids_a = nullptr;
     ggml_tensor * decode_ids_a = nullptr;
     bool decode_split_overlap = false;
+#ifdef HX47_ENABLED
+    bool hx47_active = false;
+#endif
     switch (exec_path) {
         case llama_moe::route::exec_path::EXEC_PATH_NONE:
             break;
@@ -2045,6 +2051,19 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cb(decode_ids_a, "ffn_moe_slots_dec_a", il);
             break;
         case llama_moe::route::exec_path::EXEC_PATH_SLOT_MAP:
+#ifdef HX47_ENABLED
+            if (il==0 && (n_tokens==1 || n_tokens==2) && n_expert_used==8 && layer_decode_window &&
+                !has_loras && split_layout && !split_experts && arch!=LLM_ARCH_STEP35 &&
+                gate_exps->type==GGML_TYPE_Q4_0 && up_exps->type==GGML_TYPE_Q4_0 &&
+                down_exps->type==GGML_TYPE_Q4_0) {
+                if (auto * six=moe_slots->hx47_launch(ctx0,il,selected_experts,cur)) {
+                    selected_experts_mm=six;
+                    hx47_active=true;
+                    cb(six,"hx47_slots6",il);
+                    break;
+                }
+            }
+#endif
             selected_experts_mm = moe_slots->build_slot_ids_tensor(ctx0, selected_experts, il, split_experts);
             cb(selected_experts_mm, "ffn_moe_slots", il);
             break;
@@ -2101,6 +2120,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(cur, "ffn_moe_weighted", il);
     }
 
+#ifdef HX45_ENABLED
+    ggml_tensor * const hx45_input = cur;
+#endif
     ggml_tensor * up = nullptr;
     ggml_tensor * experts = nullptr;
 
@@ -2333,6 +2355,35 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
     } // !decode_split_overlap
 
+#ifdef HX47_ENABLED
+    if(hx47_active){
+        experts=moe_slots->hx47_collect(ctx0,il,experts,selected_experts);
+        cb(experts,"hx47_join8",il);
+    }
+#endif
+#ifdef HX45_ENABLED
+    if (il == 0 && hx45::shadow_enabled()) {
+        const char *why =
+            !use_slots ? "slots" : !layer_decode_window ? "decode_window" :
+            has_loras ? "lora" : !split_layout ? "layout" : split_experts ? "split" :
+            exec_path != llama_moe::route::exec_path::EXEC_PATH_SLOT_MAP ? "route" :
+            (n_tokens != 1 && n_tokens != 2) ? "rows" : n_expert_used != 8 ? "topk" :
+            !gate_exps || !up_exps || !down_exps ? "weights" :
+            gate_exps->type != GGML_TYPE_Q4_0 || up_exps->type != GGML_TYPE_Q4_0 ||
+            down_exps->type != GGML_TYPE_Q4_0 ? "quant" : "eligible";
+        LLAMA_LOG_INFO("HX45 graph layer=0 rows=%lld k=%lld route=%d reason=%s\n",
+            (long long)n_tokens, (long long)n_expert_used, (int)exec_path, why);
+    }
+    if (use_slots && layer_decode_window && !has_loras && split_layout && !split_experts &&
+        exec_path == llama_moe::route::exec_path::EXEC_PATH_SLOT_MAP &&
+        (n_tokens == 1 || n_tokens == 2) && n_expert_used == 8 && il == 0 &&
+        gate_exps->type == GGML_TYPE_Q4_0 && up_exps->type == GGML_TYPE_Q4_0 &&
+        down_exps->type == GGML_TYPE_Q4_0) {
+        auto * next = moe_slots->hx45_shadow(ctx0, il, experts, hx45_input, selected_experts, selected_experts_mm);
+        if (hx45::shadow_enabled()) LLAMA_LOG_INFO("HX45 attached=%d\n", int(next != experts));
+        if (next != experts) { experts = next; cb(experts, "hx45_shadow", il); }
+    }
+#endif
     if (!weight_before_ffn) {
         experts = ggml_mul(ctx0, experts, weights);
         cb(experts, "ffn_moe_weighted", il);

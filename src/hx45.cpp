@@ -1,0 +1,295 @@
+#include "hx45.hpp"
+#define CL_TARGET_OPENCL_VERSION 300
+#include <CL/cl_ext.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <dlfcn.h>
+#include <stdexcept>
+#include <mutex>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <vector>
+#include <algorithm>
+#include <cstring>
+namespace hx45 {
+static thread_local char diagnostic[384]="idle";
+const char *status(){return diagnostic;}
+static const char* source =
+#include "hx45_kernel.inc"
+;
+static void check(cl_int err){if(err)throw std::runtime_error("OpenCL "+std::to_string(err));}
+static bool ext(const std::string& list,const char* s){
+    return (" "+list+" ").find(std::string(" ")+s+" ")!=std::string::npos;
+}
+struct API {
+    void *lib=nullptr;
+#define HX_SYM(x) decltype(&::x) x=nullptr
+    HX_SYM(clGetPlatformIDs);HX_SYM(clGetDeviceIDs);HX_SYM(clGetDeviceInfo);
+    HX_SYM(clGetExtensionFunctionAddressForPlatform);
+    HX_SYM(clCreateContext);HX_SYM(clCreateCommandQueueWithProperties);
+    HX_SYM(clCreateProgramWithSource);HX_SYM(clBuildProgram);HX_SYM(clCreateKernel);
+    HX_SYM(clCreateBufferWithProperties);HX_SYM(clCreateBuffer);
+    HX_SYM(clEnqueueWriteBuffer);HX_SYM(clEnqueueReadBuffer);
+    HX_SYM(clSetKernelArg);HX_SYM(clEnqueueNDRangeKernel);HX_SYM(clFinish);
+    HX_SYM(clReleaseMemObject);HX_SYM(clReleaseKernel);HX_SYM(clReleaseProgram);
+    HX_SYM(clReleaseContext);HX_SYM(clReleaseCommandQueue);
+    HX_SYM(clWaitForEvents);HX_SYM(clReleaseEvent);HX_SYM(clGetProgramBuildInfo);
+#undef HX_SYM
+    clEnqueueAcquireExternalMemObjectsKHR_fn acquire=nullptr;
+    clEnqueueReleaseExternalMemObjectsKHR_fn release=nullptr;
+    cl_context ctx=nullptr;
+    cl_command_queue q=nullptr;
+    cl_program prog=nullptr;
+    cl_kernel gate=nullptr,down=nullptr;
+    cl_device_id dev=nullptr;
+    ~API(){
+        if(gate)clReleaseKernel(gate);
+        if(down)clReleaseKernel(down);
+        if(prog)clReleaseProgram(prog);
+        if(q)clReleaseCommandQueue(q);
+        if(ctx)clReleaseContext(ctx);
+        if(lib)dlclose(lib);
+    }
+    std::string info(cl_device_info field){
+        size_t n=0;check(clGetDeviceInfo(dev,field,0,nullptr,&n));
+        std::vector<char> v(n+1);check(clGetDeviceInfo(dev,field,n,v.data(),nullptr));
+        return v.data();
+    }
+    void init(){
+        lib=dlopen("libOpenCL.so",RTLD_LOCAL|RTLD_NOW);
+        if(!lib)throw std::runtime_error("driver");
+#define S(x) x=reinterpret_cast<decltype(x)>(dlsym(lib,#x));if(!x)throw std::runtime_error(#x)
+        S(clGetPlatformIDs);S(clGetDeviceIDs);S(clGetDeviceInfo);S(clGetExtensionFunctionAddressForPlatform);
+        S(clCreateContext);S(clCreateCommandQueueWithProperties);S(clCreateProgramWithSource);
+        S(clBuildProgram);S(clCreateKernel);S(clCreateBufferWithProperties);S(clCreateBuffer);
+        S(clEnqueueWriteBuffer);S(clEnqueueReadBuffer);S(clSetKernelArg);S(clEnqueueNDRangeKernel);
+        S(clFinish);S(clReleaseMemObject);S(clReleaseKernel);S(clReleaseProgram);
+        S(clReleaseContext);S(clReleaseCommandQueue);S(clWaitForEvents);S(clReleaseEvent);S(clGetProgramBuildInfo);
+#undef S
+        cl_platform_id platforms[8]{};cl_uint n=0;check(clGetPlatformIDs(8,platforms,&n));
+        cl_platform_id platform=nullptr;
+        for(unsigned i=0;i<n&&i<8;i++){
+            if(clGetDeviceIDs(platforms[i],CL_DEVICE_TYPE_GPU,1,&dev,nullptr))continue;
+            if(info(CL_DEVICE_NAME).find("Adreno")!=std::string::npos){platform=platforms[i];break;}
+        }
+        if(!platform)throw std::runtime_error("no Adreno");
+        auto e=info(CL_DEVICE_EXTENSIONS);
+        snprintf(diagnostic,sizeof(diagnostic),"khr=%d dma=%d ion=%d ext_host=%d",
+            ext(e,"cl_khr_external_memory"),ext(e,"cl_khr_external_memory_dma_buf"),
+            ext(e,"cl_qcom_ion_host_ptr"),ext(e,"cl_qcom_ext_host_ptr"));
+        fprintf(stderr,"HX45 Adreno khr=%d dma=%d ion=%d ext_host=%d\n",
+            ext(e,"cl_khr_external_memory"),ext(e,"cl_khr_external_memory_dma_buf"),
+            ext(e,"cl_qcom_ion_host_ptr"),ext(e,"cl_qcom_ext_host_ptr"));
+        if(!ext(e,"cl_khr_external_memory")||!ext(e,"cl_khr_external_memory_dma_buf"))
+            throw std::runtime_error("no KHR DMA-BUF");
+        cl_bool le=0;check(clGetDeviceInfo(dev,CL_DEVICE_ENDIAN_LITTLE,sizeof(le),&le,nullptr));
+        if(!le)throw std::runtime_error("endianness");
+        size_t size=0;check(clGetDeviceInfo(dev,CL_DEVICE_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR,0,nullptr,&size));
+        if(!size||size%sizeof(cl_uint))throw std::runtime_error("handle list");
+        std::vector<cl_uint> types(size/sizeof(cl_uint));
+        check(clGetDeviceInfo(dev,CL_DEVICE_EXTERNAL_MEMORY_IMPORT_HANDLE_TYPES_KHR,size,types.data(),nullptr));
+        if(std::find(types.begin(),types.end(),CL_EXTERNAL_MEMORY_HANDLE_DMA_BUF_KHR)==types.end())
+            throw std::runtime_error("no import handle");
+        acquire=reinterpret_cast<decltype(acquire)>(clGetExtensionFunctionAddressForPlatform(platform,"clEnqueueAcquireExternalMemObjectsKHR"));
+        release=reinterpret_cast<decltype(release)>(clGetExtensionFunctionAddressForPlatform(platform,"clEnqueueReleaseExternalMemObjectsKHR"));
+        if(!acquire||!release)throw std::runtime_error("missing acquire/release");
+        cl_int rc=0;ctx=clCreateContext(nullptr,1,&dev,nullptr,nullptr,&rc);check(rc);
+        q=clCreateCommandQueueWithProperties(ctx,dev,nullptr,&rc);check(rc);
+        prog=clCreateProgramWithSource(ctx,1,&source,nullptr,&rc);check(rc);
+        rc=clBuildProgram(prog,1,&dev,"-cl-std=CL1.2",nullptr,nullptr);
+        if(rc){char log[4096]{};clGetProgramBuildInfo(prog,dev,CL_PROGRAM_BUILD_LOG,sizeof(log)-1,log,nullptr);
+            fprintf(stderr,"HX45 build %s\n",log);check(rc);}
+        gate=clCreateKernel(prog,"hx_gate",&rc);check(rc);
+        down=clCreateKernel(prog,"hx_down",&rc);check(rc);
+    }
+};
+}
+namespace hx45 {
+struct Job {
+    API &api;
+    cl_mem objs[6]{};
+    unsigned count=0;
+    unsigned imported=0;
+    bool held=false;
+    explicit Job(API& a):api(a){}
+    // No unwinding to a scheduler that may recycle a still-owned DMA-BUF.
+    void give_back() noexcept {
+        if(!held)return;
+        cl_event ev=nullptr;
+        if(api.release(api.q,imported,objs,0,nullptr,&ev)!=CL_SUCCESS ||
+           !ev || api.clWaitForEvents(1,&ev)!=CL_SUCCESS || api.clFinish(api.q)!=CL_SUCCESS){
+            fprintf(stderr,"HX45 FATAL external ownership unresolved\n");
+            std::abort();
+        }
+        api.clReleaseEvent(ev);held=false;
+    }
+    ~Job(){give_back();while(count)api.clReleaseMemObject(objs[--count]);}
+    cl_mem add(Span s){
+        int fd=fcntl(s.fd,F_DUPFD_CLOEXEC,3);
+        if(fd<0)throw std::runtime_error("dup fd");
+        const cl_mem_properties props[]={CL_EXTERNAL_MEMORY_HANDLE_DMA_BUF_KHR,cl_mem_properties(fd),0};
+        cl_int rc=0;
+        auto m=api.clCreateBufferWithProperties(api.ctx,props,CL_MEM_READ_ONLY,s.bytes,nullptr,&rc);
+        if(!m){close(fd);throw std::runtime_error("import "+std::to_string(rc));}
+        objs[count++]=m;imported=count;return m;
+    }
+    cl_mem tmp(size_t bytes){
+        cl_int rc=0;auto m=api.clCreateBuffer(api.ctx,CL_MEM_READ_WRITE,bytes,nullptr,&rc);
+        check(rc);objs[count++]=m;return m;
+    }
+    template<class... A>void launch(cl_kernel k,size_t n,A... a){
+        unsigned i=0;
+        (check(api.clSetKernelArg(k,i++,sizeof(a),&a)),...);
+        check(api.clEnqueueNDRangeKernel(api.q,k,1,nullptr,&n,nullptr,0,nullptr,nullptr));
+    }
+    void run(Triple t,unsigned width,unsigned hidden,const float*x,float*y){
+        if(!width||!hidden||width%32||hidden%32||uint64_t(width)*hidden!=1048576||
+           !x||!y||!disjoint(t))throw std::runtime_error("geometry");
+        struct stat st[3]{};
+        for(int i=0;i<3;i++){
+            auto &s=t.w[i];
+            if(fstat(s.fd,&st[i]) || st[i].st_size<=0 || uint64_t(st[i].st_size)<s.bytes)
+                throw std::runtime_error("fd extent");
+            for(int j=0;j<i;j++)if(st[i].st_dev==st[j].st_dev&&st[i].st_ino==st[j].st_ino)
+                s.fd=t.w[j].fd;
+        }
+        if(!disjoint(t))throw std::runtime_error("alias");
+        cl_mem w[3]{};
+        for(int i=0;i<3;i++){
+            for(int j=0;j<i;j++)if(t.w[j].fd==t.w[i].fd)w[i]=w[j];
+            if(!w[i])w[i]=add(t.w[i]);
+        }
+        auto in=tmp(width*4),act=tmp(hidden*4),out=tmp(width*4);
+        check(api.clEnqueueWriteBuffer(api.q,in,CL_TRUE,0,width*4,x,0,nullptr,nullptr));
+        check(api.acquire(api.q,imported,objs,0,nullptr,nullptr));
+        held=true;
+        launch(api.gate,hidden,w[0],w[1],cl_uint(t.w[0].offset),cl_uint(t.w[1].offset),width,in,act);
+        launch(api.down,width,w[2],cl_uint(t.w[2].offset),hidden,act,out);
+        give_back();
+        check(api.clEnqueueReadBuffer(api.q,out,CL_TRUE,0,width*4,y,0,nullptr,nullptr));
+    }
+};
+bool execute(const Triple&t,unsigned width,unsigned hidden,const float*x,float*y){
+    if(!shadow_enabled())return false;
+    static std::mutex lock;
+    static API a;
+    static bool ready=false,disabled=false;
+    std::lock_guard<std::mutex> serial(lock);
+    if(disabled){snprintf(diagnostic,sizeof(diagnostic),"disabled until process restart");return false;}
+    try{
+        if(!ready){a.init();ready=true;}
+        Job j(a);j.run(t,width,hidden,x,y);
+        return true;
+    }catch(const std::exception&e){
+        size_t used=std::strlen(diagnostic);
+        snprintf(diagnostic+used,sizeof(diagnostic)-used," disabled %s",e.what());
+        disabled=true;fprintf(stderr,"HX45 disabled %s\n",e.what());return false;
+    }
+}
+}
+
+#ifdef HX47_ENABLED
+#include "hx47.hpp"
+#include <rpcmem.h>
+#include "llama-moe-experts.h"
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
+#include <cmath>
+namespace hx47 {
+static void cpu_access(int fd,uint64_t phase){
+    dma_buf_sync sync{};sync.flags=DMA_BUF_SYNC_RW|phase;
+    int rc;do{rc=ioctl(fd,DMA_BUF_IOCTL_SYNC,&sync);}while(rc<0&&(errno==EINTR||errno==EAGAIN));
+    require(rc==0,"DMA_BUF_IOCTL_SYNC");
+}
+struct Device{
+    hx45::API api;
+    void* lib=nullptr;
+    unsigned char* ptr=nullptr;
+    void(*drop)(void*)=nullptr;
+    int fd=-1,file=-1;
+    Cache resident;
+    std::mutex worker;
+    unsigned width=0,hidden=0;
+    std::string path;
+    std::unique_ptr<hx45::Job> job;
+    cl_mem slab{},in{},act{},out{};
+    cl_kernel gate2=nullptr,down2=nullptr;
+    bool failed=false;
+    ~Device(){
+        job.reset();
+        if(gate2)api.clReleaseKernel(gate2);
+        if(down2)api.clReleaseKernel(down2);
+        if(file>=0)close(file);
+        if(ptr)drop(ptr);
+        if(lib)dlclose(lib);
+    }
+    void init(const Work&w){
+        api.init();
+        lib=dlopen("libcdsprpc.so",RTLD_NOW|RTLD_LOCAL);require(lib,"rpcmem driver");
+        using Alloc=decltype(&rpcmem_alloc2);
+        auto alloc=reinterpret_cast<Alloc>(dlsym(lib,"rpcmem_alloc2"));
+        auto tofd=reinterpret_cast<int(*)(void*)>(dlsym(lib,"rpcmem_to_fd"));
+        drop=reinterpret_cast<decltype(drop)>(dlsym(lib,"rpcmem_free"));
+        require(alloc&&tofd&&drop,"rpcmem exports");
+        // Use SDK constants. Never attach this allocation to HTP.
+        ptr=static_cast<unsigned char*>(alloc(RPCMEM_HEAP_ID_SYSTEM,RPCMEM_DEFAULT_FLAGS,N));require(ptr,"GPU slab allocation");
+        fd=tofd(ptr);distinct(w,fd);
+        struct stat st{};require(!fstat(fd,&st)&&st.st_size>=off_t(N),"DMA extent");
+        path=w.path;file=open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+        require(file>=0&&!fstat(file,&st)&&S_ISREG(st.st_mode)&&st.st_size==off_t(R)*256,"expert file");
+        width=unsigned(w.x.size());hidden=w.hidden;
+        job.reset(new hx45::Job(api));
+        slab=job->add({fd,N,0});
+        in=job->tmp(width*4);act=job->tmp(hidden*8);out=job->tmp(width*8);
+        cl_int rc=0;
+        gate2=api.clCreateKernel(api.prog,"hx_gate2",&rc);hx45::check(rc);
+        down2=api.clCreateKernel(api.prog,"hx_down2",&rc);hx45::check(rc);
+    }
+};
+std::shared_ptr<Device> create(){return std::make_shared<Device>();}
+Result calculate(Device&d,const Work&w){
+    using hx45::check;
+    std::lock_guard<std::mutex> guard(d.worker);
+    w.validate();require(!d.failed,"GPU worker quarantined");
+    d.failed=true;
+    Result r;r.t0=us();
+    if(!d.job)d.init(w);
+    require(d.path==w.path&&d.width==w.x.size()&&d.hidden==w.hidden,"model changed");
+    distinct(w,d.fd);
+    auto &j=*d.job;auto &a=d.api;
+    Cache next=d.resident; // commit metadata only after successful GPU return
+    r.plan=next.reserve(w);
+    const cl_uint base0=R*r.plan.slot[0], base1=R*r.plan.slot[1];
+    if(r.plan.misses){
+        cpu_access(d.fd,DMA_BUF_SYNC_START);
+        try{
+            for(unsigned i=0;i<2;i++)if(r.plan.load[i]){
+                auto dst=d.ptr+R*r.plan.slot[i];
+                read_record(d.file,w.pos[i],dst);
+                if(w.indexed)require(llama_moe_expert_crc32(0,dst,R)==w.crc[i],"CRC");
+                r.bytes+=R;
+            }
+        }catch(...){cpu_access(d.fd,DMA_BUF_SYNC_END);throw;}
+        cpu_access(d.fd,DMA_BUF_SYNC_END);
+
+    }
+    r.pair.resize(2*d.width);
+    check(a.clEnqueueWriteBuffer(a.q,d.in,CL_TRUE,0,d.width*4,w.x.data(),0,nullptr,nullptr));
+    r.submit=us();
+    check(a.acquire(a.q,1,&d.slab,0,nullptr,nullptr));j.held=true;
+    try{
+        j.launch(d.gate2,d.hidden*2,d.slab,w.offset[0],w.offset[1],d.width,d.hidden,d.in,d.act,base0,base1);
+        j.launch(d.down2,d.width*2,d.slab,w.offset[2],d.hidden,d.width,d.act,d.out,base0,base1);
+    }catch(...){j.give_back();throw;}
+    j.give_back();
+    check(a.clEnqueueReadBuffer(a.q,d.out,CL_TRUE,0,d.width*8,r.pair.data(),0,nullptr,nullptr));
+    r.finish=us();
+    for(float v:r.pair)require(std::isfinite(v),"nonfinite GPU");
+    d.resident=next;
+    d.failed=false;
+    return r;
+}
+}
+#endif
