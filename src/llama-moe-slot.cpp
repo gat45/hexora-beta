@@ -8176,11 +8176,20 @@ ggml_tensor * llama_moe_slot_runtime::hx45_shadow(ggml_context* ctx,int layer,gg
             LLAMA_LOG_INFO("HX45 skip=dst_layout\n");
             return;
         }
-        std::memmove(dst->data,r->data,ggml_nbytes(r));
+        if (std::getenv("HEXORA_HX45_SKIP_WRITE") == nullptr) {
+            std::memmove(dst->data,r->data,ggml_nbytes(r));
+        }
         if(!hx45::shadow_enabled())return;
         LLAMA_LOG_INFO("HX45 callback layer=0 rows=%lld\n",(long long)r->ne[2]);
         if(!hx45::rows_ok(r,dst->src[1],dst->src[2],dst->src[3])){
             LLAMA_LOG_INFO("HX45 skip=runtime_layout\n");return;
+        }
+        LLAMA_LOG_INFO("HX45 mem layer=0 dst=%p r=%p dst_buf=%p r_buf=%p nbytes=%zu r_nbytes=%zu contig=%d rows=%lld\n",
+            (void*)dst->data,(void*)r->data,(void*)dst->buffer,(void*)r->buffer,
+            ggml_nbytes(dst),ggml_nbytes(r),int(ggml_is_contiguous(dst)),(long long)r->ne[2]);
+        if (std::getenv("HEXORA_HX45_NO_EXEC") != nullptr) {
+            LLAMA_LOG_INFO("HX45 no_exec rows=%lld\n",(long long)r->ne[2]);
+            return;
         }
         try {
             auto &u=*static_cast<impl::map_userdata*>(raw);

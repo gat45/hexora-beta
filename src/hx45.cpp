@@ -13,6 +13,7 @@
 #include <vector>
 #include <algorithm>
 #include <cstring>
+#include <map>
 namespace hx45 {
 static thread_local char diagnostic[384]="idle";
 const char *status(){return diagnostic;}
@@ -107,6 +108,21 @@ struct API {
 };
 }
 namespace hx45 {
+// Adreno 840 : clReleaseMemObject sur un cl_mem importe DMA-BUF corrompt le
+// processus (SIGSEGV differe apres generation). On importe une seule fois par
+// identite de buffer (dev, ino, taille) et on garde le cl_mem jusqu'a la fin du
+// processus ; seuls les buffers temporaires sont liberes a chaque appel.
+struct ImportKey {
+    dev_t dev; ino_t ino; off_t size; uint64_t bytes;
+    bool operator<(const ImportKey& o) const {
+        if(dev!=o.dev)return dev<o.dev;
+        if(ino!=o.ino)return ino<o.ino;
+        if(size!=o.size)return size<o.size;
+        return bytes<o.bytes;
+    }
+};
+static std::mutex g_import_mutex;
+static std::map<ImportKey,cl_mem> g_imports;
 struct Job {
     API &api;
     cl_mem objs[6]{};
@@ -125,14 +141,25 @@ struct Job {
         }
         api.clReleaseEvent(ev);held=false;
     }
-    ~Job(){give_back();while(count)api.clReleaseMemObject(objs[--count]);}
+    ~Job(){
+        give_back();
+        while(count>imported)api.clReleaseMemObject(objs[--count]);
+    }
     cl_mem add(Span s){
+        struct stat st{};
+        if(fstat(s.fd,&st))throw std::runtime_error("fstat import");
         int fd=fcntl(s.fd,F_DUPFD_CLOEXEC,3);
         if(fd<0)throw std::runtime_error("dup fd");
+        const ImportKey key{st.st_dev,st.st_ino,st.st_size,s.bytes};
+        std::lock_guard<std::mutex> lock(g_import_mutex);
+        auto it=g_imports.find(key);
+        if(it!=g_imports.end()){close(fd);objs[count++]=it->second;imported=count;return it->second;}
         const cl_mem_properties props[]={CL_EXTERNAL_MEMORY_HANDLE_DMA_BUF_KHR,cl_mem_properties(fd),0};
         cl_int rc=0;
         auto m=api.clCreateBufferWithProperties(api.ctx,props,CL_MEM_READ_ONLY,s.bytes,nullptr,&rc);
-        if(!m){close(fd);throw std::runtime_error("import "+std::to_string(rc));}
+        close(fd); // le cl_mem importe possede sa reference ; ne pas fuiter le dup fd a chaque callback
+        if(!m)throw std::runtime_error("import "+std::to_string(rc));
+        g_imports.emplace(key,m);
         objs[count++]=m;imported=count;return m;
     }
     cl_mem tmp(size_t bytes){
@@ -156,19 +183,26 @@ struct Job {
                 s.fd=t.w[j].fd;
         }
         if(!disjoint(t))throw std::runtime_error("alias");
+        const char* stg=getenv("HEXORA_HX45_STAGE");
+        const int stage=stg?atoi(stg):5;
+        if(stage==1){memset(y,0,width*4);return;}
         cl_mem w[3]{};
         for(int i=0;i<3;i++){
             for(int j=0;j<i;j++)if(t.w[j].fd==t.w[i].fd)w[i]=w[j];
             if(!w[i])w[i]=add(t.w[i]);
         }
+        if(stage==2){memset(y,0,width*4);return;}
         auto in=tmp(width*4),act=tmp(hidden*4),out=tmp(width*4);
         check(api.clEnqueueWriteBuffer(api.q,in,CL_TRUE,0,width*4,x,0,nullptr,nullptr));
+        if(stage==3){memset(y,0,width*4);return;}
         check(api.acquire(api.q,imported,objs,0,nullptr,nullptr));
         held=true;
+        if(stage==4){give_back();memset(y,0,width*4);return;}
         launch(api.gate,hidden,w[0],w[1],cl_uint(t.w[0].offset),cl_uint(t.w[1].offset),width,in,act);
         launch(api.down,width,w[2],cl_uint(t.w[2].offset),hidden,act,out);
         give_back();
-        check(api.clEnqueueReadBuffer(api.q,out,CL_TRUE,0,width*4,y,0,nullptr,nullptr));
+        if(stage==5)check(api.clEnqueueReadBuffer(api.q,out,CL_TRUE,0,width*4,y,0,nullptr,nullptr));
+        else memset(y,0,width*4);
     }
 };
 bool execute(const Triple&t,unsigned width,unsigned hidden,const float*x,float*y){
