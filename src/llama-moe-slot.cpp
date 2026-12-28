@@ -8289,7 +8289,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
     if((rows!=1&&rows!=2)||layer!=0||!uses_layer(layer)||pimpl->n_expert!=256||
        logical->type!=GGML_TYPE_I32||logical->ne[0]!=8||ggml_nelements(logical)!=8*rows||logical->nb[0]!=4||
        (rows==2&&logical->nb[1]<32)||
-       x->type!=GGML_TYPE_F32||x->ne[1]!=1||x->ne[2]!=rows||x->ne[3]!=1||ggml_nelements(x)!=rows*x->ne[0]||!ggml_is_contiguous(x)||
+       x->type!=GGML_TYPE_F32||ggml_nelements(x)!=rows*x->ne[0]||!ggml_is_contiguous(x)||
        x->ne[0]<=0||x->ne[0]>32768||x->ne[0]%32||1048576%x->ne[0]){
         moe_log("HX47 keep8 reason=shape");return nullptr;
     }
