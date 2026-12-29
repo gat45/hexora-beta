@@ -2885,47 +2885,6 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
         if (ctx && ctx->kv && ctx->kv->stream_has_io_error()) {
             return finish_answer(false, true);
         }
-        // Oracle de routage 40 couches : lecture passive des tenseurs deja calcules
-        // (aucun noeud/custom op ajoute au graphe). Actif via HEXORA_ORACLE_TRACE=1.
-        {
-            const char * oenv = std::getenv("HEXORA_ORACLE_TRACE");
-            if (t && ctx && oenv && std::strcmp(oenv, "1") == 0 && !ask) {
-                const char * name = t->name ? t->name : "";
-                int32_t ol = -1;
-                const char * kind = nullptr;
-                const char * pfx = nullptr;
-                if (std::strncmp(name, "ffn_moe_topk-", 13) == 0) { kind = "ids"; pfx = "ffn_moe_topk-"; }
-                else if (std::strncmp(name, "ffn_moe_slots-", 14) == 0) { kind = "slots"; pfx = "ffn_moe_slots-"; }
-                else if (std::strncmp(name, "ffn_moe_weights_norm-", 21) == 0) { kind = "weights_norm"; pfx = "ffn_moe_weights_norm-"; }
-                else if (std::strncmp(name, "ffn_moe_weights-", 16) == 0) { kind = "weights_raw"; pfx = "ffn_moe_weights-"; }
-                if (kind && parse_layer_suffix(name + std::strlen(pfx), ol) && ol >= 0 && ol < 40) {
-                    const unsigned long long epoch = ctx->step ? (unsigned long long) ctx->step->epoch : 0ULL;
-                    if (std::strcmp(kind, "weights_norm") == 0 || std::strcmp(kind, "weights_raw") == 0) {
-                        const long long tokens = (long long) t->ne[2];
-                        if (t->type == GGML_TYPE_F32 && t->ne[0] == 1 && t->ne[1] >= 8 && tokens > 0 && tokens <= 2) {
-                            for (long long r = 0; r < tokens; ++r) {
-                                float w[8]{};
-                                for (int i = 0; i < 8; ++i) {
-                                    ggml_backend_tensor_get(t, &w[i], size_t(r)*t->nb[2] + size_t(i)*t->nb[1], sizeof(float));
-                                }
-                                LLAMA_LOG_INFO("HX45 %s layer=%d epoch=%llu row=%lld values=%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g,%.8g\n",
-                                    kind, ol, epoch, r, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-                            }
-                        }
-                    } else if (t->type == GGML_TYPE_I32 && t->ne[0] == 8 && t->ne[1] > 0 && t->ne[1] <= 2 && t->ne[2] == 1 && t->ne[3] == 1) {
-                        const long long tokens = (long long) t->ne[1];
-                        for (long long r = 0; r < tokens; ++r) {
-                            int32_t v[8]{};
-                            for (int i = 0; i < 8; ++i) {
-                                ggml_backend_tensor_get(t, &v[i], size_t(r)*t->nb[1] + size_t(i)*t->nb[0], sizeof(int32_t));
-                            }
-                            LLAMA_LOG_INFO("HX45 oracle_%s layer=%d epoch=%llu row=%lld values=%d,%d,%d,%d,%d,%d,%d,%d\n",
-                                kind, ol, epoch, r, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
-                        }
-                    }
-                }
-            }
-        }
         // HX40 TOP (07 §5.2) : capture les 8 experts produits par le routeur avant leur
         // lecture par MoE. Actif uniquement si HEXORA_TRACE_TOP8=1 et Qwen4exp.
         if (t && ctx && ctx->trace_q40 && ctx->step) {
@@ -3045,10 +3004,8 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
     stream_cb_ctx.trace_q40 = step && model.arch == LLM_ARCH_QWEN4EXP &&
         stream_cb_ctx.limit > 0 && flag40 && std::strcmp(flag40, "1") == 0 &&
         (!active_cb || active_cb == q4_target_split_fence);
-    const char * oracle_trace_env = std::getenv("HEXORA_ORACLE_TRACE");
-    const bool oracle_trace = oracle_trace_env && std::strcmp(oracle_trace_env, "1") == 0;
     kv_stream_hook_guard stream_guard;
-    if (streaming || (step && active_cb) || stream_cb_ctx.trace_q40 || oracle_trace) {
+    if (streaming || (step && active_cb) || stream_cb_ctx.trace_q40) {
         stream_guard.install(sched.get(), stream_cb_ctx.kv, kv_stream_eval_cb, &stream_cb_ctx, active_cb, active_cb_ud);
     } else if (q4_fence_override) {
         ggml_backend_sched_set_eval_callback(sched.get(), active_cb, active_cb_ud);
