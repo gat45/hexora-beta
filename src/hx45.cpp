@@ -109,9 +109,10 @@ struct API {
 }
 namespace hx45 {
 // Adreno 840 : clReleaseMemObject sur un cl_mem importe DMA-BUF corrompt le
-// processus (SIGSEGV differe apres generation). On importe une seule fois par
-// identite de buffer (dev, ino, taille) et on garde le cl_mem jusqu'a la fin du
-// processus ; seuls les buffers temporaires sont liberes a chaque appel.
+// processus (SIGSEGV differe apres generation). Pour le shadow HX45 uniquement,
+// on importe une fois par identite de buffer et on garde cl_mem + fd duplique
+// (le fd empeche la reutilisation de l'inode/du backing) ; les buffers
+// temporaires sont liberes a chaque appel. HX47 garde son propre cycle de vie.
 struct ImportKey {
     dev_t dev; ino_t ino; off_t size; uint64_t bytes;
     bool operator<(const ImportKey& o) const {
@@ -121,45 +122,67 @@ struct ImportKey {
         return bytes<o.bytes;
     }
 };
+struct CachedImport { cl_mem mem=nullptr; int keepfd=-1; };
 static std::mutex g_import_mutex;
-static std::map<ImportKey,cl_mem> g_imports;
+static std::map<ImportKey,CachedImport> g_imports;
 struct Job {
     API &api;
+    bool cache_imports=true;
     cl_mem objs[6]{};
     unsigned count=0;
     unsigned imported=0;
     bool held=false;
-    explicit Job(API& a):api(a){}
-    // No unwinding to a scheduler that may recycle a still-owned DMA-BUF.
-    void give_back() noexcept {
-        if(!held)return;
+    bool release_failed=false;
+    explicit Job(API& a,bool cache=true):api(a),cache_imports(cache){}
+    // Ne jamais tuer le processus hote : un echec est remonte a execute() qui
+    // met le shadow en quarantaine (comme les autres erreurs OpenCL).
+    bool give_back() noexcept {
+        if(!held)return !release_failed;
         cl_event ev=nullptr;
-        if(api.release(api.q,imported,objs,0,nullptr,&ev)!=CL_SUCCESS ||
-           !ev || api.clWaitForEvents(1,&ev)!=CL_SUCCESS || api.clFinish(api.q)!=CL_SUCCESS){
-            fprintf(stderr,"HX45 FATAL external ownership unresolved\n");
-            std::abort();
-        }
-        api.clReleaseEvent(ev);held=false;
+        bool ok=api.release(api.q,imported,objs,0,nullptr,&ev)==CL_SUCCESS;
+        if(ok&&!ev)ok=false;
+        if(ok)ok=api.clWaitForEvents(1,&ev)==CL_SUCCESS;
+        if(ok)ok=api.clFinish(api.q)==CL_SUCCESS;
+        if(ev)api.clReleaseEvent(ev);
+        held=false;
+        if(!ok){release_failed=true;fprintf(stderr,"HX45 release failed; shadow quarantined\n");}
+        return ok;
     }
     ~Job(){
         give_back();
-        while(count>imported)api.clReleaseMemObject(objs[--count]);
+        if(cache_imports){
+            while(count>imported)api.clReleaseMemObject(objs[--count]);
+            return;
+        }
+        while(count)api.clReleaseMemObject(objs[--count]);
     }
     cl_mem add(Span s){
         struct stat st{};
         if(fstat(s.fd,&st))throw std::runtime_error("fstat import");
-        int fd=fcntl(s.fd,F_DUPFD_CLOEXEC,3);
-        if(fd<0)throw std::runtime_error("dup fd");
+        if(st.st_ino==0)throw std::runtime_error("import inode 0");
+        if(!cache_imports){
+            int fd=fcntl(s.fd,F_DUPFD_CLOEXEC,3);
+            if(fd<0)throw std::runtime_error("dup fd");
+            const cl_mem_properties props[]={CL_EXTERNAL_MEMORY_HANDLE_DMA_BUF_KHR,cl_mem_properties(fd),0};
+            cl_int rc=0;
+            auto m=api.clCreateBufferWithProperties(api.ctx,props,CL_MEM_READ_ONLY,s.bytes,nullptr,&rc);
+            close(fd);
+            if(!m)throw std::runtime_error("import "+std::to_string(rc));
+            objs[count++]=m;imported=count;return m;
+        }
         const ImportKey key{st.st_dev,st.st_ino,st.st_size,s.bytes};
         std::lock_guard<std::mutex> lock(g_import_mutex);
         auto it=g_imports.find(key);
-        if(it!=g_imports.end()){close(fd);objs[count++]=it->second;imported=count;return it->second;}
+        if(it!=g_imports.end()){objs[count++]=it->second.mem;imported=count;return it->second.mem;}
+        int fd=fcntl(s.fd,F_DUPFD_CLOEXEC,3);
+        if(fd<0)throw std::runtime_error("dup fd");
         const cl_mem_properties props[]={CL_EXTERNAL_MEMORY_HANDLE_DMA_BUF_KHR,cl_mem_properties(fd),0};
         cl_int rc=0;
         auto m=api.clCreateBufferWithProperties(api.ctx,props,CL_MEM_READ_ONLY,s.bytes,nullptr,&rc);
-        close(fd); // le cl_mem importe possede sa reference ; ne pas fuiter le dup fd a chaque callback
-        if(!m)throw std::runtime_error("import "+std::to_string(rc));
-        g_imports.emplace(key,m);
+        if(!m){close(fd);throw std::runtime_error("import "+std::to_string(rc));}
+        // keepfd reste ouvert : il epingle le backing et empeche la reutilisation
+        // de l'inode tant que l'entree de cache existe.
+        g_imports.emplace(key,CachedImport{m,fd});
         objs[count++]=m;imported=count;return m;
     }
     cl_mem tmp(size_t bytes){
@@ -197,10 +220,11 @@ struct Job {
         if(stage==3){memset(y,0,width*4);return;}
         check(api.acquire(api.q,imported,objs,0,nullptr,nullptr));
         held=true;
-        if(stage==4){give_back();memset(y,0,width*4);return;}
+        if(stage==4){give_back();if(release_failed)throw std::runtime_error("external release failed");memset(y,0,width*4);return;}
         launch(api.gate,hidden,w[0],w[1],cl_uint(t.w[0].offset),cl_uint(t.w[1].offset),width,in,act);
         launch(api.down,width,w[2],cl_uint(t.w[2].offset),hidden,act,out);
         give_back();
+        if(release_failed)throw std::runtime_error("external release failed");
         if(stage==5)check(api.clEnqueueReadBuffer(api.q,out,CL_TRUE,0,width*4,y,0,nullptr,nullptr));
         else memset(y,0,width*4);
     }
@@ -274,7 +298,7 @@ struct Device{
         path=w.path;file=open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
         require(file>=0&&!fstat(file,&st)&&S_ISREG(st.st_mode)&&st.st_size==off_t(R)*256,"expert file");
         width=unsigned(w.x.size());hidden=w.hidden;
-        job.reset(new hx45::Job(api));
+        job.reset(new hx45::Job(api,false));
         slab=job->add({fd,N,0});
         in=job->tmp(width*4);act=job->tmp(hidden*8);out=job->tmp(width*8);
         cl_int rc=0;
@@ -286,8 +310,8 @@ std::shared_ptr<Device> create(){return std::make_shared<Device>();}
 Result calculate(Device&d,const Work&w){
     using hx45::check;
     std::lock_guard<std::mutex> guard(d.worker);
-    w.validate();require(!d.failed,"GPU worker quarantined");
-    d.failed=true;
+    w.validate();
+    d.failed=false;
     Result r;r.t0=us();
     if(!d.job)d.init(w);
     require(d.path==w.path&&d.width==w.x.size()&&d.hidden==w.hidden,"model changed");
