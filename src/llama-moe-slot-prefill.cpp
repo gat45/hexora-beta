@@ -933,6 +933,7 @@ void llama_moe_slot_runtime::impl::warm_from_prefill(layer_state & st, int layer
     }
     moe_log("prefill-warm: layer=%d rows=%d rank_first=%d nth=%d experts=%zu copied=%.1fMiB wall=%.3fms",
             layer, rows, (int) rank_first, n_th, placed.size(), mib_of(copied), ms_of(now_ns() - start));
+    trace_cache_snapshot(is_tail_warm ? "PREFILL_TAIL" : "PREFILL", layer, st, graph_epoch, rows, 0);
     if (verify) moe_log("prefill-warm-verify: layer=%d copied=%zu verified=%zu bad=%zu",
             layer, copied, verified, copied - verified);
 }

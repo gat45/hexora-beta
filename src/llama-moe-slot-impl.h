@@ -2399,7 +2399,10 @@ struct llama_moe_slot_runtime::impl {
                                             const decode_phase_b_state * snap);
     void process_record_and_log_layer(
         int layer, layer_state & state, const ggml_tensor * expert_ids, int n_unique,
-        int32_t resident_at_lookup, bool window_mode, bool managed, const install_timing & timing);
+        int32_t resident_at_lookup, bool window_mode, bool managed, const install_timing & timing,
+        const char * phase_name = "UNKNOWN");
+    void trace_cache_snapshot(const char * phase, int layer, layer_state & state,
+                              uint64_t epoch, int rows, int window);
     void process_publish_tail(
         int layer, layer_state & state, const ggml_tensor * lookahead_pred,
         int32_t n_rows, bool window_mode, bool prefill_pf_mode, bool need_ram_cache_warm,

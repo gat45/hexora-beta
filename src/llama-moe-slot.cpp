@@ -6892,9 +6892,45 @@ void llama_moe_slot_runtime::impl::process_lookahead_predictions_core(
     }
 }
 
+void llama_moe_slot_runtime::impl::trace_cache_snapshot(const char * phase, int layer, layer_state & state,
+                                                        uint64_t epoch, int rows, int window) {
+    const char * route_trace = std::getenv("HEXORA_ROUTE_TRACE");
+    if (!route_trace || !*route_trace) return;
+    if (layer < 0 || layer >= 40 || n_expert <= 0 || n_expert > 256) return;
+    uint64_t bits[4] = {0, 0, 0, 0};
+    int resident = 0, pinned = 0, protected_n = 0;
+    for (int e = 0; e < n_expert; ++e) {
+        const bool res = state.manager
+            ? (state.manager->resident_slot(e) >= 0)
+            : (e < (int) state.expert_to_slot.size() && state.expert_to_slot[(size_t) e] >= 0);
+        if (res) {
+            bits[e >> 6] |= (uint64_t) 1 << (e & 63);
+            ++resident;
+        }
+        if (e < (int) state.pinned_experts.size() && state.pinned_experts[(size_t) e]) ++pinned;
+        if (e < (int) state.protected_experts.size() && state.protected_experts[(size_t) e]) ++protected_n;
+    }
+    const int width = state.window_width;
+    int backed = 0;
+    for (int s = 0; s < width && s < (int) state.slot_to_expert.size(); ++s) {
+        if (state.window_slot_backed(s)) ++backed;
+    }
+    static FILE * snap_file = nullptr;
+    if (!snap_file) snap_file = std::fopen(route_trace, "a");
+    if (!snap_file) return;
+    std::fprintf(snap_file, "S %llu %d %s %d %d %d %d %d %d %d %u %016llx%016llx%016llx%016llx\n",
+        (unsigned long long) epoch, layer, phase, rows, window, width, backed, resident,
+        pinned, protected_n, (unsigned) state.k8_missing,
+        (unsigned long long) bits[3], (unsigned long long) bits[2],
+        (unsigned long long) bits[1], (unsigned long long) bits[0]);
+    std::fflush(snap_file);
+    // Keep the file handle open for the process lifetime (single trace path per process).
+}
+
 void llama_moe_slot_runtime::impl::process_record_and_log_layer(
         int layer, layer_state & state, const ggml_tensor * expert_ids, int n_unique,
-        int32_t resident_at_lookup, bool window_mode, bool managed, const install_timing & timing) {
+        int32_t resident_at_lookup, bool window_mode, bool managed, const install_timing & timing,
+        const char * phase_name) {
     const auto & experts = state.scratch_experts;
     const auto & requested = state.scratch_requested;
     auto & pending = state.scratch_pending;
@@ -6935,7 +6971,7 @@ void llama_moe_slot_runtime::impl::process_record_and_log_layer(
         static FILE * trace_file = nullptr;
         if (!trace_file) trace_file = std::fopen(route_trace, "a");
         if (trace_file) {
-            std::fprintf(trace_file, "RT %llu %d %d %d %d", (unsigned long long) graph_epoch, layer, n_tokens, n_used, int(window_mode));
+            std::fprintf(trace_file, "RT2 %llu %d %d %d %d %s", (unsigned long long) graph_epoch, layer, n_tokens, n_used, int(window_mode), phase_name ? phase_name : "UNKNOWN");
             for (int r = 0; r < n_tokens; ++r) {
                 const int32_t * ids = (const int32_t *) ((const char *) expert_ids->data + (size_t) r * expert_ids->nb[1]);
                 for (int k = 0; k < n_used; ++k) std::fprintf(trace_file, " %d", (int) ids[k]);
@@ -6943,6 +6979,7 @@ void llama_moe_slot_runtime::impl::process_record_and_log_layer(
             std::fputc('\n', trace_file);
             std::fflush(trace_file);
         }
+        trace_cache_snapshot(phase_name ? phase_name : "UNKNOWN", layer, state, graph_epoch, n_tokens, int(window_mode));
     }
     const int n_hit = n_unique - n_miss;
     demand_miss_sum.fetch_add((uint64_t) n_miss, std::memory_order_relaxed);
@@ -7315,11 +7352,13 @@ void llama_moe_slot_runtime::process(
     if (const char * route_trace = std::getenv("HEXORA_ROUTE_TRACE"); route_trace && *route_trace && !window_mode && n_rows <= 1024) {
         const int log_rows = (int) n_rows;
         const int log_used = (int) expert_ids->ne[0];
+        const char * phase_name = prefill_split_mode ? "PREFILL_SPLIT" :
+                                  prefill_pf_chained ? "PREFILL_CHAINED" : "PREFILL";
         if (log_rows > 0 && log_used > 0 && experts.size() >= (size_t) log_rows * (size_t) log_used) {
             static FILE * prefill_trace = nullptr;
             if (!prefill_trace) prefill_trace = std::fopen(route_trace, "a");
             if (prefill_trace) {
-                std::fprintf(prefill_trace, "RT %llu %d %d %d 0", (unsigned long long) pimpl->graph_epoch, layer, log_rows, log_used);
+                std::fprintf(prefill_trace, "RT2 %llu %d %d %d 0 %s", (unsigned long long) pimpl->graph_epoch, layer, log_rows, log_used, phase_name);
                 const size_t count = (size_t) log_rows * (size_t) log_used;
                 for (size_t j = 0; j < count; ++j) std::fprintf(prefill_trace, " %d", (int) experts[j]);
                 std::fputc('\n', prefill_trace);
@@ -7559,7 +7598,8 @@ void llama_moe_slot_runtime::process(
         pimpl->process_lookahead_predictions(layer, state, lookahead_pred, eff_pf_depth, n_rows, trace_context);
     }
     pimpl->process_record_and_log_layer(layer, state, expert_ids, n_unique, resident_at_lookup,
-                                        window_mode, managed, timing);
+                                        window_mode, managed, timing,
+                                        window_mode ? (n_rows == 1 ? "DECODE" : "VERIFY") : "BANK");
 #ifdef HX47_ENABLED
     // Never send negative IDs to the slot manager. Only the private mapping
     // passed to hx47_launch carries the omissions.
@@ -7851,7 +7891,8 @@ void llama_moe_slot_runtime::process_decode_phase_a(
             pimpl->process_lookahead_predictions(layer, state, lookahead_pred, eff_pf_depth, n_rows, trace_context);
         }
         pimpl->process_record_and_log_layer(layer, state, expert_ids, n_unique, resident_at_lookup,
-                                            /*window_mode=*/true, managed, timing);
+                                            /*window_mode=*/true, managed, timing,
+                                            n_rows == 1 ? "DECODE" : "VERIFY");
         safe_slots.commit(slots);
         phase_a_guard.commit();
         process_lock.complete();
@@ -8160,7 +8201,8 @@ void llama_moe_slot_runtime::process_decode_phase_b(int layer, ggml_tensor * ids
         pimpl->process_accumulate_pending_runs(state);
     }
     pimpl->process_record_and_log_layer(layer, state, ids_b, ds.n_unique, ds.resident_at_lookup,
-                                        /*window_mode=*/true, ds.managed, ds.timing);
+                                        /*window_mode=*/true, ds.managed, ds.timing,
+                                        ds.n_rows == 1 ? "DECODE" : "VERIFY");
     const int64_t twr0 = prof ? now_ns() : 0;
     if (prof) {
         pimpl->decode_split_prof.b_finish_ns += twr0 - tf0;
