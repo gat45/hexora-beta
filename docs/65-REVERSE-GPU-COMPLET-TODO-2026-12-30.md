@@ -60,17 +60,32 @@ Aucun fichier de code modifie dans cette passe (lecture seule).
       pas de cache GPU experts, pas de shadow, pas de DMA-BUF partage Vulkan/HTP.
 - [x] Documenter explicitement les 3 usages Vulkan officiels (dense <50 % budget,
       vision dense Vulkan, APM/Token2Wav Omni) et l'absence d'imagegen Vulkan.
-- [ ] Verifier sur l'APK release les chaines/symbols et joindre les hashes :
+- [x] Verifier sur l'APK release les chaines/symbols et joindre les hashes :
       `libggml-vulkan.so` present, aucun `libggml-opencl.so`, aucun `clCreateContext`
       dans `libmobiinfer.so`/`libstable-diffusion.so` (deja verifie ici).
-- [ ] Mettre a jour les liens Hexora vers le commit qui contient les libs
+      Hashes APK 0.5.15 (`extracted/lib/arm64-v8a`) :
+      - `libggml-vulkan.so` 51 392 296 o sha256 `2f669cac6cd4cf21ec2fe32e719e682dd1352e2360f084916eb8289aec319f1e` (vkCreateInstance=vrai, clCreateContext=faux)
+      - `libggml-hexagon.so` 1 696 176 o sha256 `593a0b254a868110fc282b1b0cb15beae324866e7c4ba3a416f5708db75cb772`
+      - `libmobiinfer.so` 4 192 384 o sha256 `ee7785eea03996df12e1340b0fade695cec7ba2e0f0eee4f6b51e6883eb976ad` (clCreateContext=faux)
+      - `libllama.so` 5 566 976 o sha256 `7d96902984f97944141313b39bb31bb083d3f10cc2b660e126ce797f1a59285d`
+      - `libstable-diffusion.so` 41 937 632 o sha256 `d060c29c0fd41ecc23b3f413a79a3c228333eed72fce0dd33cbc3ae966746a6d` (clCreateContext=faux)
+      - `libimagegen.so` 144 544 o sha256 `1210e0617ebdbd112ac06fdf3fd2c88a61ca47bdd19086aa243f2c2fad4db43e`
+- [x] Mettre a jour les liens Hexora vers le commit qui contient les libs
       (le fork local est `1158fb89`, le push `gat45/Mobiinfer-Fix` a
-      `feat/hx31-moe-telemetry`).
+      `feat/hx31-moe-telemetry`). Liens docs corriges vers `1158fb89` /
+      branche `fix/bugs-harnais-20261230`.
 
 ### P0 - Harnais Hexora (GPU/outils)
-- [ ] Corriger le libelle UI/telemetrie "OpenCL/GPU" pour distinguer
+- [x] Corriger le libelle UI/telemetrie "OpenCL/GPU" pour distinguer
       **Vulkan** (officiel) vs **OpenCL HX39** (Hexora) ; ne pas annoncer
       "GPU actif" quand seul `HX39` fait `enumerate`.
+      Ajoute dans `/qwen/telemetry` un objet `gpu` :
+      `label` (`HTP seul (Vulkan officiel non cable)`, `OpenCL HX39 enumere
+      seulement...`, `OpenCL HX39 experimental (HX45=...)`),
+      `official_mobiiinfer_vulkan_wired=false`, `hx39_opencl_enabled`,
+      `opencl_compute_active`, `hx45_mode`.
+      `/api/engines` ajoute ce label au detail Qwen4 (et le premier
+      avertissement eventuel).
 - [x] Ajouter un mode explicite de test **restricted HTP seul** (les variables
       de restriction HX45 sont deja reproduites dans `tools/gpu_matrix_test.py`) et
       garder `control` sans aucune variable `HEXORA_*`.
@@ -90,9 +105,11 @@ Aucun fichier de code modifie dans cette passe (lecture seule).
       `stale_debug_props=[]`, `debug_env.properties` supprime, app arretee.
 
 ### P0 - Decision architecture GPU
-- [ ] Garder Qwen4 MoE (Q4_0 actuel) sur **HTP seul + DFlash2** ; ne pas activer
+- [x] Garder Qwen4 MoE (Q4_0 actuel) sur **HTP seul + DFlash2** ; ne pas activer
       HX45 shadow/mix62/serial62 par defaut (mesure 8 runs : control 16,47 vs
       mix62 14,86 tok/s natif, -9,8 % ; shadow -10,9 % ; restrictions seules -1,5 %).
+      Defaut inchange (env HEXORA_OPENCL/HX45 unset a chaque load) + label
+      `HTP seul (Vulkan officiel non cable)` et avertissement si mode GPU experimental.
 - [ ] Si objectif = gain MoE par GPU : prototyper la voie **mega-graphe OpenCL
       GPU-first** (cf. campagnes Marco-Nano +40 %) ou etendre HX47 (toutes couches,
       rows 1..6, sans pread duplique) ; precondition : microbench GPU/expert vs
@@ -102,15 +119,23 @@ Aucun fichier de code modifie dans cette passe (lecture seule).
       `android-app/app/src/main/jniLibs` du harnais) et garder HTP pour Qwen4.
 
 ### P1 - Mesures / validations
-- [ ] Reproduire la sonde officielle `probe_vulkan` (RMS_NORM + MUL_MAT Q4_K)
+- [x] Reproduire la sonde officielle `probe_vulkan` (RMS_NORM + MUL_MAT Q4_K)
       sur CPH2747 pour connaitre l'etat reel du chemin Vulkan.
+      Build source officielle v0.5.16 : RMS_NORM 21/21 OK, MUL_MAT Q4_K 32/32 OK,
+      MUL_MAT_ID Q4_0 73/73 OK. Voir docs/66 + artefacts p1_vulkan_*.
 - [ ] Mesurer `libggml-vulkan.so` seul sur un petit modele dense Q4_0/Q4_K pour
-      obtenir un debit GPU de reference (aucun chiffre actuel).
+      obtenir un debit GPU de reference (aucun chiffre actuel). Partiel : perf
+      op-level MUL_MAT Q4_0 mesuree (239 GFLOPS n=1, 2,30 TFLOPS n=512) mais
+      pas de modele dense complet (aucun petit GGUF local).
 - [ ] Mesurer une concurrence reelle Vulkan (Omni/vision) + HTP (Qwen4) :
-      RAM, temperature, contention DDR/UFS, latence Omni.
-- [ ] Verifier que les optimisations disque (O_DIRECT, prefetch, chunk paging)
+      RAM, temperature, contention DDR/UFS, latence Omni. Partiel : charge
+      Vulkan MUL_MAT Q4_0 + Qwen4 HTP mesuree en ABBA (docs/66) -> ralentit
+      HTP de 16,6 % en chaud ; pas de test Omni/vision ni frequencies DDR.
+- [x] Verifier que les optimisations disque (O_DIRECT, prefetch, chunk paging)
       restent actives quand un mode GPU est choisi ; documenter les conflits
       HX47 (`!prefetch_slots`, `!lookahead.enabled`, `st.global_slots` etc.).
+      Voir docs/66 section 3 : HX47 desactive les pools/stage2/overlap/prefetch
+      et utilise un pread bufferise sans O_DIRECT vers son slab rpcmem.
 
 ### P2 - Documentation / publication
 - [ ] Completer le rapport reverse 0.5.15 avec ce tableau et les chemins exacts.

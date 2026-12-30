@@ -618,6 +618,7 @@ object QwenEngineHost {
         o.put("generation", generation)
         o.put("debug_env_warnings", JSONArray(debugEnvWarnings))
         o.put("stale_debug_props", JSONArray(staleDebugProps))
+        o.put("gpu", gpuStatusJson())
         if (e == null) return o.toString()
         o.put("moe_stats", runCatching { e.nativeMoeStats() }.getOrNull() ?: JSONObject.NULL)
         o.put("perf_stats", runCatching { e.readPerformanceStatsNative()?.toList() }.getOrNull() ?: JSONObject.NULL)
@@ -764,6 +765,24 @@ object QwenEngineHost {
             Log.d(TAG, "lecture getprop debug.mobiinfer.* impossible: ${t.message}")
         }
         return out.sorted()
+    }
+
+    /** Etat GPU explicite : distingue Vulkan officiel (non cable ici) et OpenCL HX39 (enumere/experimental). */
+    private fun gpuStatusJson(): JSONObject {
+        val opencl = System.getenv("HEXORA_OPENCL").orEmpty() == "1"
+        val hx45 = System.getenv("HEXORA_HX45").orEmpty()
+        val compute = opencl && (hx45 == "shadow" || hx45 == "mix62" || hx45 == "serial62")
+        val label = when {
+            compute -> "OpenCL HX39 experimental (HX45=$hx45)"
+            opencl -> "OpenCL HX39 enumere seulement (aucun calcul GPU)"
+            else -> "HTP seul (Vulkan officiel non cable)"
+        }
+        return JSONObject()
+            .put("label", label)
+            .put("official_mobiiinfer_vulkan_wired", false)
+            .put("hx39_opencl_enabled", opencl)
+            .put("opencl_compute_active", compute)
+            .put("hx45_mode", hx45)
     }
 
     /** Avertit si HEXORA_OPENCL est actif sans mode clair ou si HX45=control est pris pour un controle. */

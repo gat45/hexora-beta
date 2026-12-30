@@ -258,6 +258,18 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     }
     const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
     const bridgeH = () => (process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {});
+    try {
+      const r = await fetch(`${bridge}/qwen/telemetry`, { headers: bridgeH(), signal: AbortSignal.timeout(1200) });
+      if (r.ok) {
+        const tel = await r.json();
+        const gpuLabel = tel?.gpu?.label;
+        const q = engines.find((e) => e.key === 'qwen4');
+        if (q && gpuLabel) q.detail = `${q.detail} — GPU: ${gpuLabel}`;
+        if (q && Array.isArray(tel?.debug_env_warnings) && tel.debug_env_warnings.length) {
+          q.detail += ` — ${tel.debug_env_warnings[0]}`;
+        }
+      }
+    } catch { /* pont ou telemetry indisponible : pas bloquant */ }
     for (const [key, label, bridgePath] of [
       ['aicore', 'AICore / Gemini Nano', '/aicore/status'],
       ['aiunit', 'AI Unit (com.oplus.aiunit)', '/aiunit/status'],
