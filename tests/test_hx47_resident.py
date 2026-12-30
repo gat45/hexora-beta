@@ -24,6 +24,18 @@ class Resident(unittest.TestCase):
             p.write_text(text)
             data=audit(p)
             self.assertEqual((data['compared'],data['fallback'],data['layers_with_hits']),(80,40,40))
+            # Second row needs every ID omitted by the first row.
+            self.assertEqual(data['potential_unique_reduction'],0)
+            changed=text.replace('ROUTE 0 1 0:0:3f800000 1:1:3f800000 2:2:3f800000 3:3:3f800000',
+                                 'ROUTE 0 1 0:0:3f800000 1:1:3f800000 2:2:3f800000 9:9:3f800000')
+            p.write_text(changed)
+            oracle=audit(p)
+            self.assertEqual(oracle['potential_unique_reduction'],1)
+            self.assertEqual(oracle['htp_unique_planned'],oracle['htp_unique_before'])
+            routed=changed.replace('HX47T1 7 ','HX47T1 6 ').replace('arm=7 ','arm=6 ')
+            p.write_text(''.join(line for line in routed.splitlines(True) if not line.startswith('HX47R ')))
+            armed=audit(p)
+            self.assertEqual(armed['htp_unique_planned'],armed['htp_unique_before']-1)
             for broken in [text[:-7],text.replace('id=3 ','id=2 ',1),
                            text.replace('hits=2','hits=1',1),text.replace('a=3 b=7','a=3 b=3',1)]:
                 p.write_text(broken)
