@@ -1789,6 +1789,12 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     const bool hx45_serial = qwen4 && hx39::enabled("HEXORA_OPENCL") && (hx45_mode == "shadow" || hx45_mode == "mix62" || hx45_mode == "serial62");
     if (hx45_serial) {
         shared_pf_dec_pool_on = false;
+        // Le shadow HX45 exige la fenetre exclusive (pas de prefill_pf actif) ;
+        // HX47 serial62/mix62 n'en a pas besoin et garde le prefill optimise.
+        if (hx45_mode == "shadow") {
+            cfg_prefill_prefetch = 0;
+            cfg_prefill_split = 0;
+        }
         for (const char * k : { "LLAMA_MOE_GLOBAL_POOL", "LLAMA_MOE_CHUNK_POOL_SHARE_SLOTS",
                 "LLAMA_MOE_GLOBAL_SPARE_SLOTS", "LLAMA_MOE_MATMUL_SPLIT",
                 "LLAMA_MOE_DSP_SLOT_MAP_STAGE2", "LLAMA_MOE_DECODE_SPLIT_OVERLAP" }) {
