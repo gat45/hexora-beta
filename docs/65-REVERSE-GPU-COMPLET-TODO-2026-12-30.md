@@ -55,10 +55,10 @@ Aucun fichier de code modifie dans cette passe (lecture seule).
 ## 4. TODO (ordre propose)
 
 ### P0 - Reverse / verite documentaire
-- [ ] Mettre a jour le tableau comparatif Hexora/OEM : officiel = **Vulkan**
+- [x] Mettre a jour le tableau comparatif Hexora/OEM : officiel = **Vulkan**
       (pas OpenCL), Qwen4 MoE = **HTP0/HTP1 uniquement**, pas de split GPU,
       pas de cache GPU experts, pas de shadow, pas de DMA-BUF partage Vulkan/HTP.
-- [ ] Documenter explicitement les 3 usages Vulkan officiels (dense <50 % budget,
+- [x] Documenter explicitement les 3 usages Vulkan officiels (dense <50 % budget,
       vision dense Vulkan, APM/Token2Wav Omni) et l'absence d'imagegen Vulkan.
 - [ ] Verifier sur l'APK release les chaines/symbols et joindre les hashes :
       `libggml-vulkan.so` present, aucun `libggml-opencl.so`, aucun `clCreateContext`
@@ -71,15 +71,19 @@ Aucun fichier de code modifie dans cette passe (lecture seule).
 - [ ] Corriger le libelle UI/telemetrie "OpenCL/GPU" pour distinguer
       **Vulkan** (officiel) vs **OpenCL HX39** (Hexora) ; ne pas annoncer
       "GPU actif" quand seul `HX39` fait `enumerate`.
-- [ ] Ajouter un mode explicite de test **restricted HTP seul** (les variables
+- [x] Ajouter un mode explicite de test **restricted HTP seul** (les variables
       de restriction HX45 sont deja reproduites dans `tools/gpu_matrix_test.py`) et
       garder `control` sans aucune variable `HEXORA_*`.
-- [ ] Documenter que `HEXORA_HX45=control` avec `HEXORA_OPENCL=1` declenche
+- [x] Documenter que `HEXORA_HX45=control` avec `HEXORA_OPENCL=1` declenche
       encore `vpref=0` au resize (`moe_runtime.cpp:2693-2702`) : ne pas l'utiliser
       comme controle "GPU inactif propre".
-- [ ] Ajouter au harnais un check qui refuse/alerte si `HEXORA_OPENCL=1` est
+- [x] Ajouter au harnais un check qui refuse/alerte si `HEXORA_OPENCL=1` est
       pose sans `HEXORA_HX45` (ou hors mode explicite) et si `debug.mobiinfer.*`
       stale est present (`draft_p_min`, `cache_slots`, etc.).
+      Implemente dans `QwenEngineHost.validateGpuDebugEnv()` :
+      avertissements logcat `HexoraQwen: debug config ...` +
+      `debug_env_warnings` et `stale_debug_props` dans `/qwen/telemetry`.
+      Verifie sur CPH2747 (APK installe, moteur pret, warnings=[] / stale=[]).
 
 ### P0 - Decision architecture GPU
 - [ ] Garder Qwen4 MoE (Q4_0 actuel) sur **HTP seul + DFlash2** ; ne pas activer

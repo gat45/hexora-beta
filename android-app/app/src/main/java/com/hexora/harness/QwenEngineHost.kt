@@ -2,6 +2,7 @@ package com.hexora.harness
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -70,6 +71,9 @@ object QwenEngineHost {
     }
     private var visionInFlight: VisionLoad? = null
     @Volatile private var localApiKey: String = ""
+    // Diagnostic P0 : configurations GPU ambigues et proprietes debug.mobiinfer.* stale.
+    @Volatile private var debugEnvWarnings: List<String> = emptyList()
+    @Volatile private var staleDebugProps: List<String> = emptyList()
 
     /** Cle API locale Qwen (par processus, partagee avec le backend via fichier prive). */
     fun currentLocalApiKey(): String = localApiKey
@@ -612,6 +616,8 @@ object QwenEngineHost {
         o.put("engine_loaded", e != null)
         o.put("vision_loaded", synchronized(lock) { visionLoadedGeneration == engineGeneration && engineGeneration >= 0 })
         o.put("generation", generation)
+        o.put("debug_env_warnings", JSONArray(debugEnvWarnings))
+        o.put("stale_debug_props", JSONArray(staleDebugProps))
         if (e == null) return o.toString()
         o.put("moe_stats", runCatching { e.nativeMoeStats() }.getOrNull() ?: JSONObject.NULL)
         o.put("perf_stats", runCatching { e.readPerformanceStatsNative()?.toList() }.getOrNull() ?: JSONObject.NULL)
@@ -738,6 +744,49 @@ object QwenEngineHost {
         return out.toString()
     }
 
+    /** Lit les props systeme debug.mobiinfer.* non vides (stale apres un sweep). */
+    private fun readStaleDebugProps(): List<String> {
+        val out = mutableListOf<String>()
+        try {
+            val p = ProcessBuilder("/system/bin/getprop").redirectErrorStream(true).start()
+            p.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    if (!line.startsWith("[debug.mobiinfer.")) continue
+                    val close = line.indexOf("]: [")
+                    if (close <= 1) continue
+                    val key = line.substring(1, close)
+                    val value = line.substring(close + 4).removeSuffix("]")
+                    if (value.isNotEmpty()) out.add("$key=$value")
+                }
+            }
+            runCatching { p.waitFor(1, java.util.concurrent.TimeUnit.SECONDS) }
+        } catch (t: Throwable) {
+            Log.d(TAG, "lecture getprop debug.mobiinfer.* impossible: ${t.message}")
+        }
+        return out.sorted()
+    }
+
+    /** Avertit si HEXORA_OPENCL est actif sans mode clair ou si HX45=control est pris pour un controle. */
+    private fun validateGpuDebugEnv() {
+        val warnings = mutableListOf<String>()
+        val opencl = System.getenv("HEXORA_OPENCL").orEmpty()
+        val hx45 = System.getenv("HEXORA_HX45").orEmpty()
+        if (opencl == "1") {
+            when (hx45) {
+                "" -> warnings.add("HEXORA_OPENCL=1 sans HEXORA_HX45 : HX39 enumere OpenCL seulement, aucun calcul GPU")
+                "control" -> warnings.add("HEXORA_OPENCL=1 + HEXORA_HX45=control : aucun calcul GPU et vpref=0 au resize (pas un controle propre)")
+                "shadow", "mix62", "serial62" -> warnings.add("HEXORA_HX45=$hx45 : mode GPU experimental ; shared_pf/stage2/overlap/prefetch desactives (comparer a restricted)")
+                else -> warnings.add("HEXORA_HX45=$hx45 inconnu de Hexora (aucun mode GPU actif)")
+            }
+        }
+        debugEnvWarnings = warnings
+        for (w in warnings) Log.w(TAG, "debug config: $w")
+        val stale = readStaleDebugProps()
+        staleDebugProps = stale
+        for (s in stale.take(20)) Log.w(TAG, "propriete debug.mobiinfer.* stale: $s")
+        if (stale.size > 20) Log.w(TAG, "proprietes debug.mobiinfer.* stale: +${stale.size - 20} autres")
+    }
+
     /** Fichier prive optionnel files/debug_env.properties (diagnostic uniquement, prefixes bornes). */
     private fun applyDebugEnvFile(context: Context) {
         try {
@@ -794,6 +843,7 @@ object QwenEngineHost {
         android.system.Os.unsetenv("HEXORA_HX39_NO_LOOKAHEAD")
         android.system.Os.unsetenv("HEXORA_HX45")
         applyDebugEnvFile(context)
+        validateGpuDebugEnv()
         var e: com.mobiinfer.demo.LlamaEngine? = null
         var success = false
         // BUG-04 : seul un chargement COMPLET (generation de controle OK) rend un reload ulterieur
