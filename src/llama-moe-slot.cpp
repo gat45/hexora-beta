@@ -6923,6 +6923,12 @@ void llama_moe_slot_runtime::impl::process_record_and_log_layer(
     const int n_tokens = (int) expert_ids->ne[1];
     const int n_used = (int) expert_ids->ne[0];
     const int n_miss = (int) pending.size();
+    if (std::getenv("HEXORA_WARM_PROFILE")) {
+        moe_log("HX47W epoch=%llu layer=%d rows=%d window=%d managed=%d unique=%d miss=%d pending=%d bytes=%llu wall_ns=%lld pread_ns=%lld",
+            (unsigned long long)graph_epoch, layer, n_tokens, int(window_mode), int(managed),
+            n_unique, managed ? n_unique-resident_at_lookup : n_miss, n_miss,
+            (unsigned long long)timing.bytes, (long long)timing.wall_ns, (long long)timing.pread_seg_sum_ns);
+    }
     const int n_hit = n_unique - n_miss;
     demand_miss_sum.fetch_add((uint64_t) n_miss, std::memory_order_relaxed);
     // Count every layer and batch, including multi-token draft verification.
