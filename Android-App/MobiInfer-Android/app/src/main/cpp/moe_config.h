@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "android_env_guard.h"
 #include "hexagon_arch.h"
@@ -149,7 +149,7 @@ struct LayerWindows {
         }
         if (allow_builtin && qwen4_q2k_16g && n_htp == 1 &&
             benchmark_cache_slots == -1 && !config_had_prefetch) {
-            if (is_q4_0) {
+            if (false && is_q4_0) {
                 // Q4_0 inherits the Q2_K shape, rescaled to its actual decode window width.
                 if (cache_slots >= 8) {
                     return scaled_qwen4_layer_windows(cache_slots * 40);
@@ -264,7 +264,7 @@ struct DraftDefaultsInput {
     int  cache_slots = 0;
     int  fallback_draft = 3;
 
-    bool compact_profile() const { return is_q2k_layer || is_q4_0_layer; }
+    bool compact_profile() const { return is_q2k_layer; }
 };
 
 inline int default_hc_group_norm(const DraftDefaultsInput & in) {
@@ -708,3 +708,4 @@ inline int resolve_android_cache_ram_mib(
 }
 
 } // namespace mobiinfer
+

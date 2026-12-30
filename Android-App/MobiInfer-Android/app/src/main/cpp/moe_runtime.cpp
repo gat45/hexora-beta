@@ -1,4 +1,4 @@
-#include "moe_runtime.h"
+﻿#include "moe_runtime.h"
 #include "local_api_status.h"
 #include "local_api_telemetry.h"
 #include "moe_kvsnap.h"
@@ -1786,11 +1786,9 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     // HX45 control and shadow must have identical memory and routing policies.
     const char * hx45_value = std::getenv("HEXORA_HX45");
     const std::string hx45_mode = hx45_value ? hx45_value : "";
-    const bool hx45_serial = qwen4 && hx39::enabled("HEXORA_OPENCL") && (hx45_mode == "shadow" || hx45_mode == "control" || hx45_mode == "mix62" || hx45_mode == "serial62");
+    const bool hx45_serial = qwen4 && hx39::enabled("HEXORA_OPENCL") && (hx45_mode == "shadow" || hx45_mode == "mix62" || hx45_mode == "serial62");
     if (hx45_serial) {
         shared_pf_dec_pool_on = false;
-        cfg_prefill_prefetch = 0;
-        cfg_prefill_split = 0;
         for (const char * k : { "LLAMA_MOE_GLOBAL_POOL", "LLAMA_MOE_CHUNK_POOL_SHARE_SLOTS",
                 "LLAMA_MOE_GLOBAL_SPARE_SLOTS", "LLAMA_MOE_MATMUL_SPLIT", "LLAMA_MOE_DSP_SLOT_FASTPATH",
                 "LLAMA_MOE_DSP_SLOT_MAP_STAGE2", "LLAMA_MOE_DECODE_SPLIT_OVERLAP" }) {
@@ -1845,10 +1843,10 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     const bool is_q2k_layer = mobiinfer::use_q2k_layer_defaults(probe.layer0_bytes, gsq_q3k);
     const bool is_q4_0_layer = qwen4 && probe.is_q4_0_experts &&
         mobiinfer::use_q4_0_layer_defaults(probe.is_q4_0_experts, model);
-    const bool is_compact_qwen4_layer = is_q2k_layer || is_q4_0_layer;
+    const bool is_compact_qwen4_layer = is_q2k_layer;
     const bool is_16g_device = phys_bytes >= 14LL * 1024LL * 1024LL * 1024LL;
     // Q4_0 inherits the same 16 GB compact Qwen4 profile as Q2_K (DFlash + layer-windows).
-    const bool qwen4_q2k_16g = qwen4 && !low_vmem && is_compact_qwen4_layer &&
+    const bool qwen4_q2k_16g = qwen4 && !low_vmem && is_q2k_layer &&
         (memory_budget_mb >= 12000 || (is_16g_device && memory_budget_mb >= 10200));
 
     // Resolve speculative type and draft_n_max so verify_rows enters the memory plan.
@@ -3790,7 +3788,7 @@ void MoeRuntime::setSystemPrompt(const std::string & text) {
 
     // Preload a validated `.kvsnap` right when a fresh conversation sets its
     // system prompt (before the user even finishes typing) so submit() pays
-    // 0 ms disk I/O. On cache miss, do NOT block here — Turn 1 submit() will
+    // 0 ms disk I/O. On cache miss, do NOT block here â€” Turn 1 submit() will
     // prefill and persist atomically.
     if (impl->is_sysprompt_kvsnap_enabled() && impl->kvsnap_store && impl->kvsnap_fresh_conversation &&
         impl->messages.size() == 1 && !text.empty() && !impl->vision_loaded &&
@@ -4239,3 +4237,4 @@ MoeWindowStats MoeRuntime::moeWindowStats() const {
 std::string MoeRuntime::moeWindowStatsJson() const {
     return mobiinfer::moe_window_stats_to_json(moeWindowStats()).dump();
 }
+

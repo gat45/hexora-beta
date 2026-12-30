@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "src/llama-moe-layout.h"
 
@@ -708,7 +708,7 @@ inline MoeMemoryPlan moe_plan_memory(const MoeMemoryProbe & probe) {
     const bool is_q2k_layer = avg_layer_bytes < 300LL * kMiB;
     // Q4_0 (432 MiB/layer) inherits the same compact Q2_K planning profile: wide prefill
     // ubatch/banks and the shared Qwen4 DFlash defaults (the explicit Q4_0 profile).
-    const bool is_compact_qwen4_layer = is_q2k_layer || (probe.is_qwen4 && probe.is_q4_0_experts);
+    const bool is_compact_qwen4_layer = is_q2k_layer;
     const bool high_budget_16g =
         !probe.eager_mmproj &&
         (probe.context_size <= 16384 ||
@@ -1051,3 +1051,4 @@ inline MoeMemoryPlan moe_plan_memory(const MoeMemoryProbe & probe) {
     plan.chunk = chunk;
     return plan;
 }
+
