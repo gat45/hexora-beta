@@ -8513,7 +8513,15 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                     hx47::merge_n((float*)dst->data+8*width*row,
                         (float*)dst->src[0]->data+keep*width*row,result,width,keep);
                 }
-                if(keep==7 || keep==6){
+                if(hx47::cpu_mode()==0 && keep==6 && result.pair.size()==2*width){
+                    moe_log("HX47 cache epoch=%llu capacity=%u slots=%u,%u hits=%u misses=%u evictions=%u bytes=%llu row=%d",
+                        (unsigned long long)p.graph_epoch,hx47::capacity,result.plan.slot[0],result.plan.slot[1],
+                        2-result.plan.misses,result.plan.misses,result.plan.evicted,(unsigned long long)result.bytes,row);
+                    moe_log("HX47 joined layer=0 epoch=%llu gpu_ids=%d,%d pread=%llu gpu_job_us=%lld submit_us=%lld complete_us=%lld htp_window_end_us=%lld wait_us=%lld row=%d rows=%d",
+                        (unsigned long long)p.graph_epoch,ids[row][6],ids[row][7],(unsigned long long)result.bytes,
+                        (long long)(result.finish-result.t0),(long long)result.submit,(long long)result.finish,
+                        (long long)join_us,(long long)(hx47::us()-join_us),row,n);
+                } else {
                     const int id0 = (keep < 8) ? ids[row][keep] : -1;
                     const int id1 = (keep + 1 < 8) ? ids[row][keep+1] : -1;
                     moe_log("HX47 joined_n layer=0 epoch=%llu keep=%u cpu_n=%u cpu_ids=%d,%d pread=%llu job_us=%lld wait_us=%lld row=%d rows=%d",
