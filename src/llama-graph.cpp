@@ -1,4 +1,7 @@
 #include "llama-graph.h"
+#ifdef HX47_ENABLED
+#include "hx47.hpp"
+#endif
 #ifdef HX45_ENABLED
 #include "hx45.hpp"
 #endif
@@ -2052,7 +2055,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             break;
         case llama_moe::route::exec_path::EXEC_PATH_SLOT_MAP:
 #ifdef HX47_ENABLED
-            if (il==0 && (n_tokens==1 || n_tokens==2) && n_expert_used==8 && layer_decode_window &&
+            if ((il==0 || hx47::all_layers()) && (n_tokens==1 || n_tokens==2) && n_expert_used==8 && layer_decode_window &&
                 !has_loras && split_layout && !split_experts && arch!=LLM_ARCH_STEP35 &&
                 gate_exps->type==GGML_TYPE_Q4_0 && up_exps->type==GGML_TYPE_Q4_0 &&
                 down_exps->type==GGML_TYPE_Q4_0) {
@@ -2126,6 +2129,12 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_tensor * up = nullptr;
     ggml_tensor * experts = nullptr;
 
+#ifdef HX47_ENABLED
+    if (hx47_active && hx47::all_layers() && hx47::arm()==hx47::Arm::gpu) {
+        // Keep the slot transaction in the graph, bypass all routed HTP matmuls.
+        experts=selected_experts_mm;
+    } else
+#endif
     if (decode_split_overlap) {
         // Intra-layer decode Hit-DSP || Miss-UFS overlap:
         // Phase A runs full FFN (gate + up fused SLAB_NX, swiglu + down fused SWIGLU_MMID)
