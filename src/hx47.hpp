@@ -119,6 +119,7 @@ struct Result{
     Plan plan{};
     uint64_t bytes=0;
     int64_t t0=0,submit=0,finish=0;
+    float t_gate=0,t_up=0,t_act=0,t_down=0;
 };
 inline void distinct(const Work&w,int gpu){
     auto id=identify(gpu);
@@ -189,6 +190,23 @@ struct BatchFlight {
         auto r=pending.get();
         require(expected==ids&&epoch==gen&&r.size()==ids.size(),"stale GPU batch");
         return r;
+    }
+    // Guaranteed cleanup: consume any outstanding future (success or worker error)
+    // so the next start() never fails on a stale pending task. Used on error,
+    // cancellation, pause/resize and runtime teardown paths before slots are freed.
+    std::exception_ptr drain() noexcept {
+        std::lock_guard<std::mutex> g(lock);
+        std::exception_ptr error;
+        if (pending.valid()) {
+            try {
+                (void) pending.get();
+            } catch (...) {
+                error = std::current_exception();
+            }
+        }
+        expected.clear();
+        epoch = 0;
+        return error;
     }
 };
 inline void merge(float*out,const float*h,const Result&g,size_t width){

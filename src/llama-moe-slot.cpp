@@ -827,6 +827,32 @@ void llama_moe_slot_runtime::impl::resolve_live_union_rows() {
 
 
 llama_moe_slot_runtime::impl::~impl() {
+#ifdef HX47_ENABLED
+    // Must drain before any slot/arena/weight teardown: the worker reads resident
+    // tile pointers until its future completes.
+    if (hx47_job.drain()) {
+        moe_log("HX47 worker drained with error at teardown");
+    }
+    const uint64_t hx_a = hx47_attempted.load(std::memory_order_relaxed);
+    if (hx_a || hx47_launches.load(std::memory_order_relaxed) || hx47_collects.load(std::memory_order_relaxed)) {
+        moe_log("HX47 summary attempted=%llu launches=%llu collects=%llu fallback_80=%llu rows=%llu shape=%llu window=%llu resident_hit=%llu resident_miss=%llu cpu_us=%llu wait_us=%llu gate_us=%llu up_us=%llu act_us=%llu down_us=%llu",
+            (unsigned long long) hx_a,
+            (unsigned long long) hx47_launches.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_collects.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_fallback_80.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_fallback_rows.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_fallback_shape.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_fallback_window.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_resident_hit.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_resident_miss.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_cpu_compute_us.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_join_wait_us.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_gate_us.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_up_us.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_act_us.load(std::memory_order_relaxed),
+            (unsigned long long) hx47_down_us.load(std::memory_order_relaxed));
+    }
+#endif
     abort_all_decode_split();
     prefill_warm_stop();
     prefill_pf_stop();
@@ -8321,13 +8347,20 @@ static hx47::IDs hx47_read_ids(const ggml_tensor *t,int row){
 ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggml_tensor*logical,ggml_tensor*x){
     const int cpu_n=hx47::cpu_mode();
     if(!hx47::mode() && !cpu_n)return nullptr;
+    pimpl->hx47_attempted.fetch_add(1,std::memory_order_relaxed);
     const int64_t rows=logical->ne[1];
-    if(cpu_n && rows!=1)return nullptr; // prototype CPU mix: rows=1 only, HTP 8+0 for verify rows>=2
+    if(cpu_n && rows!=1 && rows!=2){ // CPU mix supports 1 or 2 rows; other shapes fall back to HTP 8+0
+        pimpl->hx47_fallback_80.fetch_add(1,std::memory_order_relaxed);
+        pimpl->hx47_fallback_rows.fetch_add(1,std::memory_order_relaxed);
+        return nullptr;
+    }
     if((rows!=1&&rows!=2)||layer!=0||!uses_layer(layer)||pimpl->n_expert!=256||
        logical->type!=GGML_TYPE_I32||logical->ne[0]!=8||ggml_nelements(logical)!=8*rows||logical->nb[0]!=4||
        (rows==2&&logical->nb[1]<32)||
        x->type!=GGML_TYPE_F32||ggml_nelements(x)!=rows*x->ne[0]||!ggml_is_contiguous(x)||
        x->ne[0]<=0||x->ne[0]>32768||x->ne[0]%32||1048576%x->ne[0]){
+        pimpl->hx47_fallback_80.fetch_add(1,std::memory_order_relaxed);
+        pimpl->hx47_fallback_shape.fetch_add(1,std::memory_order_relaxed);
         moe_log("HX47 keep8 reason=shape");return nullptr;
     }
     auto &st=pimpl->layers.at(layer);
@@ -8337,6 +8370,8 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
        pimpl->chunk_pool_share_slots||st.shared_binding_base||st.dec_tiled.stride!=hx47::R||
        st.dec_pack_order.size()!=3||st.dec_bind_fams.size()!=3||st.dec_bindings.size()!=3||
        pimpl->direct_buft||st.slab_released||st.dec_tiled.path.empty()){
+        pimpl->hx47_fallback_80.fetch_add(1,std::memory_order_relaxed);
+        pimpl->hx47_fallback_window.fetch_add(1,std::memory_order_relaxed);
         moe_log("HX47 keep8 reason=window_or_pack chunk=%d pager=%d pl=%d k8v=%d pf=%d la=%d sd=%d pfs=%d gs=%d share=%d sbb=%d stride=%zu R=%d order=%zu fams=%zu bind=%zu dir=%d slab=%d path=%d",
             int(pimpl->chunk_paging),int(pimpl->pager!=nullptr),int(pimpl->chunk_paging_pl(layer)),
             int(pimpl->k8_view_live(layer)),int(pimpl->prefetch_slots),int(pimpl->lookahead.enabled),
@@ -8349,11 +8384,25 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
     const int keep = cpu_n ? (8 - cpu_n) : 6;
     const int policy = cpu_n ? 100 + cpu_n : hx47::mode();
     moe_log("HX47 graph layer=0 policy=%d split=%d+%d rows=%lld",policy,keep,cpu_n?cpu_n:2,(long long)rows);
-    // Demand all 8 experts so the CPU ranks are loaded and resident for the whole step;
-    // only the first `keep` mapped slots are handed to the HTP matmuls.
-    auto* mapped_all=build_slot_ids_tensor(ctx,logical,layer,false);
-    auto* mapped=ggml_cont(ctx,ggml_view_2d(ctx,mapped_all,keep,rows,mapped_all->nb[1],0));
-    ggml_tensor* args[]={mapped,logical,x};
+    // Historical serial62 path demands only the `keep` HTP experts. In CPU mix
+    // mode demand all 8 so the CPU ranks are loaded and pinned for the whole step;
+    // only the first `keep` mapped slots are handed to the HTP matmuls, and
+    // mapped_all is exposed to the callback to validate the assigned CPU slots.
+    ggml_tensor* demand=nullptr;
+    if(cpu_n){
+        demand=ggml_cont(ctx,logical);
+    } else {
+        demand=ggml_cont(ctx,ggml_view_2d(ctx,logical,keep,rows,logical->nb[1],0));
+    }
+    auto* mapped_all=build_slot_ids_tensor(ctx,demand,layer,false);
+    ggml_tensor* mapped=nullptr;
+    if(cpu_n){
+        mapped=ggml_cont(ctx,ggml_view_2d(ctx,mapped_all,keep,rows,mapped_all->nb[1],0));
+    } else {
+        mapped=mapped_all;
+    }
+    ggml_tensor* args[]={mapped,logical,x,mapped_all};
+    const int n_args=cpu_n?4:3;
     auto op=[](ggml_tensor*dst,int ith,int,void*raw){
         if(ith)return;
         const int keep=(int)dst->ne[0];
@@ -8411,6 +8460,20 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                             int32_t s=st.manager?st.manager->resident_slot(id):st.expert_to_slot.at(id);
                             hx47::require(s>=0&&s<st.window_width&&st.window_slot_backed(s)&&
                                 (st.manager||st.slot_to_expert.at(s)==id),"HXCPU stale resident slot");
+                            // The slot returned by the demand transaction (mapped_all, src[3])
+                            // must match the current resident mapping: distinguishes a missing
+                            // load from a recycle that happened after the demand.
+                            if(dst->src[3]){
+                                auto* assign=dst->src[3];
+                                int32_t a=0;
+                                std::memcpy(&a,(const char*)assign->data+row*assign->nb[1]+r*assign->nb[0],4);
+                                if(a==s){
+                                    p.hx47_resident_hit.fetch_add(1,std::memory_order_relaxed);
+                                } else {
+                                    p.hx47_resident_miss.fetch_add(1,std::memory_order_relaxed);
+                                    hx47::require(false,"HXCPU mapping changed after demand");
+                                }
+                            }
                             for(int q=0;q<r;q++)hx47::require(slots[q]!=s,"HXCPU slot collision");
                             slots[r]=s;
                         }
@@ -8458,16 +8521,19 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                 }
             }
             auto&f=p.hx47_job;
+            // Drain an abandoned pending worker (skipped collect after error/pause)
+            // so it can never block this launch.
+            if(f.drain()) moe_log("HX47 drained abandoned worker layer=%d",u.layer);
             if(cpu_n){
                 f.start(std::move(batch),2,[](const hx47::Work &w){
                     hx47::Result r; r.t0=hx47::us(); r.submit=r.t0;
                     r.pair.resize(size_t(w.cpu_n)*w.x.size());
                     for(unsigned j=0;j<w.cpu_n;j++){
-                        std::vector<float> y(w.x.size());
                         float tg=0,tu=0,ta=0,td=0;
                         hx_cpu::expert_forward(w.cpu[j][0],w.cpu[j][1],w.cpu[j][2],
-                            unsigned(w.x.size()),w.hidden,w.x.data(),y.data(),tg,tu,ta,td);
-                        std::memcpy(r.pair.data()+j*w.x.size(),y.data(),y.size()*sizeof(float));
+                            unsigned(w.x.size()),w.hidden,w.x.data(),
+                            r.pair.data()+j*w.x.size(),tg,tu,ta,td);
+                        r.t_gate+=tg;r.t_up+=tu;r.t_act+=ta;r.t_down+=td;
                     }
                     for(float v:r.pair)hx47::require(std::isfinite(v),"HXCPU nonfinite");
                     r.finish=hx47::us();
@@ -8478,11 +8544,12 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                 auto d=f.device;
                 f.start(std::move(batch),hx47::mode(),[d](const hx47::Work &w){return hx47::calculate(*d,w);});
             }
+            p.hx47_launches.fetch_add(1,std::memory_order_relaxed);
             moe_log("HX47 kick epoch=%llu policy=%d split=%d+%d cpu_n=%d htp_window_start_us=%lld", (unsigned long long)p.graph_epoch,policy,keep,cpu_n?cpu_n:2,cpu_n,(long long)hx47::us());
-        }catch(const std::exception&e){p.record_step_error(u.layer,e.what());}
-        catch(...){p.record_step_error(u.layer,"HX47 kick");}
+        }catch(const std::exception&e){p.hx47_job.drain(); p.record_step_error(u.layer,e.what());}
+        catch(...){p.hx47_job.drain(); p.record_step_error(u.layer,"HX47 kick");}
     };
-    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_I32,keep,rows,1,1,args,3,op,1,&pimpl->userdata.at(layer));
+    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_I32,keep,rows,1,1,args,n_args,op,1,&pimpl->userdata.at(layer));
     out->flags |= GGML_TENSOR_FLAG_COMPUTE;
     return out;
 }
@@ -8499,17 +8566,33 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
         const unsigned keep_in=unsigned(dst->src[0]->ne[1]);
         moe_log("HX47 collect enter layer=%d keep=%u rows=%lld epoch=%llu",u.layer,keep_in,(long long)dst->ne[2],(unsigned long long)p.graph_epoch);
         std::memset(dst->data,0,ggml_nbytes(dst));
-        if(p.has_step_error())return;
+        // On any step error, drain the in-flight worker before returning so the
+        // next launch/step never sees a stale pending future.
+        if(p.has_step_error()){ p.hx47_job.drain(); return; }
         try{
             const int n=int(dst->ne[2]);
             std::vector<hx47::IDs> ids;
             for(int row=0;row<n;row++)ids.push_back(hx47_read_ids(dst->src[1],row));
             auto batch=p.hx47_job.join(ids,p.graph_epoch);
+            p.hx47_collects.fetch_add(1,std::memory_order_relaxed);
+            if(hx47::cpu_mode()!=0){
+                int64_t work_us=0; double g_us=0,u_us=0,a_us=0,d_us=0;
+                for(const auto &r0:batch){
+                    work_us+=std::max<int64_t>(0,r0.finish-r0.t0);
+                    g_us+=r0.t_gate;u_us+=r0.t_up;a_us+=r0.t_act;d_us+=r0.t_down;
+                }
+                p.hx47_cpu_compute_us.fetch_add(uint64_t(work_us),std::memory_order_relaxed);
+                p.hx47_join_wait_us.fetch_add(uint64_t(std::max<int64_t>(0,hx47::us()-join_us)),std::memory_order_relaxed);
+                p.hx47_gate_us.fetch_add(uint64_t(g_us),std::memory_order_relaxed);
+                p.hx47_up_us.fetch_add(uint64_t(u_us),std::memory_order_relaxed);
+                p.hx47_act_us.fetch_add(uint64_t(a_us),std::memory_order_relaxed);
+                p.hx47_down_us.fetch_add(uint64_t(d_us),std::memory_order_relaxed);
+            }
             const size_t width=dst->ne[0];
             const unsigned keep=unsigned(dst->src[0]->ne[1]);
             for(int row=0;row<n;row++){
                 auto &result=batch[row];
-                if(keep==6 && result.pair.size()==2*width){
+                if(hx47::cpu_mode()==0 && keep==6 && result.pair.size()==2*width){
                     hx47::merge((float*)dst->data+8*width*row,
                         (float*)dst->src[0]->data+6*width*row,result,width);
                 } else {
@@ -8533,8 +8616,8 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                         (long long)(hx47::us()-join_us),row,n);
                 }
             }
-        }catch(const std::exception&e){p.record_step_error(u.layer,e.what());}
-        catch(...){p.record_step_error(u.layer,"HX47 join");}
+        }catch(const std::exception&e){p.hx47_job.drain(); p.record_step_error(u.layer,e.what());}
+        catch(...){p.hx47_job.drain(); p.record_step_error(u.layer,"HX47 join");}
     };
     ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_F32,h->ne[0],8,h->ne[2],1,args,2,op,1,&pimpl->userdata.at(layer));
     out->flags |= GGML_TENSOR_FLAG_COMPUTE;

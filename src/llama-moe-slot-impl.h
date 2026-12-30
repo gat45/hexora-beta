@@ -898,6 +898,23 @@ struct moe_window_arena {
 struct llama_moe_slot_runtime::impl {
 #ifdef HX47_ENABLED
     hx47::BatchFlight hx47_job;
+    // HX47 counters (independent of logcat). Fallback reasons are counted at
+    // every early return of hx47_launch().
+    std::atomic<uint64_t> hx47_attempted{0};
+    std::atomic<uint64_t> hx47_fallback_80{0};
+    std::atomic<uint64_t> hx47_fallback_rows{0};
+    std::atomic<uint64_t> hx47_fallback_shape{0};
+    std::atomic<uint64_t> hx47_fallback_window{0};
+    std::atomic<uint64_t> hx47_launches{0};
+    std::atomic<uint64_t> hx47_collects{0};
+    std::atomic<uint64_t> hx47_resident_hit{0};
+    std::atomic<uint64_t> hx47_resident_miss{0};
+    std::atomic<uint64_t> hx47_cpu_compute_us{0};
+    std::atomic<uint64_t> hx47_join_wait_us{0};
+    std::atomic<uint64_t> hx47_gate_us{0};
+    std::atomic<uint64_t> hx47_up_us{0};
+    std::atomic<uint64_t> hx47_act_us{0};
+    std::atomic<uint64_t> hx47_down_us{0};
 #endif
     using moe_io_pool = llama_moe_detail::moe_io_pool;
     using moe_handoff_trace = llama_moe_detail::moe_handoff_trace;

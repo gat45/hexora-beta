@@ -1,6 +1,7 @@
 #pragma once
 // Experimental CPU-side Q4_0 tiled expert compute for CPU+HTP mix prototypes.
 // Reads only caller-supplied resident tile pointers; no file I/O, no weight copy.
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,11 @@
 #include <vector>
 
 namespace hx_cpu {
+
+inline int64_t now_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 inline float dot_tile(const unsigned char * p, unsigned rows, unsigned cols,
                       unsigned r, const float * x) {
@@ -36,24 +42,42 @@ inline float dot_tile(const unsigned char * p, unsigned rows, unsigned cols,
 }
 
 // gate/up: rows=hidden, cols=width. down: rows=width, cols=hidden.
+// Scratch buffers are thread-local and grown once to avoid per-expert heap churn.
 inline void expert_forward(const unsigned char * gate, const unsigned char * up,
                            const unsigned char * down, unsigned width, unsigned hidden,
                            const float * x, float * out,
                            float & t_gate, float & t_up, float & t_act, float & t_down) {
-    (void)t_gate; (void)t_up; (void)t_act; (void)t_down;
     if (!gate || !up || !down || !x || !out || !width || !hidden ||
         (width % 32) || (hidden % 32) || width * hidden != 1048576u) {
         throw std::invalid_argument("hx_cpu expert geometry");
     }
-    std::vector<float> tmp(hidden);
+    static thread_local std::vector<float> g;
+    static thread_local std::vector<float> u;
+    if (g.size() < hidden) g.resize(hidden);
+    if (u.size() < hidden) u.resize(hidden);
+
+    const int64_t t0 = now_us();
     for (unsigned i = 0; i < hidden; ++i) {
-        float g = dot_tile(gate, hidden, width, i, x);
-        float u = dot_tile(up, hidden, width, i, x);
-        tmp[i] = (g / (1.0f + std::exp(-g))) * u;
+        g[i] = dot_tile(gate, hidden, width, i, x);
     }
+    const int64_t t1 = now_us();
+    for (unsigned i = 0; i < hidden; ++i) {
+        u[i] = dot_tile(up, hidden, width, i, x);
+    }
+    const int64_t t2 = now_us();
+    for (unsigned i = 0; i < hidden; ++i) {
+        const float gv = g[i];
+        g[i] = (gv / (1.0f + std::exp(-gv))) * u[i];
+    }
+    const int64_t t3 = now_us();
     for (unsigned i = 0; i < width; ++i) {
-        out[i] = dot_tile(down, width, hidden, i, tmp.data());
+        out[i] = dot_tile(down, width, hidden, i, g.data());
     }
+    const int64_t t4 = now_us();
+    t_gate = float(t1 - t0);
+    t_up   = float(t2 - t1);
+    t_act  = float(t3 - t2);
+    t_down = float(t4 - t3);
 }
 
 } // namespace hx_cpu
