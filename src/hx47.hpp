@@ -63,6 +63,16 @@ inline Arm arm() {
 }
 inline bool full_gpu(Arm a){return a==Arm::gpu || a==Arm::oracle;}
 inline bool all_layers(){return arm()!=Arm::off && mode()!=0 && !cpu_mode();}
+inline bool stages(){
+    static const char *s=std::getenv("HEXORA_HX47_STAGES");
+    static const bool enabled=s && !std::strcmp(s,"1");
+    return all_layers() && arm()==Arm::oracle && enabled;
+}
+inline bool q8_oracle(){
+    static const char *s=std::getenv("HEXORA_HX47_Q8");
+    static const bool enabled=s && !std::strcmp(s,"1");
+    return all_layers() && arm()==Arm::oracle && enabled;
+}
 // The last Qwen4 MoE can see only the selected outputs of a larger
 // prefill. Never infer decode eligibility from the local tensor alone.
 // For a full sweep reject a projected final layer before opening layer 0.
@@ -172,6 +182,7 @@ struct Cache {
 };
 struct Result{
     std::vector<float> pair;
+    std::vector<float> intermediate;
     Plan plan{};
     uint64_t bytes=0,kernel_ns=0,hits=0,cross=0,evictions=0;
     int64_t t0=0,submit=0,finish=0;
@@ -209,6 +220,7 @@ template<class Kernel> Result run_gpu(const Work &w, bool all, Kernel kernel){
         out.bytes+=p.bytes;
         out.kernel_ns+=p.kernel_ns;
         out.hits+=p.hits;out.cross+=p.cross;out.evictions+=p.evictions;
+        out.intermediate.insert(out.intermediate.end(),p.intermediate.begin(),p.intermediate.end());
         out.pair.insert(out.pair.end(),p.pair.begin(),p.pair.end());
     }
     return out;
