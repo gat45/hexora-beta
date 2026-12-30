@@ -7153,7 +7153,10 @@ void llama_moe_slot_runtime::process(
         const ggml_tensor * expert_ids,
         ggml_tensor * slot_ids,
         bool deferred,
-        const ggml_tensor * lookahead_pred) {
+        const ggml_tensor * lookahead_pred, bool resident_demand) {
+#ifndef HX47_ENABLED
+    GGML_UNUSED(resident_demand);
+#endif
     // PR: 解码进行中禁止窗口释放/恢复；ensure_unparked 已在下方的安全写之后调用。
     struct active_guard {
         std::atomic<int> & a;
@@ -7362,6 +7365,37 @@ void llama_moe_slot_runtime::process(
     } else if (pimpl->shared_bank && !window_mode) {
         pimpl->process_clear_shared_decode(state, n_rows);
     }
+#ifdef HX47_ENABLED
+    hx47::Demand gpu_demand;
+    if(resident_demand){
+        hx47::require(window_mode && !shared_decode && !deferred && !lookahead_step &&
+                      !prefill_split_mode && !prefill_pf_chained && !state.slab_released &&
+                      (n_rows==1 || n_rows==2) && expert_ids->ne[0]==8 &&
+                      count==size_t(8*n_rows),"HX47 invalid resident demand");
+        // The original router IDs have already been observed by layer zero.
+        // Query the same device as launch before building any HTP request.
+        std::vector<hx47::Work> rows(n_rows);
+        for(int row=0;row<n_rows;++row){
+            auto &w=rows[row];
+            w.layer=layer;
+            for(int r=0;r<8;++r){
+                int id=experts[8*row+r];
+                hx47::require(id>=0 && id<256,"HX47 demand id");
+                w.ids[r]=id;
+                int pos=state.expert_to_pos.at(id);
+                hx47::require(pos>=0 && pos<256,"HX47 demand position");
+                w.all_pos[r]=pos;
+                if(auto idx=state.dec_tiled.index){
+                    w.indexed=true;
+                    w.all_crc[r]=idx->checksums.at(pos);
+                }
+            }
+        }
+        auto device=pimpl->hx47_job.device;
+        if(device)hx47::plan_resident(*device,rows);
+        gpu_demand=hx47::filter_demand(experts,rows);
+    }
+#endif
     if (window_mode && decode) {
         pimpl->process_record_window_miss(state);
     }
@@ -7448,6 +7482,14 @@ void llama_moe_slot_runtime::process(
     if (managed && (pimpl->io_budget || pimpl->handoff_trace.enabled())) {
         io_needed_count = pimpl->process_prepare_install_budget(layer, state, trace_context, needed_trace);
     }
+#ifdef HX47_ENABLED
+    if(resident_demand){
+        hx47::require(unsigned(n_unique)==gpu_demand.unique_after,"HX47 demand union");
+        moe_log("HX47M epoch=%llu layer=%d rows=%d mask=%u before=%u after=%u pending=%zu",
+            (unsigned long long)pimpl->graph_epoch,layer,n_rows,gpu_demand.mask,
+            gpu_demand.unique_before,gpu_demand.unique_after,pending.size());
+    }
+#endif
     pimpl->unique_sum.fetch_add(n_unique, std::memory_order_relaxed);
 
     impl::install_timing timing;
@@ -7481,6 +7523,11 @@ void llama_moe_slot_runtime::process(
     }
     pimpl->process_record_and_log_layer(layer, state, expert_ids, n_unique, resident_at_lookup,
                                         window_mode, managed, timing);
+#ifdef HX47_ENABLED
+    // Never send negative IDs to the slot manager. Only the private mapping
+    // passed to hx47_launch carries the omissions.
+    if(resident_demand)for(size_t i=0;i<count;++i)if(gpu_demand.omitted(i))slots[i]=-1;
+#endif
     pimpl->process_publish_tail(layer, state, lookahead_pred, n_rows, window_mode,
         prefill_pf_mode, need_ram_cache_warm, shared_decode, safe_slots);
 
@@ -8401,7 +8448,32 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
     } else {
         demand=ggml_cont(ctx,ggml_view_2d(ctx,logical,keep,rows,logical->nb[1],0));
     }
-    auto* mapped_all=build_slot_ids_tensor(ctx,demand,layer,false);
+    ggml_tensor *mapped_all=nullptr;
+    if(arm==hx47::Arm::resident){
+        // Isolate this request from ordinary prefill, CPU and shadow maps.
+        pimpl->lookahead_pending=nullptr;
+        auto map=[](ggml_tensor *out,const ggml_tensor *in,int ith,int,void *raw){
+            if(ith)return;
+            auto &u=*static_cast<impl::map_userdata*>(raw);
+            auto &p=*u.runtime->pimpl;
+            std::memset(out->data,0,ggml_nbytes(out));
+            const auto start=now_ns();
+            const auto epoch=p.graph_epoch+(u.layer==p.first_moe_layer?1:0);
+            const moe_handoff_context context={0,epoch,u.layer,(int32_t)in->ne[1],"graph",0,"graph"};
+            moe_handoff_map_span span(&p.handoff_trace,context,start);
+            try{
+                if(p.hx47_job.drain())throw std::runtime_error("HX47 abandoned GPU failure");
+                u.runtime->process(u.layer,in,out,false,nullptr,true);
+            }catch(const std::exception &e){p.record_step_error(u.layer,e.what());}
+            catch(...){p.record_step_error(u.layer,"HX47 resident demand");}
+            const auto stop=now_ns();
+            u.runtime->add_process_ns(stop-start);
+            span.finish(stop);
+        };
+        mapped_all=ggml_map_custom1(ctx,demand,map,1,&pimpl->userdata.at(layer));
+    }else{
+        mapped_all=build_slot_ids_tensor(ctx,demand,layer,false);
+    }
     ggml_tensor* mapped=nullptr;
     if(cpu_n){
         mapped=ggml_cont(ctx,ggml_view_2d(ctx,mapped_all,keep,rows,mapped_all->nb[1],0));
@@ -8431,6 +8503,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                 p.hx47_job.launch_us=hx47::us();
                 return;
             }
+            hx47::Demand mapped_plan;
             std::vector<hx47::Work> batch(n);
             for(int row=0;row<n;row++){
                 auto &w=batch[row];w.ids=hx47_read_ids(dst->src[1],row);w.epoch=p.graph_epoch;w.layer=u.layer;
@@ -8463,6 +8536,10 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                         int32_t s=0;
                         std::memcpy(&s,(const char*)dst->data+row*dst->nb[1]+r*dst->nb[0],4);
                         slots[r]=s;
+                        if(arm==hx47::Arm::resident && s==-1){
+                            mapped_plan.mask|=1u<<(row*8+r);
+                            continue;
+                        }
                         auto id=w.ids[r];
                         hx47::require(s>=0&&s<st.window_width&&st.window_slot_backed(s)&&
                             std::find(slots.begin(),slots.begin()+r,s)==slots.begin()+r&&
@@ -8502,6 +8579,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                         auto per=peers->at(0)->ne[2];hx47::require(per>0&&per<=256,"HX47 width");
                         for(int r=0;r<8;r++){
                             auto s=slots[r];
+                            if(arm==hx47::Arm::resident && s==-1)continue;
                             if(r>=keep && cpu_n){
                                 auto chunk=size_t(s)/(size_t)per;
                                 auto local=size_t(s)%size_t(per);
@@ -8560,7 +8638,10 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                 if(hx47::dynamic_route(arm)){
                     const bool active=hx47::plan_resident(*d,batch);
                     std::array<hx47::Route,2> routes{};
-                    for(int row=0;row<n;++row)routes[row]=batch[row].route;
+                    for(int row=0;row<n;++row){
+                        routes[row]=batch[row].route;
+                        if(arm==hx47::Arm::resident)mapped_plan.verify(row,routes[row]);
+                    }
                     f.start(std::move(batch),active?2:1,[d](const hx47::Work &w){
                         return hx47::run_resident(*d,w);
                     });
