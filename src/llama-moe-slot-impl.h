@@ -11,7 +11,7 @@
 
 #include "llama-moe-slot.h"
 #ifdef HX47_ENABLED
-#include "hx47.hpp"
+#include "hx47-trace.hpp"
 #endif
 #include "llama.h"
 #include "ggml-hexagon.h"
@@ -898,6 +898,7 @@ struct moe_window_arena {
 struct llama_moe_slot_runtime::impl {
 #ifdef HX47_ENABLED
     hx47::BatchFlight hx47_job;
+    hx47::RouteTrace hx47_trace;
     // HX47 counters (independent of logcat). Fallback reasons are counted at
     // every early return of hx47_launch().
     std::atomic<uint64_t> hx47_attempted{0};
