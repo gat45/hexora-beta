@@ -5023,6 +5023,37 @@ int llama_moe_slot_runtime::impl::process_build_demand_request(
             requested[experts[i]] = 1;
         }
     }
+    if (const char * route_trace = std::getenv("HEXORA_ROUTE_TRACE"); route_trace && *route_trace && n_unique > 0) {
+        const int rows_log = n_used > 0 ? (int) (experts.size() / (size_t) n_used) : 0;
+        const char * phase = rows_log == 1 ? "DECODE" : rows_log > 1 ? "VERIFY" : "UNKNOWN";
+        uint64_t resbits[4] = {0, 0, 0, 0}, hitbits[4] = {0, 0, 0, 0}, missbits[4] = {0, 0, 0, 0};
+        int hits = 0, misses = 0;
+        for (int e = 0; e < n_expert && e < 256; ++e) {
+            const bool res = managed && state.manager && state.manager->resident_slot(e) >= 0;
+            if (res) resbits[e >> 6] |= (uint64_t) 1 << (e & 63);
+            if (e < (int) requested.size() && requested[(size_t) e]) {
+                if (res) { hits++; hitbits[e >> 6] |= (uint64_t) 1 << (e & 63); }
+                else     { misses++; missbits[e >> 6] |= (uint64_t) 1 << (e & 63); }
+            }
+        }
+        if (!managed) { hits = resident_at_lookup; misses = n_unique - hits; }
+        char reshex[65], hithex[65], misshex[65];
+        for (int b = 0; b < 4; ++b) {
+            const int hi = 3 - b;
+            std::snprintf(reshex + b * 16, 17, "%016llx", (unsigned long long) resbits[hi]);
+            std::snprintf(hithex + b * 16, 17, "%016llx", (unsigned long long) hitbits[hi]);
+            std::snprintf(misshex + b * 16, 17, "%016llx", (unsigned long long) missbits[hi]);
+        }
+        static FILE * lookup_file = nullptr;
+        if (!lookup_file) lookup_file = std::fopen(route_trace, "a");
+        if (lookup_file) {
+            std::fprintf(lookup_file, "L %llu %d %d %d %d %d %d %d %d %s %s %s %s\n",
+                (unsigned long long) trace_context.epoch, layer, rows_log, n_used,
+                int(window_mode), int(managed), n_unique, hits, misses, phase,
+                reshex, hithex, misshex);
+            std::fflush(lookup_file);
+        }
+    }
     return n_unique;
 }
 
