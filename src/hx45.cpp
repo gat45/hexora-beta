@@ -1,4 +1,7 @@
 #include "hx45.hpp"
+#ifdef HX47_ENABLED
+#include "hx47.hpp"
+#endif
 #define CL_TARGET_OPENCL_VERSION 300
 #include <CL/cl_ext.h>
 #include <unistd.h>
@@ -101,7 +104,12 @@ struct API {
         const cl_queue_properties props[]={CL_QUEUE_PROPERTIES,CL_QUEUE_PROFILING_ENABLE,0};
         q=clCreateCommandQueueWithProperties(ctx,dev,profile?props:nullptr,&rc);check(rc);
         prog=clCreateProgramWithSource(ctx,1,&source,nullptr,&rc);check(rc);
-        rc=clBuildProgram(prog,1,&dev,"-cl-std=CL1.2",nullptr,nullptr);
+        std::string options="-cl-std=CL1.2";
+#ifdef HX47_ENABLED
+        if(profile && hx47::q8_oracle()) options+=" -DHX47_Q8=1";
+        if(profile && hx47::stages()) options+=" -DHX47_STAGES=1";
+#endif
+        rc=clBuildProgram(prog,1,&dev,options.c_str(),nullptr,nullptr);
         if(rc){char log[4096]{};clGetProgramBuildInfo(prog,dev,CL_PROGRAM_BUILD_LOG,sizeof(log)-1,log,nullptr);
             fprintf(stderr,"HX45 build %s\n",log);check(rc);}
         gate=clCreateKernel(prog,"hx_gate",&rc);check(rc);
@@ -302,7 +310,7 @@ struct Device{
         width=unsigned(w.x.size());hidden=w.hidden;
         job.reset(new hx45::Job(api,false));
         slab=job->add({fd,N,0});
-        in=job->tmp(width*4);act=job->tmp(hidden*8);out=job->tmp(width*8);
+        in=job->tmp(width*4);act=job->tmp(hidden*(stages()?32:8));out=job->tmp(width*8);
         cl_int rc=0;
         gate2=api.clCreateKernel(api.prog,"hx_gate2",&rc);hx45::check(rc);
         down2=api.clCreateKernel(api.prog,"hx_down2",&rc);hx45::check(rc);
@@ -374,6 +382,11 @@ Result calculate(Device&d,const Work&w){
     require(j.give_back(),"OpenCL external release");
     check(a.clEnqueueReadBuffer(a.q,d.out,CL_TRUE,0,d.width*8,r.pair.data(),0,nullptr,nullptr));
     r.finish=us();
+    if(stages()){
+        r.intermediate.resize(8*d.hidden);
+        check(a.clEnqueueReadBuffer(a.q,d.act,CL_TRUE,0,r.intermediate.size()*sizeof(float),
+                                    r.intermediate.data(),0,nullptr,nullptr));
+    }
     if(profile)r.kernel_ns=events.elapsed();
     for(float v:r.pair)require(std::isfinite(v),"nonfinite GPU");
     d.resident=next;
