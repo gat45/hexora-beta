@@ -1,0 +1,162 @@
+12-30 23:50:47.608 I/minicpm-v(25382): [moe-ssd] decode-cache: 预读与缓存共用一个 LRU 窗口（窗口 160 slot，K=0）
+12-30 23:50:47.608 I/minicpm-v(25382): [moe-ssd] decode-cache: 按层宽度 off（均匀）（前几层 0:160 1:160 2:160 3:160 4:160 5:160 ）
+12-30 23:50:47.608 I/minicpm-v(25382): [moe-ssd] decode-cache: effective max window 160 slot（c=160 K=0）
+12-30 23:50:47.608 I/minicpm-v(25382): [moe-ssd] decode-cache: 窗口覆盖批宽 1..7（投机验证也走窗口）
+12-30 23:50:47.608 I/minicpm-v(25382): [moe-ssd] decode-cache: on cache=160 + prefetch=0 slots/layer × 40 层 = 6400 slots (10800 MiB，独立 decode arena（prefill bank 常驻）)
+12-30 23:50:47.608 I/minicpm-v(25382): [moe-ssd] chunk-paging: init check window_mode=0 enabled=0 chunk_paging=1
+12-30 23:50:47.878 I/minicpm-v(25382): [moe-ssd] decode-cache: dynamic arenas 5400.00 MiB (width=160 K=0, ownership_group=1, groups=40)
+12-30 23:50:47.878 I/minicpm-v(25382): [moe-ssd] decode-cache: 40 层绑定 decode 张量（每层 160 = cache 160 + prefetch 0 slot，pack ok）
+12-30 23:50:47.878 I/minicpm-v(25382): [moe-ssd] chunk-paging: entropy-aware eviction priority enabled (first_evict=L30, last_evict=L0)
+12-30 23:50:48.006 I/minicpm-v(25382): [moe-ssd] chunk-paging: physical RAM init cap 97 chunks (full 132, avail=2515.8 MiB, reserve=1350 MiB)
+12-30 23:50:48.230 I/minicpm-v(25382): [moe-ssd] chunk-paging: prealloc 17 growth chunk(s) (1147.50 MiB) in 224.8 ms -> resident=97/132 (mapped=6547.50 MiB, ram_stopped=0, progressive_deferred=0, boot_w=160)
+12-30 23:50:48.230 I/minicpm-v(25382): [moe-ssd] chunk-paging: on layers=40 width=160 slots/chunk=40 chunks/layer=4 base_chunks/layer=2 (total 5400.00 MiB = 135.00 MiB/layer) full=8910.00 MiB budget_chunks=97 max_maps=200 hot_age=0 grow_burst=2 no_tick_grow=0 grow_floor_kb=0 headroom=0 online_rebalance=1 rebalance_groups=1 rows=7 trace=off
+12-30 23:50:48.230 I/minicpm-v(25382): [moe-ssd] live-union: on (chunk_paging) 窗口批宽 1..7（原 1..7；base容量 min=80，pins=0，最坏并集 56；运行期按本批实际并集复核）
+12-30 23:50:48.230 I/minicpm-v(25382): [moe-ssd] evict-policy: 全局 lru
+12-30 23:50:50.323 I/minicpm-v(25382): [moe-ssd] chunk-paging: pressure-shrink 3 chunk(s), 202.50 MiB freed in 4.4 ms (1.46 ms/chunk), resident=94/132
+12-30 23:50:50.559 I/minicpm-v(25382): [moe-ssd] chunk-paging: WARNING batch width 24 > window_max_rows 7; chunk paging does NOT cover this batch (it falls back to the bank path, so paging gives no capacity/benefit for it). If this is speculative decoding, set LLAMA_MOE_WINDOW_MAX_ROWS=24 to enable paging for it.
+12-30 23:50:50.637 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=0 rows=24 rank_first=1 nth=4 experts=93 copied=156.9MiB wall=7.167ms
+12-30 23:50:50.737 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=1 rows=24 rank_first=1 nth=4 experts=59 copied=99.6MiB wall=6.723ms
+12-30 23:50:50.782 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=2 rows=24 rank_first=1 nth=4 experts=54 copied=91.1MiB wall=3.686ms
+12-30 23:50:50.841 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=3 rows=24 rank_first=1 nth=4 experts=67 copied=113.1MiB wall=7.503ms
+12-30 23:50:50.897 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=4 rows=24 rank_first=1 nth=4 experts=67 copied=113.1MiB wall=8.193ms
+12-30 23:50:50.946 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=5 rows=24 rank_first=1 nth=4 experts=57 copied=96.2MiB wall=6.254ms
+12-30 23:50:50.991 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=6 rows=24 rank_first=1 nth=4 experts=45 copied=75.9MiB wall=4.752ms
+12-30 23:50:51.037 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=7 rows=24 rank_first=1 nth=4 experts=52 copied=87.8MiB wall=5.488ms
+12-30 23:50:51.079 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=8 rows=24 rank_first=1 nth=4 experts=48 copied=81.0MiB wall=6.619ms
+12-30 23:50:51.134 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=9 rows=24 rank_first=1 nth=4 experts=54 copied=91.1MiB wall=8.415ms
+12-30 23:50:51.180 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=10 rows=24 rank_first=1 nth=4 experts=40 copied=67.5MiB wall=4.632ms
+12-30 23:50:51.225 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=11 rows=24 rank_first=1 nth=4 experts=46 copied=77.6MiB wall=5.339ms
+12-30 23:50:51.267 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=12 rows=24 rank_first=1 nth=4 experts=45 copied=75.9MiB wall=5.112ms
+12-30 23:50:51.303 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=13 rows=24 rank_first=1 nth=4 experts=44 copied=74.2MiB wall=4.910ms
+12-30 23:50:51.354 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=14 rows=24 rank_first=1 nth=4 experts=59 copied=99.6MiB wall=5.928ms
+12-30 23:50:51.399 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=15 rows=24 rank_first=1 nth=4 experts=54 copied=91.1MiB wall=5.922ms
+12-30 23:50:51.439 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=16 rows=24 rank_first=1 nth=4 experts=45 copied=75.9MiB wall=5.166ms
+12-30 23:50:51.474 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=17 rows=24 rank_first=1 nth=4 experts=41 copied=69.2MiB wall=4.744ms
+12-30 23:50:51.537 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=18 rows=24 rank_first=1 nth=4 experts=68 copied=114.8MiB wall=7.224ms
+12-30 23:50:51.586 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=19 rows=24 rank_first=1 nth=4 experts=62 copied=104.6MiB wall=6.647ms
+12-30 23:50:51.629 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=20 rows=24 rank_first=1 nth=4 experts=51 copied=86.1MiB wall=6.010ms
+12-30 23:50:51.664 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=21 rows=24 rank_first=1 nth=4 experts=49 copied=82.7MiB wall=5.260ms
+12-30 23:50:51.699 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=22 rows=24 rank_first=1 nth=4 experts=43 copied=72.6MiB wall=4.658ms
+12-30 23:50:51.748 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=23 rows=24 rank_first=1 nth=4 experts=59 copied=99.6MiB wall=6.593ms
+12-30 23:50:51.786 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=24 rows=24 rank_first=1 nth=4 experts=46 copied=77.6MiB wall=5.279ms
+12-30 23:50:51.826 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=25 rows=24 rank_first=1 nth=4 experts=50 copied=84.4MiB wall=5.695ms
+12-30 23:50:51.867 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=26 rows=24 rank_first=1 nth=4 experts=52 copied=87.8MiB wall=5.243ms
+12-30 23:50:51.913 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=27 rows=24 rank_first=1 nth=4 experts=52 copied=87.8MiB wall=5.767ms
+12-30 23:50:51.954 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=28 rows=24 rank_first=1 nth=4 experts=48 copied=81.0MiB wall=5.495ms
+12-30 23:50:52.010 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=29 rows=24 rank_first=1 nth=4 experts=68 copied=114.8MiB wall=7.297ms
+12-30 23:50:52.065 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=30 rows=24 rank_first=1 nth=4 experts=65 copied=109.7MiB wall=6.280ms
+12-30 23:50:52.114 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=31 rows=24 rank_first=1 nth=4 experts=57 copied=96.2MiB wall=6.462ms
+12-30 23:50:52.164 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=32 rows=24 rank_first=1 nth=4 experts=59 copied=99.6MiB wall=3.930ms
+12-30 23:50:52.225 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=33 rows=24 rank_first=1 nth=4 experts=66 copied=111.4MiB wall=7.366ms
+12-30 23:50:52.273 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=34 rows=24 rank_first=1 nth=4 experts=61 copied=102.9MiB wall=4.329ms
+12-30 23:50:52.319 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=35 rows=24 rank_first=1 nth=4 experts=50 copied=84.4MiB wall=5.743ms
+12-30 23:50:52.363 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=36 rows=24 rank_first=1 nth=4 experts=52 copied=87.8MiB wall=5.912ms
+12-30 23:50:52.401 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=37 rows=24 rank_first=1 nth=4 experts=45 copied=75.9MiB wall=5.281ms
+12-30 23:50:52.443 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=38 rows=24 rank_first=1 nth=4 experts=51 copied=86.1MiB wall=5.172ms
+12-30 23:50:52.443 I/minicpm-v(25382): [moe-ssd] live-union: layer=39 rows=1 union=8 avail=120 -> window
+12-30 23:50:52.451 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=1 layer=39 count=8 evicted=0 slots=[0,7] no_evict=1
+12-30 23:50:52.451 I/minicpm-v(25382): [moe-ssd] HX47W epoch=1 layer=39 rows=1 window=1 managed=1 unique=8 miss=8 pending=8 bytes=14155776 wall_ns=7845313 pread_ns=47477343
+12-30 23:50:52.500 I/minicpm-v(25382): [moe-ssd] chunk-paging: pressure-shrink 3 chunk(s), 202.50 MiB freed in 2.1 ms (0.71 ms/chunk), resident=91/132
+12-30 23:50:53.115 I/minicpm-v(25382): [moe-ssd] chunk-paging: pressure-shrink 3 chunk(s), 202.50 MiB freed in 2.6 ms (0.86 ms/chunk), resident=88/132
+12-30 23:50:53.203 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=0 rows=20 rank_first=1 nth=4 experts=72 copied=74.2MiB wall=5.873ms
+12-30 23:50:53.252 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=1 rows=20 rank_first=1 nth=4 experts=60 copied=67.5MiB wall=5.993ms
+12-30 23:50:53.289 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=2 rows=20 rank_first=1 nth=4 experts=56 copied=72.6MiB wall=6.795ms
+12-30 23:50:53.317 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=3 rows=20 rank_first=1 nth=4 experts=51 copied=55.7MiB wall=5.831ms
+12-30 23:50:53.354 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=4 rows=20 rank_first=1 nth=4 experts=35 copied=21.9MiB wall=4.170ms
+12-30 23:50:53.389 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=5 rows=20 rank_first=1 nth=4 experts=39 copied=38.8MiB wall=4.526ms
+12-30 23:50:53.423 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=6 rows=20 rank_first=1 nth=4 experts=43 copied=59.1MiB wall=5.780ms
+12-30 23:50:53.453 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=7 rows=20 rank_first=1 nth=4 experts=42 copied=47.2MiB wall=5.365ms
+12-30 23:50:53.490 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=8 rows=20 rank_first=1 nth=4 experts=48 copied=54.0MiB wall=6.425ms
+12-30 23:50:53.513 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=9 rows=20 rank_first=1 nth=4 experts=44 copied=43.9MiB wall=4.555ms
+12-30 23:50:53.542 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=10 rows=20 rank_first=1 nth=4 experts=48 copied=59.1MiB wall=4.968ms
+12-30 23:50:53.569 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=11 rows=20 rank_first=1 nth=4 experts=45 copied=57.4MiB wall=5.237ms
+12-30 23:50:53.596 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=12 rows=20 rank_first=1 nth=4 experts=45 copied=52.3MiB wall=4.638ms
+12-30 23:50:53.626 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=13 rows=20 rank_first=1 nth=4 experts=48 copied=54.0MiB wall=4.892ms
+12-30 23:50:53.680 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=14 rows=20 rank_first=1 nth=4 experts=74 copied=102.9MiB wall=7.184ms
+12-30 23:50:53.713 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=15 rows=20 rank_first=1 nth=4 experts=43 copied=43.9MiB wall=5.205ms
+12-30 23:50:53.744 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=16 rows=20 rank_first=1 nth=4 experts=52 copied=59.1MiB wall=5.673ms
+12-30 23:50:53.760 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=17 rows=20 rank_first=1 nth=4 experts=34 copied=30.4MiB wall=4.165ms
+12-30 23:50:53.794 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=18 rows=20 rank_first=1 nth=4 experts=31 copied=20.2MiB wall=1.877ms
+12-30 23:50:53.825 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=19 rows=20 rank_first=1 nth=4 experts=38 copied=30.4MiB wall=3.758ms
+12-30 23:50:53.859 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=20 rows=20 rank_first=1 nth=4 experts=49 copied=48.9MiB wall=5.982ms
+12-30 23:50:53.881 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=21 rows=20 rank_first=1 nth=4 experts=46 copied=48.9MiB wall=5.206ms
+12-30 23:50:53.908 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=22 rows=20 rank_first=1 nth=4 experts=49 copied=50.6MiB wall=4.691ms
+12-30 23:50:53.928 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=23 rows=20 rank_first=1 nth=4 experts=39 copied=35.4MiB wall=4.377ms
+12-30 23:50:53.945 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=24 rows=20 rank_first=1 nth=4 experts=41 copied=33.8MiB wall=3.918ms
+12-30 23:50:53.977 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=25 rows=20 rank_first=1 nth=4 experts=49 copied=50.6MiB wall=6.059ms
+12-30 23:50:54.010 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=26 rows=20 rank_first=1 nth=4 experts=52 copied=47.2MiB wall=5.291ms
+12-30 23:50:54.038 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=27 rows=20 rank_first=1 nth=4 experts=40 copied=47.2MiB wall=5.148ms
+12-30 23:50:54.071 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=28 rows=20 rank_first=1 nth=4 experts=48 copied=54.0MiB wall=6.724ms
+12-30 23:50:54.094 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=29 rows=20 rank_first=1 nth=4 experts=34 copied=20.2MiB wall=3.498ms
+12-30 23:50:54.126 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=30 rows=20 rank_first=1 nth=4 experts=29 copied=25.3MiB wall=1.666ms
+12-30 23:50:54.158 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=31 rows=20 rank_first=1 nth=4 experts=39 copied=38.8MiB wall=4.812ms
+12-30 23:50:54.187 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=32 rows=20 rank_first=1 nth=4 experts=38 copied=35.4MiB wall=5.022ms
+12-30 23:50:54.213 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=33 rows=20 rank_first=1 nth=4 experts=27 copied=23.6MiB wall=3.407ms
+12-30 23:50:54.241 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=34 rows=20 rank_first=1 nth=4 experts=30 copied=32.1MiB wall=3.461ms
+12-30 23:50:54.277 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=35 rows=20 rank_first=1 nth=4 experts=45 copied=50.6MiB wall=5.120ms
+12-30 23:50:54.300 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=36 rows=20 rank_first=1 nth=4 experts=38 copied=47.2MiB wall=4.394ms
+12-30 23:50:54.323 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=37 rows=20 rank_first=1 nth=4 experts=36 copied=43.9MiB wall=4.233ms
+12-30 23:50:54.352 I/minicpm-v(25382): [moe-ssd] prefill-warm: layer=38 rows=20 rank_first=1 nth=4 experts=40 copied=48.9MiB wall=3.661ms
+12-30 23:50:54.352 I/minicpm-v(25382): [moe-ssd] live-union: layer=39 rows=1 union=8 avail=113 -> window
+12-30 23:50:54.359 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=2 layer=39 count=8 evicted=0 slots=[4,14] no_evict=2
+12-30 23:50:54.359 I/minicpm-v(25382): [moe-ssd] HX47W epoch=2 layer=39 rows=1 window=1 managed=1 unique=8 miss=7 pending=7 bytes=12386304 wall_ns=6696771 pread_ns=44213957
+12-30 23:50:54.369 I/minicpm-v(25382): [moe-ssd] chunk-paging: pressure-shrink 2 chunk(s), 135.00 MiB freed in 1.7 ms (0.86 ms/chunk), resident=86/132
+12-30 23:50:54.401 I/minicpm-v(25382): [moe-ssd] live-union: layer=0 rows=2 union=15 avail=36 -> window
+12-30 23:50:54.403 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=3 layer=0 count=16 evicted=0 slots=[1,138] no_evict=3
+12-30 23:50:54.406 I/minicpm-v(25382): [moe-ssd] live-union: layer=1 rows=2 union=11 avail=32 -> window
+12-30 23:50:54.406 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=4 layer=1 count=16 evicted=0 slots=[0,33] no_evict=4
+12-30 23:50:54.407 I/minicpm-v(25382): [moe-ssd] live-union: layer=2 rows=2 union=12 avail=73 -> window
+12-30 23:50:54.409 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=5 layer=2 count=16 evicted=0 slots=[1,98] no_evict=5
+12-30 23:50:54.411 I/minicpm-v(25382): [moe-ssd] live-union: layer=3 rows=2 union=11 avail=9 -> evict=2
+12-30 23:50:54.412 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=6 layer=3 count=16 evicted=1 slots=[2,66] no_evict=5
+12-30 23:50:54.412 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=3 pl=3 count=1
+12-30 23:50:54.414 I/minicpm-v(25382): [moe-ssd] live-union: layer=4 rows=2 union=12 avail=9 -> evict=3
+12-30 23:50:54.417 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=7 layer=4 count=16 evicted=1 slots=[1,66] no_evict=5
+12-30 23:50:54.417 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=4 pl=4 count=2
+12-30 23:50:54.419 I/minicpm-v(25382): [moe-ssd] live-union: layer=5 rows=2 union=12 avail=8 -> evict=4
+12-30 23:50:54.422 I/minicpm-v(25382): [moe-ssd] chunk-paging: install seen=8 layer=5 count=16 evicted=1 slots=[1,71] no_evict=5
+12-30 23:50:54.422 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=5 pl=5 count=3
+12-30 23:50:54.424 I/minicpm-v(25382): [moe-ssd] live-union: layer=6 rows=2 union=11 avail=9 -> evict=2
+12-30 23:50:54.425 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=6 pl=6 count=4
+12-30 23:50:54.428 I/minicpm-v(25382): [moe-ssd] live-union: layer=8 rows=2 union=13 avail=11 -> evict=2
+12-30 23:50:54.430 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=8 pl=8 count=5
+12-30 23:50:54.432 I/minicpm-v(25382): [moe-ssd] live-union: layer=9 rows=2 union=14 avail=10 -> evict=4
+12-30 23:50:54.436 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=9 pl=9 count=6
+12-30 23:50:54.443 I/minicpm-v(25382): [moe-ssd] live-union: layer=11 rows=2 union=13 avail=11 -> evict=2
+12-30 23:50:54.445 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=11 pl=11 count=7
+12-30 23:50:54.446 I/minicpm-v(25382): [moe-ssd] live-union: layer=12 rows=2 union=14 avail=12 -> evict=2
+12-30 23:50:54.451 I/minicpm-v(25382): [moe-ssd] chunk-paging: shortage note layer=12 pl=12 count=8
+12-30 23:50:54.453 I/minicpm-v(25382): [moe-ssd] live-union: layer=13 rows=2 union=13 avail=12 -> evict=1
+12-30 23:50:54.458 I/minicpm-v(25382): [moe-ssd] live-union: layer=14 rows=2 union=15 avail=11 -> evict=4
+12-30 23:50:54.463 I/minicpm-v(25382): [moe-ssd] live-union: layer=15 rows=2 union=12 avail=10 -> evict=2
+12-30 23:50:54.475 I/minicpm-v(25382): [moe-ssd] live-union: layer=18 rows=2 union=12 avail=9 -> evict=3
+12-30 23:50:54.479 I/minicpm-v(25382): [moe-ssd] live-union: layer=19 rows=2 union=11 avail=10 -> evict=1
+12-30 23:50:54.482 I/minicpm-v(25382): [moe-ssd] live-union: layer=20 rows=2 union=14 avail=11 -> evict=3
+12-30 23:50:54.494 I/minicpm-v(25382): [moe-ssd] live-union: layer=23 rows=2 union=12 avail=10 -> evict=2
+12-30 23:50:54.502 I/minicpm-v(25382): [moe-ssd] live-union: layer=26 rows=2 union=12 avail=10 -> evict=2
+12-30 23:50:54.505 I/minicpm-v(25382): [moe-ssd] live-union: layer=27 rows=2 union=12 avail=10 -> evict=2
+12-30 23:50:54.508 I/minicpm-v(25382): [moe-ssd] live-union: layer=28 rows=2 union=10 avail=9 -> evict=1
+12-30 23:50:54.511 I/minicpm-v(25382): [moe-ssd] live-union: layer=29 rows=2 union=15 avail=14 -> evict=1
+12-30 23:50:54.513 I/minicpm-v(25382): [moe-ssd] live-union: layer=30 rows=2 union=13 avail=11 -> evict=2
+12-30 23:50:54.517 I/minicpm-v(25382): [moe-ssd] live-union: layer=31 rows=2 union=13 avail=10 -> evict=3
+12-30 23:50:54.522 I/minicpm-v(25382): [moe-ssd] live-union: layer=33 rows=2 union=13 avail=8 -> evict=5
+12-30 23:50:54.528 I/minicpm-v(25382): [moe-ssd] live-union: layer=34 rows=2 union=13 avail=12 -> evict=1
+12-30 23:50:54.530 I/minicpm-v(25382): [moe-ssd] live-union: layer=35 rows=2 union=14 avail=11 -> evict=3
+12-30 23:50:54.535 I/minicpm-v(25382): [moe-ssd] live-union: layer=36 rows=2 union=12 avail=11 -> evict=1
+12-30 23:50:54.541 I/minicpm-v(25382): [moe-ssd] live-union: layer=38 rows=2 union=14 avail=13 -> evict=1
+12-30 23:50:54.585 I/minicpm-v(25382): [moe-ssd] live-union: layer=3 rows=2 union=12 avail=8 -> evict=4
+12-30 23:50:54.590 I/minicpm-v(25382): [moe-ssd] live-union: layer=4 rows=2 union=13 avail=7 -> evict=6
+12-30 23:50:54.598 I/minicpm-v(25382): [moe-ssd] live-union: layer=6 rows=2 union=11 avail=9 -> evict=2
+12-30 23:50:54.601 I/minicpm-v(25382): [moe-ssd] live-union: layer=7 rows=2 union=11 avail=9 -> evict=2
+12-30 23:50:54.605 I/minicpm-v(25382): [moe-ssd] live-union: layer=8 rows=2 union=12 avail=10 -> evict=2
+12-30 23:50:54.608 I/minicpm-v(25382): [moe-ssd] live-union: layer=9 rows=2 union=10 avail=9 -> evict=1
+12-30 23:50:54.613 I/minicpm-v(25382): [moe-ssd] live-union: layer=11 rows=2 union=10 avail=9 -> evict=1
+12-30 23:50:54.616 I/minicpm-v(25382): [moe-ssd] live-union: layer=12 rows=2 union=11 avail=8 -> evict=3
+12-30 23:50:54.620 I/minicpm-v(25382): [moe-ssd] live-union: layer=13 rows=2 union=11 avail=7 -> evict=4
+12-30 23:50:54.625 I/minicpm-v(25382): [moe-ssd] live-union: layer=14 rows=2 union=14 avail=9 -> evict=5
+12-30 23:50:54.631 I/minicpm-v(25382): [moe-ssd] live-union: layer=15 rows=2 union=11 avail=9 -> evict=2
+12-30 23:50:54.635 I/minicpm-v(25382): [moe-ssd] live-union: layer=16 rows=2 union=10 avail=8 -> evict=2
+12-30 23:50:54.643 I/minicpm-v(25382): [moe-ssd] live-union: layer=18 rows=2 union=14 avail=6 -> evict=8
+12-30 23:50:54.651 I/minicpm-v(25382): [moe-ssd] live-union: layer=19 rows=2 union=11 avail=9 -> evict=2
+12-30 23:50:54.655 I/minicpm-v(25382): [moe-ssd] live-union: layer=20 rows=2 union=10 avail=9 -> evict=1
+12-30 23:50:54.658 I/minicpm-v(25382): [moe-ssd] live-union: layer=21 rows=2 union=12 avail=10 -> evict=2（后续同类日志已节流）
