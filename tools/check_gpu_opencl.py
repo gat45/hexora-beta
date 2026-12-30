@@ -11,6 +11,7 @@ Mode teste : HEXORA_OPENCL=1 + HEXORA_HX45=shadow + HEXORA_ALLOC_FNV=off
 import json
 import re
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -22,7 +23,8 @@ PKG = "com.hexora.harness"
 ENV_PATH = "/data/user/0/com.hexora.harness/files/debug_env.properties"
 LOG_PATH = "/data/user/0/com.hexora.harness/files/models/qwen4-35b-a3b-q40/models/runtime.log"
 H = {"X-Hexora-Token": TOKEN, "Content-Type": "application/json"}
-ENV = "HEXORA_OPENCL=1\nHEXORA_HX45=shadow\nHEXORA_ALLOC_FNV=off\n"
+MODE = sys.argv[1] if len(sys.argv) > 1 else "shadow"
+ENV = f"HEXORA_OPENCL=1\nHEXORA_HX45={MODE}\nHEXORA_ALLOC_FNV=off\n"
 
 
 def adb(*args, timeout=60):
@@ -75,6 +77,7 @@ def main():
     adb("shell", "am", "start", "-n", PKG + "/.MainActivity")
     adb("forward", "tcp:8790", "tcp:8790")
     ok, line = wait_ready()
+    comp = None
     if not ok:
         print("ECHEC moteur:", line)
     else:
@@ -83,9 +86,10 @@ def main():
         t0 = time.time()
         with urllib.request.urlopen(r, timeout=180) as x:
             o = json.loads(x.read().decode("utf-8", "replace"))
-        print("complete walls", round((time.time() - t0) * 1000),
-              {k: o.get(k) for k in ("ok", "completion_tokens", "ttft_ms", "total_ms",
-                                     "decode_tps", "decode_tps_natif", "end_to_end_tps")})
+        comp = {k: o.get(k) for k in ("ok", "completion_tokens", "ttft_ms", "total_ms",
+                                      "decode_tps", "decode_tps_natif", "end_to_end_tps")}
+        comp["wall_ms"] = round((time.time() - t0) * 1000)
+        print("complete walls", comp["wall_ms"], comp)
         print("text", str(o.get("text", ""))[:120].replace("\n", " "))
 
     logcat, _ = adb("logcat", "-d", timeout=60)
@@ -110,9 +114,10 @@ def main():
     adb("shell", "am", "force-stop", PKG)
     print("restored debug_env.properties; app stopped")
 
-    out = r"I:\hexora\hexora-harness\artifacts\gpu_opencl_check_20261230.json"
+    out = rf"I:\hexora\hexora-harness\artifacts\gpu_opencl_check_{MODE}_20261230.json"
     with open(out, "w", encoding="utf-8") as f:
-        json.dump({"old_env": old, "logcat_gpu": hits[-200:], "runtime_gpu": rhits[-120:]}, f,
+        json.dump({"mode": MODE, "complete": comp, "old_env": old,
+                   "logcat_gpu": hits[-200:], "runtime_gpu": rhits[-120:]}, f,
                   ensure_ascii=False, indent=2)
     print("wrote", out)
 
