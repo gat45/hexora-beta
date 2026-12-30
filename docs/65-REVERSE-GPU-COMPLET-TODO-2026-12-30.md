@@ -84,6 +84,10 @@ Aucun fichier de code modifie dans cette passe (lecture seule).
       avertissements logcat `HexoraQwen: debug config ...` +
       `debug_env_warnings` et `stale_debug_props` dans `/qwen/telemetry`.
       Verifie sur CPH2747 (APK installe, moteur pret, warnings=[] / stale=[]).
+      Test du chemin d'alerte (`HEXORA_OPENCL=1` sans `HX45`) :
+      `artifacts/harness_warning_test_20261230.json` ->
+      `debug_env_warnings=["HEXORA_OPENCL=1 sans HEXORA_HX45 : HX39 enumere OpenCL seulement, aucun calcul GPU"]`,
+      `stale_debug_props=[]`, `debug_env.properties` supprime, app arretee.
 
 ### P0 - Decision architecture GPU
 - [ ] Garder Qwen4 MoE (Q4_0 actuel) sur **HTP seul + DFlash2** ; ne pas activer
