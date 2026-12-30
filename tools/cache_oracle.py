@@ -291,6 +291,43 @@ def run_tinylfu(seq, cap):
         per_epoch.append(miss)
     return misses, total, per_epoch
 
+def run_least_stale(seq, cap):
+    """SpecMD Least-Stale eviction (per-layer scope).
+
+    Cache is split into a stale FIFO (experts from previous forward passes)
+    and a current FIFO (experts touched in the ongoing pass). Eviction drains
+    stale first; current entries are evicted only when no stale entry exists.
+    At the end of a pass the current FIFO is appended to the stale FIFO.
+    """
+    stale = OrderedDict()
+    current = OrderedDict()
+    misses = total = 0
+    per_epoch = []
+    for req in seq:
+        total += len(req)
+        miss = 0
+        for e in req:
+            if e in current:
+                # already touched in this pass
+                continue
+            if e in stale:
+                del stale[e]
+            else:
+                miss += 1
+            current[e] = None
+            while len(stale) + len(current) > cap:
+                if stale:
+                    stale.popitem(last=False)
+                elif current:
+                    # only current entries remain (|current| > cap): FIFO
+                    current.popitem(last=False)
+        misses += miss
+        per_epoch.append(miss)
+        for e in list(current):
+            stale[e] = None
+        current.clear()
+    return misses, total, per_epoch
+
 def run_belady(seq, cap, init=()):
     """Batched Belady MIN: on overflow evict the cache item whose next request
     is farthest in the future, protecting items requested in the current epoch.
@@ -324,6 +361,7 @@ POLICIES = {
     'lfu_aging': lambda seq, cap, init=(): run_lfu(seq, cap, age_every=1000),
     'arc': lambda seq, cap, init=(): run_arc(seq, cap),
     'tinylfu': lambda seq, cap, init=(): run_tinylfu(seq, cap),
+    'least_stale': lambda seq, cap, init=(): run_least_stale(seq, cap),
     'belady': lambda seq, cap, init=(): run_belady(seq, cap, init),
 }
 
