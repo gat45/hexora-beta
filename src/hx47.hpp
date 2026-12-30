@@ -279,9 +279,20 @@ inline Result run_resident(Device&d,const Work&w){
         r.pair.clear();
         return r;
     }
-    Result r;
-    r.t0=r.submit=r.finish=us();
-    return r;
+    return {}; // No GPU event or timestamps on 8+0.
+}
+struct Timing {
+    int64_t gpu=0,submit=0,finish=0;
+};
+inline Timing profile_span(const std::vector<Result>&batch,int64_t launch,bool dynamic){
+    const Result *first=nullptr,*last=nullptr;
+    for(const auto &r:batch){
+        if(dynamic && !r.route.hit() && !r.route.seed)continue;
+        if(!first)first=&r;
+        last=&r;
+    }
+    if(!first)return {};
+    return {last->finish-first->t0,first->submit-launch,last->finish-launch};
 }
 // Reuse the two-expert OpenCL kernels without changing rank order.
 template<class Kernel> Result run_gpu(const Work &w, bool all, Kernel kernel){
@@ -341,6 +352,7 @@ struct BatchFlight {
     std::mutex lock;
     std::shared_ptr<Device> device;
     uint64_t epoch=0;
+    int expected_layer=-1;
     std::vector<IDs> expected;
     std::future<std::vector<Result>> pending;
     int64_t launch_us=0;
@@ -349,9 +361,10 @@ struct BatchFlight {
         require(!pending.valid() && (batch.size()==1||batch.size()==2),"invalid batch flight");
         require(policy==1||policy==2,"policy");
         expected.clear();epoch=batch.front().epoch;
+        expected_layer=batch.front().layer;
         for(auto &w:batch){
             w.validate();
-            require(w.epoch==epoch && w.path==batch[0].path &&
+            require(w.layer==expected_layer && w.epoch==epoch && w.path==batch[0].path &&
                 w.hidden==batch[0].hidden && w.offset==batch[0].offset,"inconsistent rows");
             expected.push_back(w.ids);
         }
@@ -363,11 +376,11 @@ struct BatchFlight {
                 return results;
            });
     }
-    std::vector<Result> join(const std::vector<IDs>&ids,uint64_t gen){
+    std::vector<Result> join(const std::vector<IDs>&ids,uint64_t gen,int layer=0){
         std::lock_guard<std::mutex> g(lock);
         require(pending.valid(),"missing GPU task");
         auto r=pending.get();
-        require(expected==ids&&epoch==gen&&r.size()==ids.size(),"stale GPU batch");
+        require(expected_layer==layer && expected==ids&&epoch==gen&&r.size()==ids.size(),"stale GPU batch");
         return r;
     }
     // Guaranteed cleanup: consume any outstanding future (success or worker error)
@@ -386,6 +399,7 @@ struct BatchFlight {
             }
         }
         expected.clear();
+        expected_layer=-1;
         epoch = 0;
         return error;
     }
