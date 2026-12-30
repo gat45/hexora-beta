@@ -47,7 +47,7 @@ inline Object identify(int fd){
     return {uint64_t(s.st_dev),uint64_t(s.st_ino)};
 }
 // Opt in before context creation. Keep these settings fixed until teardown.
-enum class Arm { off, htp, gpu, serial, parallel, oracle };
+enum class Arm { off, htp, gpu, serial, parallel, oracle, resident, resident_oracle };
 inline Arm arm() {
     static const Arm value=[] {
         const char *s=std::getenv("HEXORA_HX47_BENCH");
@@ -56,11 +56,14 @@ inline Arm arm() {
         if(!std::strcmp(s,"gpu"))return Arm::gpu;
         if(!std::strcmp(s,"serial"))return Arm::serial;
         if(!std::strcmp(s,"parallel"))return Arm::parallel;
+        if(!std::strcmp(s,"resident"))return Arm::resident;
+        if(!std::strcmp(s,"resident_oracle"))return Arm::resident_oracle;
         if(!std::strcmp(s,"oracle"))return Arm::oracle;
         return Arm::off;
     }();
     return value;
 }
+inline bool dynamic_route(Arm a){return a==Arm::resident || a==Arm::resident_oracle;}
 inline bool full_gpu(Arm a){return a==Arm::gpu || a==Arm::oracle;}
 inline bool all_layers(){return arm()!=Arm::off && mode()!=0 && !cpu_mode();}
 inline bool stages(){
@@ -71,7 +74,7 @@ inline bool stages(){
 inline bool q8_oracle(){
     static const char *s=std::getenv("HEXORA_HX47_Q8");
     static const bool enabled=s && !std::strcmp(s,"1");
-    return all_layers() && arm()==Arm::oracle && enabled;
+    return all_layers() && (arm()==Arm::oracle || dynamic_route(arm())) && enabled;
 }
 // The last Qwen4 MoE can see only the selected outputs of a larger
 // prefill. Never infer decode eligibility from the local tensor alone.
@@ -83,9 +86,15 @@ inline constexpr bool full_batch_rows(int64_t batch, int64_t local, int64_t outp
 }
 inline bool persistent(){
     const char *opt=std::getenv("HEXORA_HX47_CACHE");
-    return all_layers() && opt && std::strcmp(opt,"multi")==0;
+    return all_layers() && (dynamic_route(arm()) || (opt && std::strcmp(opt,"multi")==0));
 }
+struct Route {
+    int a=-1,b=-1;
+    bool seed=false;
+    bool hit()const{return a>=0 && b>=0 && !seed;}
+};
 struct Work{
+    Route route;
     int layer=0;
     IDs ids{};
     std::array<int,2> pos{};
@@ -180,7 +189,56 @@ struct Cache {
         return p;
     }
 };
+// Distribute whole pairs evenly across layers. Cold fills never evict:
+// 32 slots cover 16 layers, 80 cover 40, 160 give each layer two pairs.
+inline unsigned seed_pairs(int layer){
+    require(layer>=0 && layer<40,"resident layer");
+    const unsigned pairs=std::min(80u,capacity/2);
+    return ((layer+1)*pairs)/40-(layer*pairs)/40;
+}
+inline Route choose(const Cache &cache,const Work &w){
+    int first=-1;
+    for(int r=0;r<8;++r){
+        for(const auto &e:cache.cells){
+            if(e.layer!=w.layer || e.pos!=w.all_pos[r])continue;
+            require(e.indexed==w.indexed && (!w.indexed || e.crc==w.all_crc[r]),"resident manifest changed");
+            if(first>=0){
+                require(w.all_pos[first]!=w.all_pos[r],"resident alias");
+                return {first,r,false};
+            }
+            first=r;
+            break;
+        }
+    }
+    return {};
+}
+inline void select_pair(Work &w,Route route){
+    require(route.a>=0 && route.a<route.b && route.b<8,"resident pair");
+    w.route=route;
+    w.pos={w.all_pos[route.a],w.all_pos[route.b]};
+    w.crc={w.all_crc[route.a],w.all_crc[route.b]};
+}
+inline bool plan_rows(const Cache&cache,std::vector<Work>&batch){
+    require(batch.size()==1 || batch.size()==2,"resident rows");
+    const int layer=batch.front().layer;
+    unsigned slots=0;
+    for(const auto &e:cache.cells)if(e.layer==layer)++slots;
+    bool work=false;
+    for(auto &w:batch){
+        require(w.layer==layer,"mixed resident layers");
+        Route route=choose(cache,w);
+        if(!slots && seed_pairs(layer)){
+            // One cold task per batch. For 160 slots add the second pair
+            // below in the same worker, using distinct ranks of this row.
+            route={0,1,true};
+            slots=2;
+        }
+        if(route.hit() || route.seed){select_pair(w,route);work=true;}
+    }
+    return work;
+}
 struct Result{
+    Route route;
     std::vector<float> pair;
     std::vector<float> intermediate;
     Plan plan{};
@@ -205,6 +263,26 @@ inline void read_record(int fd,int position,unsigned char*dst){
 struct Device;
 std::shared_ptr<Device> create();
 Result calculate(Device&,const Work&);
+bool plan_resident(Device&,std::vector<Work>&);
+inline Result run_resident(Device&d,const Work&w){
+    if(w.route.hit())return calculate(d,w);
+    if(w.route.seed){
+        auto r=calculate(d,w);
+        if(seed_pairs(w.layer)>1){
+            auto second=w;
+            select_pair(second,{2,3,true});
+            auto extra=calculate(d,second);
+            r.bytes+=extra.bytes;
+            r.kernel_ns+=extra.kernel_ns;
+            r.finish=extra.finish;
+        }
+        r.pair.clear();
+        return r;
+    }
+    Result r;
+    r.t0=r.submit=r.finish=us();
+    return r;
+}
 // Reuse the two-expert OpenCL kernels without changing rank order.
 template<class Kernel> Result run_gpu(const Work &w, bool all, Kernel kernel){
     if(!all)return kernel(w);
