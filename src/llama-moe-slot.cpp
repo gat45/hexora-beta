@@ -8481,7 +8481,9 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
         }catch(const std::exception&e){p.record_step_error(u.layer,e.what());}
         catch(...){p.record_step_error(u.layer,"HX47 kick");}
     };
-    return ggml_custom_4d(ctx,GGML_TYPE_I32,keep,rows,1,1,args,3,op,1,&pimpl->userdata.at(layer));
+    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_I32,keep,rows,1,1,args,3,op,1,&pimpl->userdata.at(layer));
+    out->flags |= GGML_TENSOR_FLAG_COMPUTE;
+    return out;
 }
 ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,ggml_tensor*h,ggml_tensor*logical){
     const unsigned keep=unsigned(h->ne[1]);
@@ -8533,6 +8535,8 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
         }catch(const std::exception&e){p.record_step_error(u.layer,e.what());}
         catch(...){p.record_step_error(u.layer,"HX47 join");}
     };
-    return ggml_custom_4d(ctx,GGML_TYPE_F32,h->ne[0],8,h->ne[2],1,args,2,op,1,&pimpl->userdata.at(layer));
+    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_F32,h->ne[0],8,h->ne[2],1,args,2,op,1,&pimpl->userdata.at(layer));
+    out->flags |= GGML_TENSOR_FLAG_COMPUTE;
+    return out;
 }
 #endif
