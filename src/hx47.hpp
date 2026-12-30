@@ -359,11 +359,19 @@ template<class Kernel> Result run_gpu(const Work &w, bool all, Kernel kernel){
     }
     return out;
 }
-struct Diff { double max_abs=0,err=0,norm=0; size_t unequal=0; };
+inline uint32_t float_order(float x){
+    uint32_t u;
+    std::memcpy(&u,&x,sizeof(u));
+    return (u>>31)?0x80000000u-(u&0x7fffffffu):0x80000000u+u;
+}
+struct Diff { uint32_t ulp=0; double peak=1; double max_abs=0,err=0,norm=0; size_t unequal=0; };
 inline Diff compare(const float*ref,const float*got,size_t n){
     Diff d;
     for(size_t i=0;i<n;++i){
         require(std::isfinite(ref[i])&&std::isfinite(got[i]),"nonfinite oracle");
+        auto a=float_order(ref[i]),b=float_order(got[i]);
+        d.ulp=std::max(d.ulp,a>b?a-b:b-a);
+        d.peak=std::max(d.peak,std::abs(double(ref[i])));
         double v=double(ref[i])-got[i];
         d.max_abs=std::max(d.max_abs,std::abs(v));
         d.err+=v*v;d.norm+=double(ref[i])*ref[i];

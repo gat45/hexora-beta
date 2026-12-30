@@ -5,6 +5,9 @@
 using namespace hx47;
 
 int main() {
+    float a[]={-0.f,-2.f}, b[]={0.f,std::nextafter(-2.f,0.f)};
+    auto metric=hx47::compare(a,b,2);
+    assert(metric.ulp==1 && metric.peak==2 && metric.unequal==2);
     unsigned cases = 0;
     for (int rows : {1,2}) for (int common : {0,4,8}) for (int layer=0;layer<40;layer++) {
         std::vector<Work> work(rows);

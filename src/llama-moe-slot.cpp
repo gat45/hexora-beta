@@ -8829,6 +8829,8 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                                     auto *g=s==4?out+rank*len:result.intermediate.data()+
                                         (8*(rank/2)+offsets[s]+rank%2)*hidden;
                                     auto d=hx47::compare(v,g,len);
+                                    total.ulp=std::max(total.ulp,d.ulp);
+                                    total.peak=std::max(total.peak,d.peak);
                                     total.unequal+=d.unequal;
                                     total.max_abs=std::max(total.max_abs,d.max_abs);
                                     total.err+=d.err;
@@ -8840,10 +8842,10 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                                         first=int(rank*len+i); a=v[i]; b=g[i];
                                     }
                                 }
-                                moe_log("HX47S epoch=%llu layer=%d row=%d q8=%d stage=%s unequal=%llu rank=%d index=%d ref=%.9g gpu=%.9g max_abs=%.9g rel_l2=%.9g",
+                                report("HX47S epoch=%llu layer=%d row=%d q8=%d stage=%s unequal=%llu rank=%d index=%d ref=%.9g gpu=%.9g max_abs=%.9g rel_l2=%.9g ulp=%u nrel=%.9g",
                                     (unsigned long long)p.graph_epoch,u.layer,row,int(hx47::q8_oracle()),names[s],
                                     (unsigned long long)total.unequal,first<0?-1:first/int(len),first<0?-1:first%int(len),
-                                    a,b,total.max_abs,std::sqrt(total.err/std::max(total.norm,1.e-30)));
+                                    a,b,total.max_abs,std::sqrt(total.err/std::max(total.norm,1.e-30)),unsigned(total.ulp),total.max_abs/total.peak);
                             }
                         }
                         auto diff=hx47::compare(ref,out,8*width);

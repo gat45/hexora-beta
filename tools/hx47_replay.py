@@ -27,7 +27,8 @@ def read_capture(path):
     inverse = [{} for _ in range(40)]
     stream, counts, widths, routes = [], [], [], []
     last = -1
-    it = iter(lines[1:])
+    # Dedicated stage validator checks HX47S records. Preserve old route reader.
+    it = (line for line in lines[1:] if not line.startswith("HX47S "))
 
     def take():
         line = next(it, None)

@@ -233,6 +233,8 @@ static void test_k8_swiglu_chain_and_vtcm_pin(void) {
         { "Qwen4 Q3_K         B=1", HTP_TYPE_Q3_K, false, 2048u, 512u, 1u, 8u, 0xC0u, false },
         { "Qwen4 Q3_K         B=6", HTP_TYPE_Q3_K, false, 2048u, 512u, 6u, 8u, 0xC0u, true  },
         { "Qwen4 Q4_0         B=1", HTP_TYPE_Q4_0, false, 2048u, 512u, 1u, 8u, 0x00u, false },
+        { "Qwen4 Q4_0         B=2", HTP_TYPE_Q4_0, false, 2048u, 512u, 2u, 8u, 0x00u, false },
+        { "Qwen4 Q4_0 B=2 skipped", HTP_TYPE_Q4_0, false, 2048u, 512u, 2u, 8u, 0x80u, true  },
         { "Qwen4 Q4_0         B=6", HTP_TYPE_Q4_0, false, 2048u, 512u, 6u, 8u, 0x80u, true  },
         // MiniCPM5-15B-A2.5B (K=2560, N=768, top_k=8, K_chunks=8)
         { "MiniCPM5 Q3_K      B=1", HTP_TYPE_Q3_K, false, 2560u, 768u, 1u, 4u, 0xC0u, false },
