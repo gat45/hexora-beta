@@ -8491,6 +8491,8 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
         if(ith)return;
         auto&u=*static_cast<impl::map_userdata*>(raw);auto&p=*u.runtime->pimpl;
         const auto join_us=hx47::us();
+        const unsigned keep_in=unsigned(dst->src[0]->ne[1]);
+        moe_log("HX47 collect enter layer=%d keep=%u rows=%lld epoch=%llu",u.layer,keep_in,(long long)dst->ne[2],(unsigned long long)p.graph_epoch);
         std::memset(dst->data,0,ggml_nbytes(dst));
         if(p.has_step_error())return;
         try{
