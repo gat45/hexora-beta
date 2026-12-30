@@ -27,7 +27,7 @@ public:
     ~llama_moe_slot_runtime();
 
     ggml_tensor * hx47_launch(ggml_context*,int,ggml_tensor*,ggml_tensor*);
-    ggml_tensor * hx47_collect(ggml_context*,int,ggml_tensor*,ggml_tensor*);
+    ggml_tensor * hx47_collect(ggml_context*,int,ggml_tensor*,ggml_tensor*,ggml_tensor*);
     ggml_tensor * hx45_shadow(ggml_context*,int,ggml_tensor*,ggml_tensor*,ggml_tensor*,ggml_tensor*);
     bool uses_layer(int layer) const;
     bool lookahead_prefetch_enabled() const;
