@@ -38,16 +38,23 @@ def parse_trace(text):
     per_layer = [[] for _ in range(40)]
     seen_calls = set()
     for line in text.splitlines():
-        if not line.startswith('RT '):
+        if line.startswith('RT2 '):
+            parts = line.split()
+            ep, layer, rows, n_used, window = map(int, parts[1:6])
+            phase = parts[6]
+            ids = list(map(int, parts[7:]))
+        elif line.startswith('RT '):
+            parts = line.split()
+            ep, layer, rows, n_used, window = map(int, parts[1:6])
+            phase = 'UNKNOWN'
+            ids = list(map(int, parts[6:]))
+        else:
             continue
-        parts = line.split()
-        ep, layer, rows, n_used, window = map(int, parts[1:6])
         if not (0 <= layer < 40):
             raise ValueError(f'bad layer {layer}')
         if (ep, layer) in seen_calls:
             raise ValueError(f'duplicate RT ep={ep} layer={layer}')
         seen_calls.add((ep, layer))
-        ids = list(map(int, parts[6:]))
         if len(ids) != rows * n_used:
             raise ValueError(f'RT bad width ep={ep} layer={layer}')
         order, seen = [], set()
@@ -59,12 +66,33 @@ def parse_trace(text):
                     seen.add(e)
                     order.append(e)
         per_layer[layer].append({'epoch': ep, 'window': bool(window),
-                                 'rows': rows, 'req': order})
+                                 'rows': rows, 'req': order, 'phase': phase})
     for layer in range(40):
         per_layer[layer].sort(key=lambda r: r['epoch'])
         if not per_layer[layer]:
             raise ValueError(f'layer {layer}: no records')
     return per_layer, {'records': len(seen_calls)}
+
+def parse_snapshots(text):
+    """Parse S snapshot lines emitted after each physical cache operation.
+
+    S epoch layer phase rows window width backed resident pinned protected miss8 bits
+    Returns list in file order; bits exposes the 256-bit resident expert set.
+    """
+    snaps = []
+    for line in text.splitlines():
+        if not line.startswith('S '):
+            continue
+        p = line.split()
+        ep, layer, phase = int(p[1]), int(p[2]), p[3]
+        rows, window, width, backed, resident, pinned, protected_n, miss8 = map(int, p[4:12])
+        bits = int(p[12], 16)
+        experts = [e for e in range(256) if (bits >> e) & 1]
+        snaps.append(dict(epoch=ep, layer=layer, phase=phase, rows=rows, window=window,
+                          width=width, backed=backed, resident=resident, pinned=pinned,
+                          protected=protected_n, miss8=miss8, bits=p[12],
+                          experts=experts, _seq=len(snaps)))
+    return snaps
 
 def decode_slices(records):
     """Split records into (prefill_requests, decode_requests) per layer.
@@ -444,23 +472,21 @@ def cmd_capture(args):
         try:
             bridge = 'http://127.0.0.1:' + local_bridge
             server = 'http://127.0.0.1:' + local_server
-            for pi in [int(x) for x in args.prompts.split(',')]:
-                stop()
-                time.sleep(1.0)
-                for rel in (route_rel, log_rel):
-                    app('rm -f ' + rel)
-                run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
+            indices = [int(x) for x in args.prompts.split(',')]
+
+            def wait_ready():
                 for _ in range(120):
                     try:
                         req = urllib.request.Request(bridge + '/qwen/status',
                                                      headers={'X-Hexora-Token': token})
                         if b'port 8080' in urllib.request.urlopen(req, timeout=3).read():
-                            break
+                            return
                     except OSError:
                         pass
                     time.sleep(0.5)
-                else:
-                    raise TimeoutError('not ready')
+                raise TimeoutError('not ready')
+
+            def send_prompt(pi, prev_route, prev_log):
                 key = app('cat files/backend/qwen_api.key').decode().strip().splitlines()[-1].strip()
                 body = dict(prompt=PROMPTS[pi], n_predict=args.n_predict, temperature=0, seed=42,
                             stream=False, return_tokens=True, cache_prompt=False)
@@ -469,8 +495,10 @@ def cmd_capture(args):
                 raw = urllib.request.urlopen(req, timeout=300).read()
                 resp = json.loads(raw.decode('utf-8', 'replace'))
                 time.sleep(0.5)
-                route = app('cat ' + route_rel)
-                hxlog = app('cat ' + log_rel)
+                route_full = app('cat ' + route_rel)
+                log_full = app('cat ' + log_rel)
+                route = route_full[prev_route:]
+                hxlog = log_full[prev_log:]
                 base = out / f'p{pi}'
                 base.with_suffix('.json').write_bytes(raw)
                 base.with_suffix('.txt').write_bytes(route)
@@ -479,9 +507,30 @@ def cmd_capture(args):
                 t = resp.get('timings', {})
                 results.append(dict(prompt=pi, tokens=tokens, predicted_ms=t.get('predicted_ms'),
                                     tps=round(t.get('predicted_per_second', 0), 3),
-                                    route_bytes=len(route), log_bytes=len(hxlog)))
+                                    route_bytes=len(route), log_bytes=len(hxlog),
+                                    persistent=bool(args.persistent)))
                 print(pi, 'tokens', len(tokens), 'tps', results[-1]['tps'],
-                      'rt_lines', route.count(b'\n'), 'records', route.count(b'\n'), flush=True)
+                      'lines', route.count(b'\n'), flush=True)
+                return len(route_full), len(log_full)
+
+            if args.persistent:
+                stop(); time.sleep(1.0)
+                for rel in (route_rel, log_rel):
+                    app('rm -f ' + rel)
+                run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
+                wait_ready()
+                pr = pl = 0
+                for pi in indices:
+                    pr, pl = send_prompt(pi, pr, pl)
+            else:
+                for pi in indices:
+                    stop()
+                    time.sleep(1.0)
+                    for rel in (route_rel, log_rel):
+                        app('rm -f ' + rel)
+                    run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
+                    wait_ready()
+                    send_prompt(pi, 0, 0)
         finally:
             run(['forward', '--remove', 'tcp:' + local_bridge])
             run(['forward', '--remove', 'tcp:' + local_server])
@@ -508,6 +557,7 @@ def main():
     c.add_argument('--adb', default='adb')
     c.add_argument('--serial', default='3B15BK0067A00000')
     c.add_argument('--token-file', required=True)
+    c.add_argument('--persistent', action='store_true', help='keep one qwen process for all prompts')
     c.set_defaults(func=cmd_capture)
     s = sub.add_parser('simulate')
     s.add_argument('--dir', required=True)
