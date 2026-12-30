@@ -3620,6 +3620,7 @@ int MoeRuntime::rebindLocalApi(const std::string & bind_host, int port, const st
     http->get("/v1/status", wrap_handler(status_handler, "GET", "/v1/status", /*require_auth=*/true, /*track_telemetry=*/false));
     http->post("/v1/internal/vision/prewarm", prewarm_vision_handler);
     http->post("/v1/chat/completions", wrap_chat_handler(routes_ptr->post_chat_completions, "/v1/chat/completions"));
+    http->post("/completion", wrap_handler(routes_ptr->post_completions, "POST", "/completion", /*require_auth=*/true, /*track_telemetry=*/true));
     http->is_ready.store(true);
     if (!http->start()) {
         impl->api_routes.reset();

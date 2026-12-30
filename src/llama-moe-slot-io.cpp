@@ -3,6 +3,8 @@
 
 #include "llama-moe-slot-impl.h"
 #include "llama-thread-affinity.h"
+#include <cstdlib>
+#include <cstring>
 
 #if defined(__linux__)
 namespace llama_moe_detail {
@@ -229,6 +231,16 @@ void moe_log(const char * fmt, ...) {
     fprintf(stderr, "[moe-ssd] %s\n", buf);
     fflush(stderr);
     LLAMA_LOG_INFO("[moe-ssd] %s\n", buf);
+    // Optional file trace for HX47 markers (bypasses vendor per-process log quota).
+    if (std::strstr(buf, "HX47") || std::strstr(buf, "step-error")) {
+        const char * path = std::getenv("HEXORA_HX47_TRACE_FILE");
+        if (path && *path) {
+            static FILE * fp = nullptr;
+            static std::string cur;
+            if (!fp || cur != path) { if (fp) fclose(fp); fp = fopen(path, "a"); cur = path; }
+            if (fp) { std::fprintf(fp, "%s\n", buf); std::fflush(fp); }
+        }
+    }
 }
 
 q4_self_io q4_read_self_io() {
