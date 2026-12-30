@@ -842,12 +842,15 @@ object QwenEngineHost {
             // HEXORA_NO_DRAFT=1 permet de desactiver le draft/speculatif (experimental ;
             // le chemin sans draft du runtime peut bloquer le prefill, donc desactive par defaut).
             val noDraft = System.getenv("HEXORA_NO_DRAFT") ?: "0"
-            // Ne pas imposer 0.90 par defaut : laisser le seuil natif MobiInfer (0.30 Q4_0 cache <=140,
-            // 0.20 <=64, adaptatif) ; surcharge possible via HEXORA_DRAFT_P_MIN.
-            val draftPMin = System.getenv("HEXORA_DRAFT_P_MIN")
+            // Seuil de confiance du draft : 0.65 par defaut sur CPH2747 (meme debit que 0.90
+            // mais 3/3 demarrages observes, cf. docs/60). "auto" laisse le seuil natif
+            // MobiInfer (0.20/0.30 Q4_0) ; surcharge possible via HEXORA_DRAFT_P_MIN.
+            val draftPMinRaw = System.getenv("HEXORA_DRAFT_P_MIN")
+            val draftPMin = if (draftPMinRaw.isNullOrEmpty()) "0.65" else draftPMinRaw
+            val draftPMinEffective = if (draftPMin.equals("auto", ignoreCase = true)) null else draftPMin
             try {
                 android.system.Os.setenv("HEXORA_NO_DRAFT", noDraft, true)
-                if (!draftPMin.isNullOrEmpty()) android.system.Os.setenv("HEXORA_DRAFT_P_MIN", draftPMin, true) else android.system.Os.unsetenv("HEXORA_DRAFT_P_MIN")
+                if (!draftPMinEffective.isNullOrEmpty()) android.system.Os.setenv("HEXORA_DRAFT_P_MIN", draftPMinEffective, true) else android.system.Os.unsetenv("HEXORA_DRAFT_P_MIN")
             } catch (t: Throwable) {
                 // P28 : ne jamais ignorer silencieusement un echec de configuration native.
                 Log.e(TAG, "Os.setenv configuration draft: ${t.javaClass.simpleName}: ${t.message}")

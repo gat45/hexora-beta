@@ -724,6 +724,10 @@ class BridgeService : Service() {
             val sb = StringBuilder()
             var usage: JSONObject? = null
             var finish: String? = null
+            // Timings natifs du moteur (llama.cpp / MobiInfer) : le dernier objet `timings`
+            // recu dans le flux SSE porte predicted_n/predicted_per_second (jetons reels,
+            // pas des evenements visibles). On le garde separe du compteur d'evenements.
+            var nativeTimings: JSONObject? = null
             c.inputStream.bufferedReader(Charsets.UTF_8).use { br ->
                 while (true) {
                     if (deadlineMs != Long.MAX_VALUE && SystemClock.elapsedRealtime() > deadlineMs) throw SocketTimeoutException("delai absolu depasse")
@@ -753,6 +757,8 @@ class BridgeService : Service() {
                     }
                     val u = d.optJSONObject("usage")
                     if (u != null) usage = u
+                    val tm = d.optJSONObject("timings")
+                    if (tm != null) nativeTimings = tm
                 }
             }
             val totalMs = (System.nanoTime() - t0) / 1_000_000L
@@ -770,6 +776,16 @@ class BridgeService : Service() {
                 (contentEvents - 1) * 1000.0 / decodeMs else null
             val prefillTps: Double? = if (ttftMs != null && ttftMs > 0 && pt != null)
                 pt * 1000.0 / ttftMs else null
+            // Mesures natives separees : jetons/ms rapportes par le moteur lui-meme.
+            val nativePredN: Int? = nativeTimings?.optInt("predicted_n", -1)?.takeIf { it >= 0 }
+            val nativePromptN: Int? = nativeTimings?.optInt("prompt_n", -1)?.takeIf { it >= 0 }
+            val nativeDecodeTps: Double? = nativeTimings?.optDouble("predicted_per_second", Double.NaN)
+                ?.takeIf { !it.isNaN() && it > 0.0 }
+            val nativePrefillTps: Double? = nativeTimings?.optDouble("prompt_per_second", Double.NaN)
+                ?.takeIf { !it.isNaN() && it > 0.0 }
+            val endToEndTps: Double? = if (ct != null && ct > 0 && totalMs > 0)
+                ct * 1000.0 / totalMs else null
+            val round2 = { v: Double? -> v?.let { Math.round(it * 100.0) / 100.0 } ?: JSONObject.NULL }
             val o = JSONObject().put("ok", true).put("text", sb.toString())
                 .put("finish_reason", finish ?: JSONObject.NULL)
                 .put("prompt_tokens", pt ?: JSONObject.NULL).put("completion_tokens", ct ?: JSONObject.NULL)
@@ -777,9 +793,18 @@ class BridgeService : Service() {
                 .put("ttft_ms", ttftMs ?: JSONObject.NULL)
                 .put("decode_ms", decodeMs ?: JSONObject.NULL)
                 .put("total_ms", totalMs)
-                .put("prefill_tps", prefillTps?.let { Math.round(it * 100) / 100.0 } ?: JSONObject.NULL)
-                .put("decode_tps", decodeTps?.let { Math.round(it * 100) / 100.0 } ?: JSONObject.NULL)
+                .put("prefill_tps", round2(prefillTps))
+                .put("prefill_tps_natif", round2(nativePrefillTps))
+                // decode_tps reste la mesure historique "intervalles visibles" pour ne pas
+                // casser la comparaison avec les releves precedents ; les champs natifs
+                // sont la reference pour le debit moteur.
+                .put("decode_tps", round2(decodeTps))
+                .put("decode_tps_visibles", round2(decodeTps))
                 .put("decode_tps_methode", "intervalles_visibles")
+                .put("decode_tps_natif", round2(nativeDecodeTps))
+                .put("natif_predicted_n", nativePredN ?: JSONObject.NULL)
+                .put("natif_prompt_n", nativePromptN ?: JSONObject.NULL)
+                .put("end_to_end_tps", round2(endToEndTps))
             runCatching { o.put("natif", JSONObject(QwenProcessClient.telemetry(applicationContext))) }
             return o.toString()
         } catch (e: Exception) {
