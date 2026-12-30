@@ -6929,6 +6929,21 @@ void llama_moe_slot_runtime::impl::process_record_and_log_layer(
             n_unique, managed ? n_unique-resident_at_lookup : n_miss, n_miss,
             (unsigned long long)timing.bytes, (long long)timing.wall_ns, (long long)timing.pread_seg_sum_ns);
     }
+    // Offline cache-oracle capture: every decode/verify window request,
+    // all batch rows, raw top-n_used IDs. Does not change routing or eviction.
+    if (const char * route_trace = std::getenv("HEXORA_ROUTE_TRACE"); route_trace && *route_trace && n_tokens <= 1024) {
+        static FILE * trace_file = nullptr;
+        if (!trace_file) trace_file = std::fopen(route_trace, "a");
+        if (trace_file) {
+            std::fprintf(trace_file, "RT %llu %d %d %d %d", (unsigned long long) graph_epoch, layer, n_tokens, n_used, int(window_mode));
+            for (int r = 0; r < n_tokens; ++r) {
+                const int32_t * ids = (const int32_t *) ((const char *) expert_ids->data + (size_t) r * expert_ids->nb[1]);
+                for (int k = 0; k < n_used; ++k) std::fprintf(trace_file, " %d", (int) ids[k]);
+            }
+            std::fputc('\n', trace_file);
+            std::fflush(trace_file);
+        }
+    }
     const int n_hit = n_unique - n_miss;
     demand_miss_sum.fetch_add((uint64_t) n_miss, std::memory_order_relaxed);
     // Count every layer and batch, including multi-token draft verification.
@@ -7295,6 +7310,22 @@ void llama_moe_slot_runtime::process(
         const int64_t t0 = now_ns();
         pimpl->read_i32_ids(expert_ids, experts);
         pimpl->readids_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
+    }
+    // Offline cache-oracle capture for bank/prefill requests (window=0).
+    if (const char * route_trace = std::getenv("HEXORA_ROUTE_TRACE"); route_trace && *route_trace && !window_mode && n_rows <= 1024) {
+        const int log_rows = (int) n_rows;
+        const int log_used = (int) expert_ids->ne[0];
+        if (log_rows > 0 && log_used > 0 && experts.size() >= (size_t) log_rows * (size_t) log_used) {
+            static FILE * prefill_trace = nullptr;
+            if (!prefill_trace) prefill_trace = std::fopen(route_trace, "a");
+            if (prefill_trace) {
+                std::fprintf(prefill_trace, "RT %llu %d %d %d 0", (unsigned long long) pimpl->graph_epoch, layer, log_rows, log_used);
+                const size_t count = (size_t) log_rows * (size_t) log_used;
+                for (size_t j = 0; j < count; ++j) std::fprintf(prefill_trace, " %d", (int) experts[j]);
+                std::fputc('\n', prefill_trace);
+                std::fflush(prefill_trace);
+            }
+        }
     }
     {
         const int width = (int) expert_ids->ne[0];
