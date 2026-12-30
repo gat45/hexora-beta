@@ -7014,6 +7014,7 @@ bool llama_context::moe_get_io_telemetry(llama_moe_io_telemetry * out) const {
     out->total_pread_bytes = moe_slots->total_pread_bytes();
     out->window_width      = win_w;
     out->window_max_rows   = win_w > 0 ? (int32_t) moe_slots->window_max_rows() : 0;
+    moe_slots->fill_decode_split_telemetry(*out);
     return true;
 }
 

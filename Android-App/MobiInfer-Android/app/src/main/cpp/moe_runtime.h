@@ -37,6 +37,29 @@ struct MoeWindowStats {
     int64_t  expert_demand_miss = 0;
     int64_t  expert_pread_bytes = 0; // logical slot runtime bytes, not block-device bytes
     int64_t  expert_wait_ns = 0; // installation + lookahead waits
+    // Decode-split HTP/UFS overlap telemetry (cumulative; delta per request).
+    int64_t  decode_split_layers_total = 0;
+    int64_t  decode_split_layers_split = 0;
+    int64_t  decode_split_layers_all_hit = 0;
+    int64_t  decode_split_layers_all_miss = 0;
+    int64_t  decode_split_phase_a_slots = 0;
+    int64_t  decode_split_phase_b_slots = 0;
+    int64_t  decode_split_io_ns = 0;
+    int64_t  decode_split_wait_b_ns = 0;
+    int64_t  decode_split_hidden_ns = 0;
+    int32_t  decode_split_profile_enabled = 0;
+    int64_t  decode_split_prof_layers = 0;
+    int64_t  decode_split_prof_split_layers = 0;
+    int64_t  decode_split_prof_a_pre_lock_ns = 0;
+    int64_t  decode_split_prof_a_lock_wait_ns = 0;
+    int64_t  decode_split_prof_a_plan_ns = 0;
+    int64_t  decode_split_prof_a_launch_ns = 0;
+    int64_t  decode_split_prof_a_lookahead_ns = 0;
+    int64_t  decode_split_prof_a_commit_ns = 0;
+    int64_t  decode_split_prof_b_lookahead_ns = 0;
+    int64_t  decode_split_prof_b_wait_ns = 0;
+    int64_t  decode_split_prof_b_finish_ns = 0;
+    int64_t  decode_split_prof_b_write_ns = 0;
     // Three-tier KV-First pressure ladder & Flash KV streamer observability
     int32_t  pressure_tier = 0;
     int32_t  kv_offload_mode = 0;

@@ -1182,6 +1182,29 @@ extern "C" {
         int64_t total_pread_bytes;
         int32_t window_width;
         int32_t window_max_rows;
+        // Decode-split HTP/UFS overlap counters (cumulative since context load).
+        int64_t decode_split_layers_total;
+        int64_t decode_split_layers_split;
+        int64_t decode_split_layers_all_hit;
+        int64_t decode_split_layers_all_miss;
+        int64_t decode_split_phase_a_slots;
+        int64_t decode_split_phase_b_slots;
+        int64_t decode_split_io_ns;
+        int64_t decode_split_wait_b_ns;
+        int64_t decode_split_hidden_ns;
+        int32_t decode_split_profile_enabled;
+        int64_t decode_split_prof_layers;
+        int64_t decode_split_prof_split_layers;
+        int64_t decode_split_prof_a_pre_lock_ns;
+        int64_t decode_split_prof_a_lock_wait_ns;
+        int64_t decode_split_prof_a_plan_ns;
+        int64_t decode_split_prof_a_launch_ns;
+        int64_t decode_split_prof_a_lookahead_ns;
+        int64_t decode_split_prof_a_commit_ns;
+        int64_t decode_split_prof_b_lookahead_ns;
+        int64_t decode_split_prof_b_wait_ns;
+        int64_t decode_split_prof_b_finish_ns;
+        int64_t decode_split_prof_b_write_ns;
     };
     LLAMA_API bool llama_moe_get_io_telemetry(
             const struct llama_context * ctx,

@@ -49,6 +49,28 @@ inline MoeWindowStats populate_moe_window_stats(
         stats.expert_demand_miss = io.total_miss;
         stats.expert_pread_bytes = io.total_pread_bytes;
         stats.expert_wait_ns = io.total_wait_ns;
+        stats.decode_split_layers_total = io.decode_split_layers_total;
+        stats.decode_split_layers_split = io.decode_split_layers_split;
+        stats.decode_split_layers_all_hit = io.decode_split_layers_all_hit;
+        stats.decode_split_layers_all_miss = io.decode_split_layers_all_miss;
+        stats.decode_split_phase_a_slots = io.decode_split_phase_a_slots;
+        stats.decode_split_phase_b_slots = io.decode_split_phase_b_slots;
+        stats.decode_split_io_ns = io.decode_split_io_ns;
+        stats.decode_split_wait_b_ns = io.decode_split_wait_b_ns;
+        stats.decode_split_hidden_ns = io.decode_split_hidden_ns;
+        stats.decode_split_profile_enabled = io.decode_split_profile_enabled;
+        stats.decode_split_prof_layers = io.decode_split_prof_layers;
+        stats.decode_split_prof_split_layers = io.decode_split_prof_split_layers;
+        stats.decode_split_prof_a_pre_lock_ns = io.decode_split_prof_a_pre_lock_ns;
+        stats.decode_split_prof_a_lock_wait_ns = io.decode_split_prof_a_lock_wait_ns;
+        stats.decode_split_prof_a_plan_ns = io.decode_split_prof_a_plan_ns;
+        stats.decode_split_prof_a_launch_ns = io.decode_split_prof_a_launch_ns;
+        stats.decode_split_prof_a_lookahead_ns = io.decode_split_prof_a_lookahead_ns;
+        stats.decode_split_prof_a_commit_ns = io.decode_split_prof_a_commit_ns;
+        stats.decode_split_prof_b_lookahead_ns = io.decode_split_prof_b_lookahead_ns;
+        stats.decode_split_prof_b_wait_ns = io.decode_split_prof_b_wait_ns;
+        stats.decode_split_prof_b_finish_ns = io.decode_split_prof_b_finish_ns;
+        stats.decode_split_prof_b_write_ns = io.decode_split_prof_b_write_ns;
     }
     stats.pressure_tier = pstats.pressure_tier;
     if (kv_offloaded_bg > 0 && stats.pressure_tier < LLAMA_PRESSURE_TIER_KV_FLASH_OFFLOAD) {
@@ -90,6 +112,30 @@ inline nlohmann::json moe_window_stats_to_json(const MoeWindowStats & stats) {
         { "expert_demand_miss",        stats.expert_io_available ? nlohmann::json(stats.expert_demand_miss) : nlohmann::json(nullptr) },
         { "expert_pread_bytes",        stats.expert_io_available ? nlohmann::json(stats.expert_pread_bytes) : nlohmann::json(nullptr) },
         { "expert_wait_ns",            stats.expert_io_available ? nlohmann::json(stats.expert_wait_ns) : nlohmann::json(nullptr) },
+        { "decode_split_io_ns",        stats.decode_split_io_ns },
+        { "decode_split_wait_b_ns",    stats.decode_split_wait_b_ns },
+        { "decode_split_hidden_ns",    stats.decode_split_hidden_ns },
+        { "decode_split_layers_total", stats.decode_split_layers_total },
+        { "decode_split_layers_split", stats.decode_split_layers_split },
+        { "decode_split_layers_all_hit", stats.decode_split_layers_all_hit },
+        { "decode_split_layers_all_miss", stats.decode_split_layers_all_miss },
+        { "decode_split_phase_a_slots", stats.decode_split_phase_a_slots },
+        { "decode_split_phase_b_slots", stats.decode_split_phase_b_slots },
+        { "decode_split_profile_enabled", stats.decode_split_profile_enabled != 0 },
+        { "decode_split_prof", nlohmann::json{
+            { "layers",                    stats.decode_split_prof_layers },
+            { "split_layers",              stats.decode_split_prof_split_layers },
+            { "a_pre_lock_ns",             stats.decode_split_prof_a_pre_lock_ns },
+            { "a_lock_wait_ns",            stats.decode_split_prof_a_lock_wait_ns },
+            { "a_plan_ns",                 stats.decode_split_prof_a_plan_ns },
+            { "a_launch_ns",               stats.decode_split_prof_a_launch_ns },
+            { "a_lookahead_ns",            stats.decode_split_prof_a_lookahead_ns },
+            { "a_commit_ns",               stats.decode_split_prof_a_commit_ns },
+            { "b_lookahead_ns",            stats.decode_split_prof_b_lookahead_ns },
+            { "b_wait_ns",                 stats.decode_split_prof_b_wait_ns },
+            { "b_finish_ns",               stats.decode_split_prof_b_finish_ns },
+            { "b_write_ns",                stats.decode_split_prof_b_write_ns },
+        } },
         { "pressure_tier",             stats.pressure_tier },
         { "kv_offload_mode",           stats.kv_offload_mode },
         { "kv_trimmed_bytes",          stats.kv_trimmed_bytes },

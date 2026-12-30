@@ -2785,6 +2785,31 @@ int64_t llama_moe_slot_runtime::total_pread_bytes() const {
     return (int64_t) pimpl->stats.n_bytes.load(std::memory_order_relaxed);
 }
 
+void llama_moe_slot_runtime::fill_decode_split_telemetry(struct llama_moe_io_telemetry & out) const {
+    out.decode_split_layers_total = (int64_t) pimpl->decode_split_layers_total.load(std::memory_order_relaxed);
+    out.decode_split_layers_split = (int64_t) pimpl->decode_split_layers_split.load(std::memory_order_relaxed);
+    out.decode_split_layers_all_hit = (int64_t) pimpl->decode_split_layers_all_hit.load(std::memory_order_relaxed);
+    out.decode_split_layers_all_miss = (int64_t) pimpl->decode_split_layers_all_miss.load(std::memory_order_relaxed);
+    out.decode_split_phase_a_slots = (int64_t) pimpl->decode_split_phase_a_slots.load(std::memory_order_relaxed);
+    out.decode_split_phase_b_slots = (int64_t) pimpl->decode_split_phase_b_slots.load(std::memory_order_relaxed);
+    out.decode_split_io_ns = pimpl->decode_split_io_ns.load(std::memory_order_relaxed);
+    out.decode_split_wait_b_ns = pimpl->decode_split_wait_b_ns.load(std::memory_order_relaxed);
+    out.decode_split_hidden_ns = pimpl->decode_split_hidden_ns.load(std::memory_order_relaxed);
+    out.decode_split_profile_enabled = pimpl->env.decode_split_profile ? 1 : 0;
+    out.decode_split_prof_layers = (int64_t) pimpl->decode_split_prof.layers;
+    out.decode_split_prof_split_layers = (int64_t) pimpl->decode_split_prof.split_layers;
+    out.decode_split_prof_a_pre_lock_ns = pimpl->decode_split_prof.a_pre_lock_ns;
+    out.decode_split_prof_a_lock_wait_ns = pimpl->decode_split_prof.a_lock_wait_ns;
+    out.decode_split_prof_a_plan_ns = pimpl->decode_split_prof.a_plan_ns;
+    out.decode_split_prof_a_launch_ns = pimpl->decode_split_prof.a_launch_ns;
+    out.decode_split_prof_a_lookahead_ns = pimpl->decode_split_prof.a_lookahead_ns;
+    out.decode_split_prof_a_commit_ns = pimpl->decode_split_prof.a_commit_ns;
+    out.decode_split_prof_b_lookahead_ns = pimpl->decode_split_prof.b_lookahead_ns;
+    out.decode_split_prof_b_wait_ns = pimpl->decode_split_prof.b_wait_ns;
+    out.decode_split_prof_b_finish_ns = pimpl->decode_split_prof.b_finish_ns;
+    out.decode_split_prof_b_write_ns = pimpl->decode_split_prof.b_write_ns;
+}
+
 size_t llama_moe_slot_runtime::pool_bytes() const {
     if (pimpl->global_slots) {
         std::lock_guard<std::mutex> lock(pimpl->packed_mutex);
