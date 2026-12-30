@@ -2065,6 +2065,10 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 #ifdef HX47_ENABLED
             if ((il==0 || hx47_sweep) && hx47_rows_ok && n_expert_used==8 && layer_decode_window &&
                 !has_loras && split_layout && !split_experts && arch!=LLM_ARCH_STEP35 &&
+                (!hx47::dynamic_route(hx47::arm()) ||
+                 (arch==LLM_ARCH_QWEN4EXP && type_op==LLM_FFN_SILU &&
+                  !gate_up_exps && !gate_exps_b && !up_exps_b && !down_exps_b &&
+                  !gate_exps_s && !up_exps_s && !down_exps_s)) &&
                 gate_exps->type==GGML_TYPE_Q4_0 && up_exps->type==GGML_TYPE_Q4_0 &&
                 down_exps->type==GGML_TYPE_Q4_0) {
                 if (auto * six=moe_slots->hx47_launch(ctx0,il,selected_experts,cur)) {
