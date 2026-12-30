@@ -1,0 +1,44 @@
+{
+  "date": "2026-12-30",
+  "device": "CPH2747 SM8850",
+  "branch": "exp/hx48-shared-b0272e5a",
+  "commit": "1788efcf",
+  "audit_branch": "exp/hx48-audit-20261230",
+  "env": [
+    "HEXORA_OPENCL=1",
+    "HEXORA_HX48=oracle|parallel",
+    "DFlash2 ON (no HEXORA_NO_DRAFT)",
+    "HEXORA_HX45 unset",
+    "HEXORA_HX47_BENCH unset",
+    "HEXORA_CPU_MOE unset",
+    "LLAMA_MOE_* restrictions",
+    "runtime.json {prefetch:0,cache_slots:132}"
+  ],
+  "request": "POST /completion, prompt P2, n_predict=32, temperature=0, seed=42, stream=false, return_tokens=true, cache_prompt=false",
+  "result": "HX48 never executed: HX48P=0, HX48O=0 in oracle and parallel arms; tps identical to HTP reference (15.2-15.7 tok/s cold)",
+  "root_cause": "All 40 shared expert weight tensors are GGML_TYPE_Q4_K (type=12, enums ggml.h:402), shape ne=2048,512, nbytes=589824. hx48_start requires GGML_TYPE_Q4_0 (type=2) and returns nullptr -> silent fallback to original HTP graph.",
+  "evidence": [
+    {
+      "tag": "HX48 hook accept",
+      "line": "HX48 hook accept layer=0 rows=2 ntok=2 decwin=1"
+    },
+    {
+      "tag": "HX48 hook ticket",
+      "line": "HX48 hook ticket=0"
+    },
+    {
+      "tag": "HX48 skip",
+      "line": "HX48 skip layer=0 why=weight0 ... type=12 ne=2048,512 mat=1 cont=1 nbytes=589824"
+    },
+    {
+      "tag": "HX48 skip",
+      "line": "HX48 skip layer=1..7 why=weight0 ... type=12 ne=2048,512 nbytes=589824"
+    }
+  ],
+  "memory": "3 x 589824 bytes x 40 layers = 70,778,880 bytes = 67.5 MiB (same size for Q4_K and Q4_0); Q4_K is asymmetric with 6-bit scales/mins per 32 subblock plus fp16 d/dmin, not representable losslessly as HX48 Q4_0 tiles.",
+  "trials_saved": [
+    "trial-01",
+    "trial-99"
+  ],
+  "status": "blocked_model_format"
+}
