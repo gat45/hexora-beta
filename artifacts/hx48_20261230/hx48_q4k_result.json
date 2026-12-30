@@ -1,0 +1,143 @@
+{
+  "date": "2026-12-30",
+  "device": "CPH2747",
+  "fork_branch": "exp/hx48-audit-20261230",
+  "head": "35ba71f4",
+  "base_branch": "exp/hx48-shared-b0272e5a",
+  "base_commit": "1788efcf",
+  "shared_expert_weight_types": {
+    "gate": "Q4_K(type12,589824)",
+    "up": "Q4_K(type12,589824)",
+    "down": "20 layers Q4_K(589824), 20 layers Q6_K(type14,860160)"
+  },
+  "host_tests": [
+    "tests/test-hx48-q4k.cpp: Q4_K/Q6_K pack/dequant bit-exact vs ggml dequantize_row_q4_K/Q6_K, scalar tiled dot",
+    "tests/test-hx48-pack.cpp OK",
+    "tests/test_hx48.py OK"
+  ],
+  "physical_validation": {
+    "request": "POST /completion prompt P2 n_predict=32 temperature=0 seed=42 stream=false return_tokens=true cache_prompt=false; DFlash2 ON; HEXORA_OPENCL=1; HEXORA_HX48=oracle|parallel; no HX45/HX47/CPU/NO_DRAFT",
+    "htp": {
+      "tps": 14.806,
+      "tokens": 32,
+      "hx48p": 0,
+      "hx48o": 0
+    },
+    "oracle": {
+      "tps": 6.215,
+      "hx48p": 400,
+      "hx48o": 760,
+      "epochs": 10,
+      "rows": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        1
+      ],
+      "step_errors": 0,
+      "unequal": 1556477,
+      "max_abs": 0.265739202,
+      "max_rel_l2": 0.0242351378
+    },
+    "parallel": {
+      "tps": 6.258,
+      "hx48p": 400,
+      "hx48o": 0,
+      "step_errors": 0
+    },
+    "tokens_validated": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821,
+      11,
+      178687,
+      11,
+      4590,
+      11,
+      33190,
+      11,
+      206991,
+      11,
+      183044,
+      11,
+      184853,
+      11,
+      53934,
+      11,
+      23800,
+      2891,
+      11,
+      4118,
+      537,
+      11,
+      893,
+      824,
+      2891
+    ],
+    "tokens_identical_all_arms": true,
+    "compare": {
+      "exact": false,
+      "htp_tps": 14.343,
+      "parallel_tps": 6.063,
+      "paired_pct": -57.73,
+      "profiles": [
+        {
+          "rows": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            1
+          ],
+          "unequal": 1556477,
+          "max_abs": 0.265739202,
+          "max_rel_l2": 0.0242351378,
+          "upload": 76185600,
+          "setup_us": 608682,
+          "window_us": 866058,
+          "wait_us": 1864532,
+          "kernel_ns": 2533173100
+        },
+        {
+          "rows": [
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            2,
+            1
+          ],
+          "unequal": 0,
+          "max_abs": null,
+          "max_rel_l2": null,
+          "upload": 76185600,
+          "setup_us": 579341,
+          "window_us": 867717,
+          "wait_us": 1856723,
+          "kernel_ns": 2535393400
+        }
+      ]
+    }
+  },
+  "status": "oracle_markers_verified_not_bit_exact; no performance benchmark claimed"
+}

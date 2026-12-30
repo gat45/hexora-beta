@@ -113,22 +113,22 @@
   "timings": {
     "cache_n": 0,
     "prompt_n": 20,
-    "prompt_ms": 1280.388,
-    "prompt_per_token_ms": 64.01939999999999,
-    "prompt_per_second": 15.6202651071394,
+    "prompt_ms": 1304.125,
+    "prompt_per_token_ms": 65.20625,
+    "prompt_per_second": 15.335953225342662,
     "predicted_n": 32,
-    "predicted_ms": 2144.435,
-    "predicted_per_token_ms": 67.01359375,
-    "predicted_per_second": 14.922345512920653,
-    "draft_n": 25,
+    "predicted_ms": 5113.381,
+    "predicted_per_token_ms": 159.79315625,
+    "predicted_per_second": 6.258090292900137,
+    "draft_n": 24,
     "draft_n_accepted": 16,
     "draft_steps": 14,
-    "draft_verify_rows": 25,
-    "draft_rollback_rows": 5,
+    "draft_verify_rows": 24,
+    "draft_rollback_rows": 4,
     "draft_zero_steps": 3,
     "draft_partial_steps": 2,
     "draft_full_steps": 9,
-    "draft_verify_rows_max": 6,
-    "draft_step_ms_avg": 145.47685714285714
+    "draft_verify_rows_max": 5,
+    "draft_step_ms_avg": 347.5682857142857
   }
 }
