@@ -1783,7 +1783,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         chunk_paging_on, low_vmem, baseless_pool_on, arch_supports_elastic, n_htp);
     bool shared_pf_dec_pool_on = shared_pf_eligible &&
         (explicit_shared_pf ? env_flag_enabled("LLAMA_MOE_SHARED_PF_DEC_POOL") : true);
-    // HX45 control and shadow must have identical memory and routing policies.
+    // Control keeps native defaults. Only active HX paths require exclusive slots.
     const char * hx45_value = std::getenv("HEXORA_HX45");
     const std::string hx45_mode = hx45_value ? hx45_value : "";
     const bool hx45_serial = qwen4 && hx39::enabled("HEXORA_OPENCL") && (hx45_mode == "shadow" || hx45_mode == "mix62" || hx45_mode == "serial62");
@@ -1851,7 +1851,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         mobiinfer::use_q4_0_layer_defaults(probe.is_q4_0_experts, model);
     const bool is_compact_qwen4_layer = is_q2k_layer;
     const bool is_16g_device = phys_bytes >= 14LL * 1024LL * 1024LL * 1024LL;
-    // Q4_0 inherits the same 16 GB compact Qwen4 profile as Q2_K (DFlash + layer-windows).
+    // Only Q2_K uses the compact profile.
     const bool qwen4_q2k_16g = qwen4 && !low_vmem && is_q2k_layer &&
         (memory_budget_mb >= 12000 || (is_16g_device && memory_budget_mb >= 10200));
 
@@ -2440,6 +2440,11 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         dft_in.cache_slots = physical_cache_slots;
         const float auto_p_min = mobiinfer::default_draft_p_min(dft_in);
         const float eff_p_min  = mobiinfer::resolve_draft_p_min(cfg_draft_p_min, auto_p_min);
+        if (is_q4_0_layer) {
+            LOGi("HXQ40 physical_slots=%d auto_p_min=%.6f effective_p_min=%.6f adaptive=%d base=%d cap=%d hc=%d",
+                int(physical_cache_slots), auto_p_min, eff_p_min, int(resolved_adaptive),
+                int(resolved_n_base), int(resolved_n_max), int(cfg_hc_group_norm));
+        }
         if (eff_p_min != p.speculative.draft.p_min) {
             p.speculative.draft.p_min = eff_p_min;
             LOGi("MoE runtime: auto draft_p_min=%.2f (cache_slots=%d)",

@@ -105,7 +105,7 @@ inline bool is_qwen4_q40_bundle(const std::string & path) {
     return path.find("qwen4-35b-a3b-q40") != std::string::npos;
 }
 
-// Q4_0 external experts (432 MiB/layer) use the same compact Qwen4 profile as Q2_K.
+// Q4_0 external experts (432 MiB/layer) are identified independently of Q2_K.
 inline bool use_q4_0_layer_defaults(bool manifest_q4_0, const std::string & model_path) {
     return manifest_q4_0 || is_qwen4_q40_bundle(model_path);
 }
@@ -149,12 +149,7 @@ struct LayerWindows {
         }
         if (allow_builtin && qwen4_q2k_16g && n_htp == 1 &&
             benchmark_cache_slots == -1 && !config_had_prefetch) {
-            if (false && is_q4_0) {
-                // Q4_0 inherits the Q2_K shape, rescaled to its actual decode window width.
-                if (cache_slots >= 8) {
-                    return scaled_qwen4_layer_windows(cache_slots * 40);
-                }
-            } else if (cache_slots == 172 && prefetch == 16) {
+            if (!is_q4_0 && cache_slots == 172 && prefetch == 16) {
                 return kQwen4Q2k16gDefaultLayerWindows;
             }
         }
@@ -220,8 +215,7 @@ inline bool use_gsq_sm8850_profile(bool gsq_q3k, std::string_view soc) {
 inline bool use_v81_16g_q2k_prefetch_profile(
         bool qwen4_q2k_16g, bool is_16g_device, bool chunk_paging_on,
         int memory_budget_mb, int context_size, int htp_arch, bool is_q4_0 = false) {
-    (void) is_q4_0; // Q4_0 inherits the compact profile via qwen4_q2k_16g.
-    return qwen4_q2k_16g && is_16g_device && chunk_paging_on &&
+    return !is_q4_0 && qwen4_q2k_16g && is_16g_device && chunk_paging_on &&
            memory_budget_mb == 11200 && context_size == 4096 &&
            hexagon_htp_arch_from_version(htp_arch) == HexagonHtpArch::V81;
 }
@@ -258,8 +252,7 @@ struct DraftDefaultsInput {
     bool minicpm5 = false;
     bool sage = false;
     bool is_q2k_layer = false;
-    // Q4_0 external experts inherit the compact Qwen4 DFlash default profile (same as Q2_K):
-    // fixed draft n_max=6, hc_group_norm=1, no adaptive shrink to 3 drafts on Q4_0.
+    // Q4_0 uses HC=2. Fixed depth 3; adaptive depth depends on the budget.
     bool is_q4_0_layer = false;
     int  cache_slots = 0;
     int  fallback_draft = 3;
@@ -289,6 +282,7 @@ inline float default_draft_p_min(const DraftDefaultsInput & in) {
         return 0.30f;
     }
     if (in.is_dflash && in.qwen4 && in.cache_slots > 0) {
+        if (in.is_q4_0_layer && in.cache_slots <= 64) return 0.20f;
         if (!in.compact_profile() && in.cache_slots <= 140) {
             return 0.30f;
         }
