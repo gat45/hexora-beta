@@ -8420,10 +8420,11 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
         if(!hx47::all_layers())moe_log("HX47 launch enter layer=%d keep=%d cpu_n=%d policy=%d rows=%lld epoch=%llu",u.layer,keep,cpu_n,policy,(long long)dst->ne[1],(unsigned long long)p.graph_epoch);
         const int n=int(dst->ne[1]);
         if(!ggml_is_contiguous(dst->src[0]) || ggml_nbytes(dst->src[0])!=ggml_nbytes(dst)){
+            p.hx47_job.drain();
             p.record_step_error(u.layer,"HX47 mapping shape");return;
         }
         std::memmove(dst->data,dst->src[0]->data,ggml_nbytes(dst));
-        if(p.has_step_error())return;
+        if(p.has_step_error()){p.hx47_job.drain();return;}
         try{
             const auto arm=hx47::all_layers()?hx47::arm():hx47::Arm::off;
             if(arm==hx47::Arm::htp){
@@ -8558,8 +8559,13 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                 auto d=f.device;
                 if(hx47::dynamic_route(arm)){
                     const bool active=hx47::plan_resident(*d,batch);
+                    std::array<hx47::Route,2> routes{};
+                    for(int row=0;row<n;++row)routes[row]=batch[row].route;
+                    f.start(std::move(batch),active?2:1,[d](const hx47::Work &w){
+                        return hx47::run_resident(*d,w);
+                    });
                     for(int row=0;row<n;++row){
-                        const auto route=batch[row].route;
+                        const auto route=routes[row];
                         if(!route.hit()){
                             p.hx47_fallback_80.fetch_add(1,std::memory_order_relaxed);
                             continue;
@@ -8572,9 +8578,6 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                                 std::memcpy((char*)dst->data+row*dst->nb[1]+r*dst->nb[0],&skip,4);
                         }
                     }
-                    f.start(std::move(batch),active?2:1,[d](const hx47::Work &w){
-                        return hx47::run_resident(*d,w);
-                    });
                 }else{
                 const int dispatch=arm==hx47::Arm::off?hx47::mode():(arm==hx47::Arm::serial?1:2);
                 f.start(std::move(batch),dispatch,[d,arm](const hx47::Work &w){
@@ -8657,7 +8660,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
             }
             std::vector<hx47::IDs> ids;
             for(int row=0;row<n;row++)ids.push_back(hx47_read_ids(dst->src[1],row));
-            auto batch=p.hx47_job.join(ids,p.graph_epoch);
+            auto batch=p.hx47_job.join(ids,p.graph_epoch,u.layer);
             const auto joined=hx47::us();
             if(wt)trace.begin(p.graph_epoch,u.layer,n);
             p.hx47_collects.fetch_add(1,std::memory_order_relaxed);
@@ -8681,12 +8684,13 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                     bytes+=item.bytes;kernel_ns+=item.kernel_ns;
                     hits+=item.hits;cross+=item.cross;evictions+=item.evictions;
                 }
+                const auto timing=hx47::profile_span(batch,p.hx47_job.launch_us,hx47::dynamic_route(arm));
                 report("HX47P arm=%d epoch=%llu layer=%d rows=%d window_us=%lld wait_us=%lld gpu_us=%lld bytes=%llu submit_offset_us=%lld finish_offset_us=%lld kernel_ns=%llu cache=%d slots=%u hits=%llu cross=%llu evictions=%llu",
                     int(arm),(unsigned long long)p.graph_epoch,u.layer,n,
                     (long long)(join_us-p.hx47_job.launch_us),(long long)(joined-join_us),
-                    (long long)(batch.back().finish-batch.front().t0),(unsigned long long)bytes,
-                    (long long)(batch.front().submit-p.hx47_job.launch_us),
-                    (long long)(batch.back().finish-p.hx47_job.launch_us),(unsigned long long)kernel_ns,
+                    (long long)timing.gpu,(unsigned long long)bytes,
+                    (long long)timing.submit,
+                    (long long)timing.finish,(unsigned long long)kernel_ns,
                     int(hx47::persistent()),hx47::capacity,(unsigned long long)hits,
                     (unsigned long long)cross,(unsigned long long)evictions);
             }
