@@ -128,9 +128,11 @@ Aucun fichier de code modifie dans cette passe (lecture seule).
       op-level MUL_MAT Q4_0 mesuree (239 GFLOPS n=1, 2,30 TFLOPS n=512) mais
       pas de modele dense complet (aucun petit GGUF local).
 - [ ] Mesurer une concurrence reelle Vulkan (Omni/vision) + HTP (Qwen4) :
-      RAM, temperature, contention DDR/UFS, latence Omni. Partiel : charge
-      Vulkan MUL_MAT Q4_0 + Qwen4 HTP mesuree en ABBA (docs/66) -> ralentit
-      HTP de 16,6 % en chaud ; pas de test Omni/vision ni frequencies DDR.
+      RAM, temperature, contention DDR/UFS, latence Omni. Partiel : test decisif
+      6 repetitions x 4 charges (docs/68, artifacts/p1_decisive_*) -> Vulkan
+      ralentit le HTP de 12-14 %, memoire de 23-26 %, CPU de 1-5 % ; DFlash2 et
+      lectures expertes chaudes inchanges ; DDR/GPU/CPU/temperatures/RAM releves.
+      Pas de test Omni/vision (latence Omni indisponible) ni frequence HTP.
 - [x] Verifier que les optimisations disque (O_DIRECT, prefetch, chunk paging)
       restent actives quand un mode GPU est choisi ; documenter les conflits
       HX47 (`!prefetch_slots`, `!lookahead.enabled`, `st.global_slots` etc.).

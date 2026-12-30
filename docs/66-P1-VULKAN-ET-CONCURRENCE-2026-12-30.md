@@ -44,6 +44,8 @@ Moyennes : **N = 26,14 tok/s**, **V = 21,80 tok/s** → la charge Vulkan
 **ralentit le HTP de 16,6 %** en etat chaud. Le gain initial de +16,9 % etait
 donc du a **l'echauffement/cache entre la 1ere et la 2e requete P2**, pas au
 GPU. Artefact : `artifacts/p1_vulkan_warm_abba_20261230.json`.
+Confirmation etendue : test decisif 6 repetitions x 4 charges dans docs/68
+(artefacts `p1_decisive_*`).
 
 Limite : la charge Vulkan etait un bench MUL_MAT Q4_0 (pas Omni/vision) ;
 frequences DDR/GPU/HTP, acceptation DFlash2 par requete, UFS et latence Omni
