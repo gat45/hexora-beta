@@ -2012,6 +2012,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     bool decode_split_overlap = false;
 #ifdef HX47_ENABLED
     bool hx47_active = false;
+    ggml_tensor *hx_gate=nullptr, *hx_up=nullptr, *hx_product=nullptr;
     // Mirrors the output gather in qwen4exp.cpp. this->n_tokens is the
     // original ubatch size, n_tokens is the current MoE tensor width.
     const bool hx47_sweep = hx47::all_layers();
@@ -2308,7 +2309,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
 
             if (has_gate) {
+#ifdef HX47_ENABLED
+                if(hx47_active && hx47::stages()){hx_gate=cur; hx_up=up;}
+#endif
                 cur = ggml_swiglu_split(ctx0, cur, up);
+#ifdef HX47_ENABLED
+                if(hx_gate) hx_product=cur;
+#endif
                 cb(cur, "ffn_moe_swiglu", il);
             } else {
                 cur = ggml_silu(ctx0, cur);
@@ -2373,7 +2380,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
 #ifdef HX47_ENABLED
     if(hx47_active){
-        experts=moe_slots->hx47_collect(ctx0,il,experts,selected_experts,weights);
+        experts=moe_slots->hx47_collect(ctx0,il,experts,selected_experts,weights,hx_gate,hx_up,hx_product);
         cb(experts,"hx47_join8",il);
     }
 #endif
