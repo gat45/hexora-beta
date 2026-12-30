@@ -217,6 +217,16 @@ struct server_slot {
     // Speculative decoding stats
     int32_t n_draft_total = 0;      // Total draft tokens generated
     int32_t n_draft_accepted = 0;   // Draft tokens actually accepted
+    // Per-step instrumentation (HX): one step = one speculative verification pass.
+    int32_t n_draft_steps = 0;
+    int64_t n_draft_verify_rows = 0;
+    int64_t n_draft_rollback_rows = 0;
+    int32_t n_draft_zero_steps = 0;
+    int32_t n_draft_partial_steps = 0;
+    int32_t n_draft_full_steps = 0;
+    int32_t n_draft_verify_rows_max = 0;
+    double  t_draft_steps_ms = 0.0;
+    int64_t t_spec_step_start_us = 0;
     bool spec_decode_replacement = false;
     std::optional<size_t> spec_replay_draft_prefix; // Original draft IDs in a checkpoint replay
 
@@ -252,6 +262,15 @@ struct server_slot {
         // clear speculative decoding stats
         n_draft_total = 0;
         n_draft_accepted = 0;
+        n_draft_steps = 0;
+        n_draft_verify_rows = 0;
+        n_draft_rollback_rows = 0;
+        n_draft_zero_steps = 0;
+        n_draft_partial_steps = 0;
+        n_draft_full_steps = 0;
+        n_draft_verify_rows_max = 0;
+        t_draft_steps_ms = 0.0;
+        t_spec_step_start_us = 0;
         q4_recompute_pending = false;
         i_batch = -1;
 
@@ -469,6 +488,14 @@ struct server_slot {
         if (n_draft_total > 0) {
             timings.draft_n          = n_draft_total;
             timings.draft_n_accepted = n_draft_accepted;
+            timings.draft_steps      = n_draft_steps;
+            timings.draft_verify_rows = n_draft_verify_rows;
+            timings.draft_rollback_rows = n_draft_rollback_rows;
+            timings.draft_zero_steps = n_draft_zero_steps;
+            timings.draft_partial_steps = n_draft_partial_steps;
+            timings.draft_full_steps = n_draft_full_steps;
+            timings.draft_verify_rows_max = n_draft_verify_rows_max;
+            timings.draft_step_ms_avg = n_draft_steps > 0 ? t_draft_steps_ms / n_draft_steps : 0.0;
         }
 
         return timings;
@@ -563,6 +590,16 @@ struct server_slot {
             SLT_INF(*this,
                     "draft acceptance = %0.5f (%5d accepted / %5d generated)\n",
                     draft_ratio, n_draft_accepted, n_draft_total);
+            const double avg_verify = n_draft_steps > 0
+                ? (double) n_draft_verify_rows / (double) n_draft_steps : 0.0;
+            const double avg_step_ms = n_draft_steps > 0
+                ? t_draft_steps_ms / (double) n_draft_steps : 0.0;
+            SLT_INF(*this,
+                    "draft steps = %d, avg_verify_rows = %.2f (max %d), zero = %d, partial = %d, full = %d, "
+                    "rollback_rows = %lld, avg_step_ms = %.2f\n",
+                    n_draft_steps, avg_verify, n_draft_verify_rows_max,
+                    n_draft_zero_steps, n_draft_partial_steps, n_draft_full_steps,
+                    (long long) n_draft_rollback_rows, avg_step_ms);
         }
 
         common_speculative_print_stats(spec);
@@ -4341,6 +4378,11 @@ private:
 
         // generate the actual drafts (if any)
         {
+            for (auto * slot_ptr : drafting) {
+                if (slot_ptr != nullptr) {
+                    slot_ptr->t_spec_step_start_us = ggml_time_us();
+                }
+            }
             common_speculative_draft(spec.get());
             if (q4trace::enabled() && !drafting.empty()) {
                 int n_draft = 0;
@@ -6030,6 +6072,25 @@ private:
                 const size_t matched = ids.size() - 1;
                 slot.n_draft_accepted += std::min(slot.spec_replay_draft_prefix.value_or(matched), matched);
                 slot.spec_replay_draft_prefix.reset();
+
+                // HX per-step instrumentation: proposals, accepted, rollback and step wall time.
+                slot.n_draft_steps++;
+                slot.n_draft_verify_rows += (int64_t) n_draft;
+                if ((int32_t) n_draft > slot.n_draft_verify_rows_max) {
+                    slot.n_draft_verify_rows_max = (int32_t) n_draft;
+                }
+                if (matched == 0) {
+                    slot.n_draft_zero_steps++;
+                } else if (matched < n_draft) {
+                    slot.n_draft_partial_steps++;
+                    slot.n_draft_rollback_rows += (int64_t) (n_draft - matched);
+                } else {
+                    slot.n_draft_full_steps++;
+                }
+                if (slot.t_spec_step_start_us > 0) {
+                    slot.t_draft_steps_ms += (double) std::max<int64_t>(0, ggml_time_us() - slot.t_spec_step_start_us) / 1000.0;
+                    slot.t_spec_step_start_us = 0;
+                }
 
                 if (!was_tree_verify) {
                     // add accepted tokens to the prompt (tree verify already committed exact winning path)

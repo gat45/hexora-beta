@@ -312,6 +312,15 @@ struct result_timings {
     // Optional speculative metrics - only included when > 0
     int32_t draft_n = 0;
     int32_t draft_n_accepted = 0;
+    // HX per-step counters
+    int32_t draft_steps = 0;
+    int64_t draft_verify_rows = 0;
+    int64_t draft_rollback_rows = 0;
+    int32_t draft_zero_steps = 0;
+    int32_t draft_partial_steps = 0;
+    int32_t draft_full_steps = 0;
+    int32_t draft_verify_rows_max = 0;
+    double  draft_step_ms_avg = 0.0;
 
     json to_json() const;
 };

@@ -210,7 +210,44 @@ struct common_speculative_impl {
     int64_t t_draft_us   = 0; // total time spent in generating drafts in this implementation in microseconds.
     int64_t t_accept_us  = 0; // total time spent in accumulation of this implementation in microseconds.
 
-    common_speculative_impl(common_speculative_type type, uint32_t n_seq) : type(type), n_seq(n_seq) {}
+    // HX inner-DSPINE/DFlash per-step counters: one accepted verification step = one
+    // speculative target pass. last_verified_rows is the post-truncation proposal count
+    // handed to the verifier for each sequence.
+    size_t n_step_verified          = 0;
+    size_t n_step_verify_rows_total = 0;
+    size_t n_step_verify_rows_max   = 0;
+    size_t n_step_accept_zero       = 0;
+    size_t n_step_accept_partial    = 0;
+    size_t n_step_accept_full       = 0;
+    size_t n_step_rollback_rows     = 0;
+    std::vector<uint16_t> last_verified_rows;
+
+    void note_verified_rows(llama_seq_id seq_id, uint16_t rows) {
+        if (seq_id >= 0 && seq_id < (llama_seq_id) last_verified_rows.size()) {
+            last_verified_rows[seq_id] = rows;
+        }
+    }
+
+    void note_accept_step(llama_seq_id seq_id, uint16_t accepted) {
+        const uint16_t proposed = (seq_id >= 0 && seq_id < (llama_seq_id) last_verified_rows.size())
+            ? last_verified_rows[seq_id] : 0;
+        n_step_verified++;
+        n_step_verify_rows_total += proposed;
+        if (proposed > n_step_verify_rows_max) {
+            n_step_verify_rows_max = proposed;
+        }
+        if (accepted == 0) {
+            n_step_accept_zero++;
+        } else if (accepted < proposed) {
+            n_step_accept_partial++;
+            n_step_rollback_rows += (size_t) (proposed - accepted);
+        } else {
+            n_step_accept_full++;
+        }
+    }
+
+    common_speculative_impl(common_speculative_type type, uint32_t n_seq)
+        : type(type), n_seq(n_seq), last_verified_rows(n_seq, 0) {}
 
     virtual ~common_speculative_impl() = default;
 
@@ -5634,6 +5671,7 @@ void common_speculative_draft(common_speculative * spec) {
                 // report the post-wrapper count; callers may truncate further (budget) and call
                 // common_speculative_set_verified() again before accept()
                 impl->set_verified(seq_id, (uint16_t) result.size());
+                impl->note_verified_rows(seq_id, (uint16_t) result.size());
 
                 if (!result.empty()) {
                     LOG_DBG("%s: called impl %s, hist size = %zu, call_count = %zu, gen = %zu\n", __func__,
@@ -5674,6 +5712,7 @@ void common_speculative_set_verified(common_speculative * spec, llama_seq_id seq
     common_speculative_impl * impl = spec->impl_last[seq_id];
     if (impl != nullptr) {
         impl->set_verified(seq_id, n_verified);
+        impl->note_verified_rows(seq_id, n_verified);
     }
 }
 
@@ -5690,6 +5729,7 @@ void common_speculative_accept(common_speculative * spec, llama_seq_id seq_id, u
         }
 
         impl->accept(seq_id, n_accepted, false);
+        impl->note_accept_step(seq_id, n_accepted);
         impl->n_call_accept++;
     }
 
@@ -5731,6 +5771,18 @@ void common_speculative_print_stats(const common_speculative * spec) {
                 impl->n_gen_tokens,
                 impl->n_acc_tokens,
                 str_perf.c_str());
+        if (impl->n_step_verified > 0) {
+            LOG_INF("statistics %16s: steps=%" PRIu64 " avg_verify_rows=%.2f max_verify_rows=%" PRIu64
+                    " zero=%" PRIu64 " partial=%" PRIu64 " full=%" PRIu64 " rollback_rows=%" PRIu64 "\n",
+                    common_speculative_type_to_str(impl->type).c_str(),
+                    (uint64_t) impl->n_step_verified,
+                    (double) impl->n_step_verify_rows_total / (double) impl->n_step_verified,
+                    (uint64_t) impl->n_step_verify_rows_max,
+                    (uint64_t) impl->n_step_accept_zero,
+                    (uint64_t) impl->n_step_accept_partial,
+                    (uint64_t) impl->n_step_accept_full,
+                    (uint64_t) impl->n_step_rollback_rows);
+        }
         impl->print_extra_stats();
     }
 }

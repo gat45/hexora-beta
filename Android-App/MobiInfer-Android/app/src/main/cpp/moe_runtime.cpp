@@ -2243,16 +2243,20 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
                 }
                 apply_debug_env_override(env, "debug.mobiinfer.gdn_deferred_commit", "LLAMA_GDN_DEFERRED_COMMIT");
             }
+            const auto eff_ddtree_cfg = common_speculative_resolve_ddtree_config(p.speculative.draft);
+            const int req_verify_rows = mobiinfer::resolve_effective_verify_rows(
+                p.speculative.draft.n_max, eff_ddtree_cfg.enabled, eff_ddtree_cfg.effective_max_rows());
             if ((spec_type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK ||
-                 spec_type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) &&
-                p.speculative.draft.n_max >= p.n_ubatch) {
+                 spec_type == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH ||
+                 spec_type == COMMON_SPECULATIVE_TYPE_DRAFT_DSPINE) &&
+                req_verify_rows > p.n_ubatch) {
                 if (!low_vmem) {
-                    p.n_ubatch = std::max<int32_t>(p.n_ubatch, p.speculative.draft.n_max + 1);
+                    p.n_ubatch = std::max<int32_t>(p.n_ubatch, req_verify_rows);
                     if (p.n_batch < p.n_ubatch) {
                         p.n_batch = p.n_ubatch;
                     }
-                    LOGw("MoE runtime: bumped n_ubatch=%d to satisfy draft n_max=%d",
-                         p.n_ubatch, p.speculative.draft.n_max);
+                    LOGw("MoE runtime: bumped n_ubatch=%d to satisfy verify_rows=%d (n_max=%d ddtree=%d)",
+                         p.n_ubatch, req_verify_rows, p.speculative.draft.n_max, eff_ddtree_cfg.enabled ? 1 : 0);
                 } else {
                     throw std::invalid_argument("Speculative decoding requires ubatch >= draft length + 1");
                 }
@@ -2266,8 +2270,10 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
         }
     }
 
+    const auto eff_ddtree_rows = common_speculative_resolve_ddtree_config(p.speculative.draft);
     const int verify_rows = (!p.speculative.types.empty() && p.speculative.draft.n_max > 0)
-        ? std::clamp(p.speculative.draft.n_max + 1, 1, 8)
+        ? mobiinfer::resolve_effective_verify_rows(
+              p.speculative.draft.n_max, eff_ddtree_rows.enabled, eff_ddtree_rows.effective_max_rows())
         : 1;
     int physical_cache_slots = impl->cache_slots;
     if (chunk_paging_on) {

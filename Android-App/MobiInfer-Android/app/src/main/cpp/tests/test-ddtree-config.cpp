@@ -18,6 +18,7 @@ static void check(bool cond, const char * expr, int line) {
 int main() {
     using mobiinfer::DraftDefaultsInput;
     using mobiinfer::default_spec_ddtree_enabled;
+    using mobiinfer::resolve_effective_verify_rows;
     using mobiinfer::resolve_spec_ddtree_max_rows;
 
     // 1. DDTree stays opt-in by default across all model/quant/vmem combinations
@@ -74,6 +75,19 @@ int main() {
     CHECK(resolve_spec_ddtree_max_rows(2, 5) == 2);
     CHECK(resolve_spec_ddtree_max_rows(1, 5) == 6);
     CHECK(resolve_spec_ddtree_max_rows(9, 5) == 6);
+
+    // 5. resolve_effective_verify_rows (ported from v0.5.15) clamps to [1, 8]
+    //    and accounts for DDTree effective_max_rows when enabled.
+    CHECK(resolve_effective_verify_rows(0, false, 6) == 1);
+    CHECK(resolve_effective_verify_rows(0, true,  8) == 1);
+    CHECK(resolve_effective_verify_rows(3, false, 8) == 4);
+    CHECK(resolve_effective_verify_rows(3, true,  6) == 6);
+    CHECK(resolve_effective_verify_rows(3, true,  8) == 8);
+    CHECK(resolve_effective_verify_rows(6, false, 6) == 7);
+    CHECK(resolve_effective_verify_rows(6, true,  6) == 7);
+    CHECK(resolve_effective_verify_rows(6, true,  8) == 8);
+    CHECK(resolve_effective_verify_rows(7, false, 6) == 8);
+    CHECK(resolve_effective_verify_rows(10, true, 12) == 8);
 
     if (g_failures != 0) {
         std::fprintf(stderr, "test-ddtree-config: %d failure(s)\n", g_failures);

@@ -642,6 +642,14 @@ json result_timings::to_json() const {
     if (draft_n > 0) {
         base["draft_n"] = draft_n;
         base["draft_n_accepted"] = draft_n_accepted;
+        base["draft_steps"] = draft_steps;
+        base["draft_verify_rows"] = draft_verify_rows;
+        base["draft_rollback_rows"] = draft_rollback_rows;
+        base["draft_zero_steps"] = draft_zero_steps;
+        base["draft_partial_steps"] = draft_partial_steps;
+        base["draft_full_steps"] = draft_full_steps;
+        base["draft_verify_rows_max"] = draft_verify_rows_max;
+        base["draft_step_ms_avg"] = draft_step_ms_avg;
     }
 
     if (vision_encode_ms > 0.0) {

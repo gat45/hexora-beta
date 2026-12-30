@@ -404,6 +404,24 @@ inline int resolve_spec_ddtree_max_rows(int cfg_rows, int draft_n_max) {
     return draft_n_max + 1;
 }
 
+// Resolve effective target verify rows for MoE chunk geometry and
+// LLAMA_MOE_WINDOW_MAX_ROWS. When DDTree is enabled, take the max of
+// (draft_n_max + 1) and ddtree_effective_max_rows so tree verify batches never
+// exceed LLAMA_MOE_WINDOW_MAX_ROWS and spill into the cold bank.
+inline int resolve_effective_verify_rows(
+        int  draft_n_max,
+        bool ddtree_enabled,
+        int  ddtree_effective_max_rows) {
+    if (draft_n_max <= 0) {
+        return 1;
+    }
+    int rows = draft_n_max + 1;
+    if (ddtree_enabled) {
+        rows = std::max(rows, ddtree_effective_max_rows);
+    }
+    return std::clamp(rows, 1, 8);
+}
+
 // Chunk paging requires all three MoE expert tensor families to share one HTP buffer
 // type (src/llama-moe-slot.cpp); dual-HTP layer splitting (e.g. SM8750 HTP0+HTP1)
 // splits layers across two buffer types and must fall back to standard dynamic window.
