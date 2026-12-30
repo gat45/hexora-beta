@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <utility>
 #include <cmath>
 #include <algorithm>
 #include <chrono>
@@ -196,21 +197,28 @@ inline unsigned seed_pairs(int layer){
     const unsigned pairs=std::min(80u,capacity/2);
     return ((layer+1)*pairs)/40-(layer*pairs)/40;
 }
-inline Route choose(const Cache &cache,const Work &w){
-    int first=-1;
+// Every exclusive resident removed saves one unique HTP request. Shared
+// residents only save one when both rows omit them. Break shared ties by
+// physical position so permutations of the two top-8s agree.
+inline Route choose(const Cache &cache,const Work &w,const Work *other=nullptr){
+    std::array<std::pair<int,int>,8> candidates{};
+    unsigned count=0;
     for(int r=0;r<8;++r){
+        const int pos=w.all_pos[r];
+        require(pos>=0 && pos<256,"resident position");
         for(const auto &e:cache.cells){
-            if(e.layer!=w.layer || e.pos!=w.all_pos[r])continue;
+            if(e.layer!=w.layer || e.pos!=pos)continue;
             require(e.indexed==w.indexed && (!w.indexed || e.crc==w.all_crc[r]),"resident manifest changed");
-            if(first>=0){
-                require(w.all_pos[first]!=w.all_pos[r],"resident alias");
-                return {first,r,false};
-            }
-            first=r;
+            const bool shared=other && std::find(other->all_pos.begin(),other->all_pos.end(),pos)!=other->all_pos.end();
+            candidates[count++]={shared?256+pos:r,r};
             break;
         }
     }
-    return {};
+    if(count<2)return {};
+    std::partial_sort(candidates.begin(),candidates.begin()+2,candidates.begin()+count);
+    const int a=candidates[0].second,b=candidates[1].second;
+    require(w.all_pos[a]!=w.all_pos[b],"resident alias");
+    return {std::min(a,b),std::max(a,b),false};
 }
 inline void select_pair(Work &w,Route route){
     require(route.a>=0 && route.a<route.b && route.b<8,"resident pair");
@@ -226,7 +234,8 @@ inline bool plan_rows(const Cache&cache,std::vector<Work>&batch){
     bool work=false;
     for(auto &w:batch){
         require(w.layer==layer,"mixed resident layers");
-        Route route=choose(cache,w);
+        const Work *other=batch.size()==2?(&w==&batch[0]?&batch[1]:&batch[0]):nullptr;
+        Route route=choose(cache,w,other);
         if(!slots && seed_pairs(layer)){
             // One cold task per batch. For 160 slots add the second pair
             // below in the same worker, using distinct ranks of this row.
@@ -236,6 +245,42 @@ inline bool plan_rows(const Cache&cache,std::vector<Work>&batch){
         if(route.hit() || route.seed){select_pair(w,route);work=true;}
     }
     return work;
+}
+// Keep the rectangular row stride for speculative first-row tracking.
+// Repeated IDs are coalesced by the slot manager before acquisition.
+// A GPU rank in one row may still be a required HTP rank in the other.
+struct Demand {
+    unsigned mask=0, unique_before=0, unique_after=0;
+    bool omitted(size_t i)const{return (mask & (1u<<i))!=0;}
+    void verify(int row,const Route &r)const{
+        const unsigned expected=r.hit()?((1u<<r.a)|(1u<<r.b)):0u;
+        require(((mask>>(8*row))&255u)==expected,"HX47 GPU route changed after demand");
+    }
+};
+inline Demand filter_demand(std::vector<int32_t>& ids,const std::vector<Work>& rows){
+    require((rows.size()==1 || rows.size()==2) && ids.size()==8*rows.size(),"resident demand shape");
+    Demand plan;
+    std::array<bool,256> before{},after{};
+    for(size_t row=0;row<rows.size();++row){
+        const auto &w=rows[row];
+        for(unsigned i=0;i<8;i++){
+            int id=ids[row*8+i];
+            require(id>=0 && id<256 && id==w.ids[i] &&
+                    std::find(w.ids.begin(),w.ids.begin()+i,id)==w.ids.begin()+i,"resident top8");
+            if(!before[id]){before[id]=true;++plan.unique_before;}
+        }
+        const auto r=w.route;
+        if(!r.hit())continue;
+        require(r.a<r.b && r.b<8,"resident demand ranks");
+        const int anchor=r.a!=0?0:(r.b!=1?1:2);
+        for(int rank:{r.a,r.b}){
+            const size_t index=8*row+rank;
+            plan.mask|=1u<<index;
+            ids[index]=w.ids[anchor];
+        }
+    }
+    for(int id:ids)if(!after[id]){after[id]=true;++plan.unique_after;}
+    return plan;
 }
 struct Result{
     Route route;
