@@ -147,7 +147,7 @@ public:
         ggml_tensor * expert_ids,
         int layer);
     void process(int layer, const ggml_tensor * expert_ids, ggml_tensor * slot_ids,
-                 bool deferred, const ggml_tensor * lookahead_pred = nullptr);
+                 bool deferred, const ggml_tensor * lookahead_pred = nullptr, bool resident_demand = false);
     void process(int layer, const ggml_tensor * expert_ids, ggml_tensor * slot_ids,
                  const ggml_tensor * lookahead_pred = nullptr);
 
