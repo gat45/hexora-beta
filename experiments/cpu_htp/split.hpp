@@ -45,8 +45,14 @@ struct Expert {
 };
 using IDs=std::array<int,8>;
 struct Plan {IDs a,b;unsigned mask;uint64_t epoch;};
+inline bool id_ok(int id){return id>=-1&&id<256;}
 inline Plan plan(IDs a,IDs b,unsigned ready,unsigned n,uint64_t epoch){
  if(n>2)throw std::invalid_argument("split");
+ if(ready&~0xffu)throw std::invalid_argument("split ready bits");
+ for(int i=0;i<8;i++){
+   if(!id_ok(a[i])||!id_ok(b[i]))throw std::invalid_argument("split id");
+   if(a[i]>=0&&b[i]>=0)throw std::invalid_argument("split double owner");
+ }
  Plan p{a,b,0,epoch};
  for(int i=7;i>=0&&n;i--)if((ready>>i&1)&&a[i]>=0&&b[i]==-1){
    p.mask|=1u<<i;p.a[i]=-1;--n;
@@ -56,8 +62,15 @@ inline Plan plan(IDs a,IDs b,unsigned ready,unsigned n,uint64_t epoch){
 }
 inline bool valid(const Plan&p,uint64_t current,const IDs&final_b){
  if(p.epoch!=current)return false;
+ if(p.mask&~0xffu)return false;
  for(int i=0;i<8;i++){
-   if((p.a[i]>=0)+(final_b[i]>=0)+int(p.mask>>i&1)!=1)return false;
+   if(!id_ok(p.a[i])||!id_ok(p.b[i])||!id_ok(final_b[i]))return false;
+   const bool cpu=((p.mask>>i)&1)!=0;
+   if(cpu){
+     if(p.a[i]!=-1||final_b[i]!=-1)return false;
+     continue;
+   }
+   if((p.a[i]>=0)+(final_b[i]>=0)!=1)return false;
  }
  return true;
 }

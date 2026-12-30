@@ -46,6 +46,20 @@ int main(){
    assert(!(p.mask&~ready));assert(unsigned(__builtin_popcount(p.mask))==(unsigned(__builtin_popcount(ready))>=n?n:0u));
  }
  assert(plan(a,b,1,2,0).mask==0);
+ // Negative/contract checks (issue #14): invalid ids, mask bits outside 0..7,
+ // duplicate ownership, CPU rank remapped in final_b, stale epoch.
+ {
+   auto p=plan(a,b,127,1,1);
+   IDs fb=b; fb[7]=7;
+   assert(valid(p,1,fb));
+   fb[6]=6; assert(!valid(p,1,fb)); // CPU rank must stay unmapped in B
+   fb[6]=-1; fb[7]=9999; assert(!valid(p,1,fb));
+   fb[7]=-2; assert(!valid(p,1,fb));
+   fb[7]=7; auto bad=p; bad.mask|=256u; assert(!valid(bad,1,fb));
+   bad=p; bad.a[0]=-2; assert(!valid(bad,1,fb));
+   bad=p; bad.a[0]=0; bad.mask|=1u; assert(!valid(bad,1,fb));
+   assert(!valid(p,2,fb));
+ }
  auto z=plan(a,b,255,1,3);
  assert(!valid(z,4,b));b[7]=7;assert(!valid(z,3,b));b.fill(-1);
  std::cout<<"layer,rows,cpu_ranks,host_cpu_ns,host_mock_ns,relative_l2,max_abs\n";
