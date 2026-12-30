@@ -63,6 +63,14 @@ inline Arm arm() {
 }
 inline bool full_gpu(Arm a){return a==Arm::gpu || a==Arm::oracle;}
 inline bool all_layers(){return arm()!=Arm::off && mode()!=0 && !cpu_mode();}
+// The last Qwen4 MoE can see only the selected outputs of a larger
+// prefill. Never infer decode eligibility from the local tensor alone.
+// For a full sweep reject a projected final layer before opening layer 0.
+inline constexpr bool full_batch_rows(int64_t batch, int64_t local, int64_t outputs,
+                                      bool projects_last) {
+    return (batch == 1 || batch == 2) && local == batch &&
+           (!projects_last || outputs == batch);
+}
 inline bool persistent(){
     const char *opt=std::getenv("HEXORA_HX47_CACHE");
     return all_layers() && opt && std::strcmp(opt,"multi")==0;
