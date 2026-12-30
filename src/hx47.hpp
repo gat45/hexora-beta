@@ -1,5 +1,7 @@
 #pragma once
 #include <array>
+#include <cmath>
+#include <algorithm>
 #include <chrono>
 #include <cerrno>
 #include <cstdio>
@@ -19,7 +21,7 @@ namespace hx47 {
 #define HX47_CACHE_SLOTS 32
 #endif
 constexpr unsigned M=589824, R=3*M, capacity=HX47_CACHE_SLOTS, N=capacity*R;
-static_assert(capacity==2 || capacity==32, "cache capacity");
+static_assert(capacity>=2 && capacity<=320, "cache capacity");
 using IDs=std::array<int,8>;
 inline void require(bool b,const char* why){if(!b)throw std::runtime_error(why);}
 inline int mode(){
@@ -44,11 +46,35 @@ inline Object identify(int fd){
     struct stat s{};require(fd>=0&&!fstat(fd,&s)&&s.st_ino,"unidentified fd");
     return {uint64_t(s.st_dev),uint64_t(s.st_ino)};
 }
+// Opt in before context creation. Keep these settings fixed until teardown.
+enum class Arm { off, htp, gpu, serial, parallel, oracle };
+inline Arm arm() {
+    static const Arm value=[] {
+        const char *s=std::getenv("HEXORA_HX47_BENCH");
+        if(!s || !*s || !std::strcmp(s,"off"))return Arm::off;
+        if(!std::strcmp(s,"htp"))return Arm::htp;
+        if(!std::strcmp(s,"gpu"))return Arm::gpu;
+        if(!std::strcmp(s,"serial"))return Arm::serial;
+        if(!std::strcmp(s,"parallel"))return Arm::parallel;
+        if(!std::strcmp(s,"oracle"))return Arm::oracle;
+        return Arm::off;
+    }();
+    return value;
+}
+inline bool full_gpu(Arm a){return a==Arm::gpu || a==Arm::oracle;}
+inline bool all_layers(){return arm()!=Arm::off && mode()!=0 && !cpu_mode();}
+inline bool persistent(){
+    const char *opt=std::getenv("HEXORA_HX47_CACHE");
+    return all_layers() && opt && std::strcmp(opt,"multi")==0;
+}
 struct Work{
+    int layer=0;
     IDs ids{};
     std::array<int,2> pos{};
     std::array<unsigned,3> offset{};
     std::array<uint32_t,2> crc{};
+    std::array<int,8> all_pos{};
+    std::array<uint32_t,8> all_crc{};
     bool indexed=false;
     std::string path;
     std::vector<Object> htp;
@@ -79,25 +105,26 @@ struct Work{
         }
     }
 };
-// Single layer, single model, one in-flight pair. Metadata only, no weight storage.
+// One model/device. LayerFiles binds each layer to an immutable record file.
 struct Plan {
     std::array<unsigned,2> slot{capacity,capacity};
     std::array<bool,2> load{};
-    unsigned misses=0,evicted=0;
+    unsigned misses=0,evicted=0,cross=0;
 };
 struct Cache {
-    struct Entry { int pos=-1; uint32_t crc=0; bool indexed=false; uint64_t age=0; };
+    struct Entry { int pos=-1; uint32_t crc=0; bool indexed=false; uint64_t age=0; int layer=-1; uint64_t epoch=0; };
     std::array<Entry,capacity> cells{};
-    uint64_t tick=0;
-    Plan reserve(const Work&w) {
+    uint64_t tick=0,replacements=0;
+    Plan reserve(const Work&w,bool multi=false) {
         Plan p;
         std::array<bool,capacity> pinned{};
         // Claim both hits before placing any miss, including the second rank.
         for(unsigned i=0;i<2;i++) for(unsigned j=0;j<capacity;j++){
             auto &e=cells[j];
-            if(e.pos!=w.pos[i])continue;
+            if(e.layer!=w.layer || e.pos!=w.pos[i])continue;
             require(!pinned[j] && e.indexed==w.indexed &&
                     (!w.indexed||e.crc==w.crc[i]),"manifest changed");
+            p.cross+=e.epoch!=w.epoch;
             pinned[j]=true;p.slot[i]=j;break;
         }
         for(unsigned i=0;i<2;i++)if(p.slot[i]==capacity){
@@ -110,14 +137,35 @@ struct Cache {
             p.evicted+=cells[victim].pos>=0;
             pinned[victim]=true;p.slot[i]=victim;p.load[i]=true;++p.misses;
         }
-        for(unsigned i=0;i<2;i++)cells[p.slot[i]]={w.pos[i],w.crc[i],w.indexed,++tick};
+        // Scan-resistant insertion. Preserve a rotating hot set across the
+        // 40-layer sweep, leaving room for same-batch pairs on the second row.
+        constexpr uint64_t hot=uint64_t(1)<<63;
+        constexpr unsigned limit=capacity-std::min(16u,capacity/2);
+        for(unsigned i=0;i<2;i++){
+            auto &e=cells[p.slot[i]];
+            bool protect=false;
+            if(multi && capacity>=8){
+                if(!p.load[i]) protect=(e.age&hot) || e.epoch!=w.epoch;
+                else protect=e.pos<0 ? p.slot[i]<limit : (++replacements%31==0);
+            }
+            e={w.pos[i],w.crc[i],w.indexed,(protect?hot:0)|++tick,w.layer,w.epoch};
+            if(protect){
+                unsigned count=0;
+                Entry *oldest=nullptr;
+                for(auto &x:cells)if(x.age&hot){
+                    ++count;
+                    if(!oldest || x.age<oldest->age)oldest=&x;
+                }
+                if(count>limit)oldest->age&=~hot;
+            }
+        }
         return p;
     }
 };
 struct Result{
     std::vector<float> pair;
     Plan plan{};
-    uint64_t bytes=0;
+    uint64_t bytes=0,kernel_ns=0,hits=0,cross=0,evictions=0;
     int64_t t0=0,submit=0,finish=0;
     float t_gate=0,t_up=0,t_act=0,t_down=0;
 };
@@ -138,6 +186,37 @@ inline void read_record(int fd,int position,unsigned char*dst){
 struct Device;
 std::shared_ptr<Device> create();
 Result calculate(Device&,const Work&);
+// Reuse the two-expert OpenCL kernels without changing rank order.
+template<class Kernel> Result run_gpu(const Work &w, bool all, Kernel kernel){
+    if(!all)return kernel(w);
+    Result out;
+    Work q=w;
+    for(unsigned i=0;i<8;i+=2){
+        q.pos={w.all_pos[i],w.all_pos[i+1]};
+        q.crc={w.all_crc[i],w.all_crc[i+1]};
+        auto p=kernel(q);
+        require(p.pair.size()==2*w.x.size(),"GPU pair shape");
+        if(!i){out.t0=p.t0;out.submit=p.submit;}
+        out.finish=p.finish;
+        out.bytes+=p.bytes;
+        out.kernel_ns+=p.kernel_ns;
+        out.hits+=p.hits;out.cross+=p.cross;out.evictions+=p.evictions;
+        out.pair.insert(out.pair.end(),p.pair.begin(),p.pair.end());
+    }
+    return out;
+}
+struct Diff { double max_abs=0,err=0,norm=0; size_t unequal=0; };
+inline Diff compare(const float*ref,const float*got,size_t n){
+    Diff d;
+    for(size_t i=0;i<n;++i){
+        require(std::isfinite(ref[i])&&std::isfinite(got[i]),"nonfinite oracle");
+        double v=double(ref[i])-got[i];
+        d.max_abs=std::max(d.max_abs,std::abs(v));
+        d.err+=v*v;d.norm+=double(ref[i])*ref[i];
+        d.unequal+=std::memcmp(ref+i,got+i,sizeof(float))!=0;
+    }
+    return d;
+}
 struct Flight{
     std::mutex lock;
     std::shared_ptr<Device> device;
@@ -166,6 +245,7 @@ struct BatchFlight {
     uint64_t epoch=0;
     std::vector<IDs> expected;
     std::future<std::vector<Result>> pending;
+    int64_t launch_us=0;
     template<class F> void start(std::vector<Work> batch,int policy,F run){
         std::lock_guard<std::mutex> g(lock);
         require(!pending.valid() && (batch.size()==1||batch.size()==2),"invalid batch flight");
@@ -177,6 +257,7 @@ struct BatchFlight {
                 w.hidden==batch[0].hidden && w.offset==batch[0].offset,"inconsistent rows");
             expected.push_back(w.ids);
         }
+        launch_us=us();
         pending=std::async(policy==2?std::launch::async:std::launch::deferred,
            [work=std::move(batch),run]() {
                 std::vector<Result> results;
@@ -198,7 +279,9 @@ struct BatchFlight {
         std::lock_guard<std::mutex> g(lock);
         std::exception_ptr error;
         if (pending.valid()) {
-            try {
+            if(pending.wait_for(std::chrono::seconds(0))==std::future_status::deferred){
+                pending={};
+            }else try {
                 (void) pending.get();
             } catch (...) {
                 error = std::current_exception();
