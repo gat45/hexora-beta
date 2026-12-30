@@ -472,12 +472,14 @@ def cmd_capture(args):
         'LLAMA_MOE_GLOBAL_POOL=0','LLAMA_MOE_CHUNK_POOL_SHARE_SLOTS=0','LLAMA_MOE_GLOBAL_SPARE_SLOTS=0',
         'LLAMA_MOE_MATMUL_SPLIT=0','LLAMA_MOE_DSP_SLOT_MAP_STAGE2=0','LLAMA_MOE_DECODE_SPLIT_OVERLAP=0',
         'LLAMA_MOE_SHARED_PF_DEC_POOL=0','LLAMA_MOE_LOOKAHEAD_PREFETCH=0','LLAMA_MOE_PREFETCH_REFRESH=0',
-        'HEXORA_ALLOC_FNV=off','HEXORA_WARM_PROFILE=1',
+        'HEXORA_ALLOC_FNV=off','HEXORA_WARM_PROFILE=1','LLAMA_MOE_CHUNK_TRACE=1',
         'HEXORA_ROUTE_TRACE=/data/user/0/' + PKG + '/files/route_cap.txt',
         'HEXORA_HX47_TRACE_FILE=/data/user/0/' + PKG + '/files/route_cap.log',
+        'HEXORA_PAGER_TRACE=/data/user/0/' + PKG + '/files/pager_cap.log',
     ]
     route_rel = 'files/route_cap.txt'
     log_rel = 'files/route_cap.log'
+    pager_rel = 'files/pager_cap.log'
     results = []
     def configuration(rel, data):
         backup = rel + '.hx47-' + uid
@@ -513,7 +515,7 @@ def cmd_capture(args):
                     time.sleep(0.5)
                 raise TimeoutError('not ready')
 
-            def send_prompt(pi, prev_route, prev_log):
+            def send_prompt(pi, prev_route, prev_log, prev_pager):
                 key = app('cat files/backend/qwen_api.key').decode().strip().splitlines()[-1].strip()
                 body = dict(prompt=PROMPTS[pi], n_predict=args.n_predict, temperature=0, seed=42,
                             stream=False, return_tokens=True, cache_prompt=False)
@@ -524,12 +526,15 @@ def cmd_capture(args):
                 time.sleep(0.5)
                 route_full = app('cat ' + route_rel)
                 log_full = app('cat ' + log_rel)
+                pager_full = app('cat ' + pager_rel)
                 route = route_full[prev_route:]
                 hxlog = log_full[prev_log:]
+                pager = pager_full[prev_pager:]
                 base = out / f'p{pi}'
                 base.with_suffix('.json').write_bytes(raw)
                 base.with_suffix('.txt').write_bytes(route)
                 base.with_suffix('.hx47log').write_bytes(hxlog)
+                base.with_suffix('.pagerlog').write_bytes(pager)
                 tokens = resp.get('tokens', [])
                 t = resp.get('timings', {})
                 results.append(dict(prompt=pi, tokens=tokens, predicted_ms=t.get('predicted_ms'),
@@ -538,26 +543,26 @@ def cmd_capture(args):
                                     persistent=bool(args.persistent)))
                 print(pi, 'tokens', len(tokens), 'tps', results[-1]['tps'],
                       'lines', route.count(b'\n'), flush=True)
-                return len(route_full), len(log_full)
+                return len(route_full), len(log_full), len(pager_full)
 
             if args.persistent:
                 stop(); time.sleep(1.0)
-                for rel in (route_rel, log_rel):
+                for rel in (route_rel, log_rel, pager_rel):
                     app('rm -f ' + rel)
                 run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
                 wait_ready()
-                pr = pl = 0
+                pr = pl = pg = 0
                 for pi in indices:
-                    pr, pl = send_prompt(pi, pr, pl)
+                    pr, pl, pg = send_prompt(pi, pr, pl, pg)
             else:
                 for pi in indices:
                     stop()
                     time.sleep(1.0)
-                    for rel in (route_rel, log_rel):
+                    for rel in (route_rel, log_rel, pager_rel):
                         app('rm -f ' + rel)
                     run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
                     wait_ready()
-                    send_prompt(pi, 0, 0)
+                    send_prompt(pi, 0, 0, 0)
         finally:
             run(['forward', '--remove', 'tcp:' + local_bridge])
             run(['forward', '--remove', 'tcp:' + local_server])
@@ -569,7 +574,7 @@ def cmd_capture(args):
                 app(f'mv -f {backup} {rel}')
             else:
                 app(f'rm -f {rel}')
-        for rel in (route_rel, log_rel):
+        for rel in (route_rel, log_rel, pager_rel):
             app('rm -f ' + rel)
     (out / 'capture.json').write_text(json.dumps({'prompts': PROMPTS, 'results': results}, indent=2), encoding='utf-8')
     print('wrote', out / 'capture.json')

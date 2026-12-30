@@ -1,0 +1,538 @@
+{
+  "prompts": {
+    "0": {
+      "lines": 26,
+      "ops": {
+        "alloc": 16,
+        "free": 10
+      },
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": 96,
+      "budget_last": 87,
+      "events": [
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 0,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "81",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 2,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "82",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 1,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "83",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 39,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "84",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 3,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "85",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 4,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "86",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 14,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "87",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 13,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "88",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 18,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "89",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 22,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "90",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 5,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "91",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 12,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "92",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 17,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "93",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 38,
+          "chunk": 2,
+          "reason": "prealloc",
+          "resident": "94",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 0,
+          "chunk": 3,
+          "reason": "prealloc",
+          "resident": "95",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "alloc",
+          "layer": 2,
+          "chunk": 3,
+          "reason": "prealloc",
+          "resident": "96",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "free",
+          "layer": 38,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "95",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "free",
+          "layer": 12,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "94",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "free",
+          "layer": 17,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "93",
+          "budget": "96"
+        },
+        {
+          "ep": "0",
+          "tick": "0",
+          "op": "free",
+          "layer": 5,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "92",
+          "budget": "96"
+        },
+        {
+          "ep": "1",
+          "tick": "1",
+          "op": "free",
+          "layer": 22,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "91",
+          "budget": "92"
+        },
+        {
+          "ep": "1",
+          "tick": "1",
+          "op": "free",
+          "layer": 13,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "90",
+          "budget": "92"
+        },
+        {
+          "ep": "1",
+          "tick": "1",
+          "op": "free",
+          "layer": 18,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "89",
+          "budget": "92"
+        },
+        {
+          "ep": "1",
+          "tick": "1",
+          "op": "free",
+          "layer": 4,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "88",
+          "budget": "92"
+        },
+        {
+          "ep": "1",
+          "tick": "1",
+          "op": "free",
+          "layer": 14,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "87",
+          "budget": "92"
+        },
+        {
+          "ep": "6",
+          "tick": "6",
+          "op": "free",
+          "layer": 3,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "86",
+          "budget": "87"
+        }
+      ]
+    },
+    "1": {
+      "lines": 13,
+      "ops": {
+        "free": 4,
+        "alloc": 3
+      },
+      "decides": 6,
+      "transfers": 0,
+      "budget_first": 86,
+      "budget_last": 85,
+      "events": [
+        {
+          "ep": "18",
+          "tick": "18",
+          "op": "free",
+          "layer": 39,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "85",
+          "budget": "86"
+        },
+        {
+          "ep": "19",
+          "tick": "19",
+          "op": "free",
+          "layer": 1,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "84",
+          "budget": "85"
+        },
+        {
+          "ep": "19",
+          "tick": "19",
+          "op": "alloc",
+          "layer": 39,
+          "chunk": 2,
+          "reason": "rebalance",
+          "resident": "85",
+          "budget": "85"
+        },
+        {
+          "ep": "21",
+          "tick": "21",
+          "op": "free",
+          "layer": 0,
+          "chunk": 3,
+          "reason": "-",
+          "resident": "84",
+          "budget": "85"
+        },
+        {
+          "ep": "21",
+          "tick": "21",
+          "op": "alloc",
+          "layer": 12,
+          "chunk": 2,
+          "reason": "rebalance",
+          "resident": "85",
+          "budget": "85"
+        },
+        {
+          "ep": "24",
+          "tick": "24",
+          "op": "free",
+          "layer": 2,
+          "chunk": 3,
+          "reason": "-",
+          "resident": "84",
+          "budget": "85"
+        },
+        {
+          "ep": "24",
+          "tick": "24",
+          "op": "alloc",
+          "layer": 13,
+          "chunk": 2,
+          "reason": "rebalance",
+          "resident": "85",
+          "budget": "85"
+        }
+      ]
+    },
+    "2": {
+      "lines": 5,
+      "ops": {
+        "free": 2,
+        "alloc": 1
+      },
+      "decides": 2,
+      "transfers": 0,
+      "budget_first": 85,
+      "budget_last": 84,
+      "events": [
+        {
+          "ep": "39",
+          "tick": "39",
+          "op": "free",
+          "layer": 12,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "84",
+          "budget": "85"
+        },
+        {
+          "ep": "51",
+          "tick": "51",
+          "op": "free",
+          "layer": 2,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "83",
+          "budget": "84"
+        },
+        {
+          "ep": "51",
+          "tick": "51",
+          "op": "alloc",
+          "layer": 14,
+          "chunk": 2,
+          "reason": "rebalance",
+          "resident": "84",
+          "budget": "84"
+        }
+      ]
+    },
+    "3": {
+      "lines": 0,
+      "ops": {},
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": null,
+      "budget_last": null,
+      "events": []
+    },
+    "4": {
+      "lines": 0,
+      "ops": {},
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": null,
+      "budget_last": null,
+      "events": []
+    },
+    "5": {
+      "lines": 0,
+      "ops": {},
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": null,
+      "budget_last": null,
+      "events": []
+    },
+    "6": {
+      "lines": 0,
+      "ops": {},
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": null,
+      "budget_last": null,
+      "events": []
+    },
+    "7": {
+      "lines": 1,
+      "ops": {
+        "free": 1
+      },
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": 84,
+      "budget_last": 84,
+      "events": [
+        {
+          "ep": "148",
+          "tick": "148",
+          "op": "free",
+          "layer": 13,
+          "chunk": 2,
+          "reason": "-",
+          "resident": "83",
+          "budget": "84"
+        }
+      ]
+    },
+    "8": {
+      "lines": 0,
+      "ops": {},
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": null,
+      "budget_last": null,
+      "events": []
+    },
+    "9": {
+      "lines": 0,
+      "ops": {},
+      "decides": 0,
+      "transfers": 0,
+      "budget_first": null,
+      "budget_last": null,
+      "events": []
+    }
+  },
+  "totals": {
+    "lines": 45,
+    "kinds": {
+      "op": 37,
+      "decide": 8
+    },
+    "ops": {
+      "op:alloc": 20,
+      "op:free": 17,
+      "decide:free": 4,
+      "decide:alloc": 4
+    },
+    "reasons": {
+      "prealloc": 16,
+      "-": 17,
+      "rebalance": 4
+    },
+    "free_layers": {
+      "38": 1,
+      "12": 2,
+      "17": 1,
+      "5": 1,
+      "22": 1,
+      "13": 2,
+      "18": 1,
+      "4": 1,
+      "14": 1,
+      "3": 1,
+      "39": 1,
+      "1": 1,
+      "0": 1,
+      "2": 2
+    },
+    "alloc_layers": {
+      "0": 2,
+      "2": 2,
+      "1": 1,
+      "39": 2,
+      "3": 1,
+      "4": 1,
+      "14": 2,
+      "13": 2,
+      "18": 1,
+      "22": 1,
+      "5": 1,
+      "12": 2,
+      "17": 1,
+      "38": 1
+    },
+    "transfer_layers": {},
+    "budget_seq": [
+      96,
+      92,
+      87,
+      86,
+      85,
+      84
+    ]
+  }
+}
