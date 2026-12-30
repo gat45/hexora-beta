@@ -1,0 +1,98 @@
+{
+  "slots": 32,
+  "paired_trials": 1,
+  "exact_routed_oracle": false,
+  "htp": {
+    "median_tps_single_multi": [
+      13.80133819555962,
+      14.473928719169365
+    ],
+    "median_paired_gain_pct": 4.873371799744319,
+    "bytes_single_multi": [
+      0,
+      0
+    ],
+    "read_reduction_pct": null,
+    "multi_hits": 0,
+    "multi_cross_epoch_hits": 0,
+    "multi_evictions": 0,
+    "kernel_ns_single_multi": [
+      0,
+      0
+    ],
+    "wait_us_single_multi": [
+      0,
+      0
+    ]
+  },
+  "gpu": {
+    "median_tps_single_multi": [
+      1.3746027508904988,
+      1.4172740562269193
+    ],
+    "median_paired_gain_pct": 3.1042645090574084,
+    "bytes_single_multi": [
+      8153726976,
+      8123645952
+    ],
+    "read_reduction_pct": 0.36892361111111605,
+    "multi_hits": 1489,
+    "multi_cross_epoch_hits": 17,
+    "multi_evictions": 4559,
+    "kernel_ns_single_multi": [
+      2638516800,
+      2637823600
+    ],
+    "wait_us_single_multi": [
+      19324067,
+      18735720
+    ]
+  },
+  "serial": {
+    "median_tps_single_multi": [
+      4.162589678630621,
+      4.128152776808624
+    ],
+    "median_paired_gain_pct": -0.8272951330943079,
+    "bytes_single_multi": [
+      2555117568,
+      2514419712
+    ],
+    "read_reduction_pct": 1.5927977839335195,
+    "multi_hits": 99,
+    "multi_cross_epoch_hits": 23,
+    "multi_evictions": 1389,
+    "kernel_ns_single_multi": [
+      650944100,
+      658204500
+    ],
+    "wait_us_single_multi": [
+      4932895,
+      4930004
+    ]
+  },
+  "parallel": {
+    "median_tps_single_multi": [
+      4.027982262845073,
+      4.4360474359431175
+    ],
+    "median_paired_gain_pct": 10.130758937598117,
+    "bytes_single_multi": [
+      2555117568,
+      2514419712
+    ],
+    "read_reduction_pct": 1.5927977839335195,
+    "multi_hits": 99,
+    "multi_cross_epoch_hits": 23,
+    "multi_evictions": 1389,
+    "kernel_ns_single_multi": [
+      659628500,
+      846713100
+    ],
+    "wait_us_single_multi": [
+      5069471,
+      4544647
+    ]
+  },
+  "multi_parallel_vs_htp_pct": -69.35146274371252
+}
