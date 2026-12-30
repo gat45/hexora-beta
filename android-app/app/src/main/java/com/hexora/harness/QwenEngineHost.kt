@@ -816,7 +816,7 @@ object QwenEngineHost {
                 if (line.isEmpty() || line.startsWith("#") || !line.contains('=')) return@forEach
                 val k = line.substringBefore('=').trim()
                 val v = line.substringAfter('=').trim()
-                if (!Regex("^(GGML_HEXAGON_|LLAMA_MOE_|HEXORA_|MOBIINFER_)[A-Z0-9_]+$").matches(k)) return@forEach
+                if (!Regex("^(GGML_HEXAGON_|LLAMA_MOE_|LLAMA_Q4_|HEXORA_|MOBIINFER_)[A-Z0-9_]+$").matches(k)) return@forEach
                 try {
                     android.system.Os.setenv(k, v, true)
                     Log.i(TAG, "debug env $k=$v")

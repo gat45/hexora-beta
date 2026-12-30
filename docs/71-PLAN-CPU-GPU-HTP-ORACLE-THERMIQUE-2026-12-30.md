@@ -150,6 +150,21 @@ a verifier avant de compter dessus.
   chemin critique (expert partage, prefill, multimodal, eventuellement un
   lot d'experts residents) ; sinon 800/710 reste le defaut.
 
+## 4 bis. Mise a jour apres premier essai de trace/profil (30/12 soir)
+
+- Banc hote valide : `test.cpp` 721 lignes PASS ; `run.cpp` 24 configurations
+  PASS dans WSL Ubuntu (synthetique).
+- Trace handoff : le mecanisme via `files/trace/.enabled` fonctionne mais
+  65 536 evenements ecrits / 248 535 perdus sur P2 froid+chaud ; fichier de
+  46,1 Mo non conserve. Il faut augmenter la capacite ou ecrire en flux.
+- `LLAMA_Q4_DSP_PROFILE_PATH` ajoute a la whitelist `debug_env.properties`
+  du harnais (APK reconstruit) ; lors d'un essai P2 froid+chaud (17,25 puis
+  25,68 tok/s) le fichier `q4_dsp_prof.tsv` n'a pas ete cree et aucune ligne
+  `profile-op` n'est apparue dans logcat. A diagnostiquer avant de compter
+  sur le profil HTP par op.
+- Aucun mode CPU+HTP reel, GPU utile ou oracle 40 couches n'a encore ete
+  execute ; les sections 2-4 restent le plan de travail.
+
 ## 5. Risques et angles morts a ne pas oublier
 
 - `decode_split_wait_b_ns` est deja inclus dans `install_ns` : ne pas
