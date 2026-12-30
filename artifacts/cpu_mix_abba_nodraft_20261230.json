@@ -1,0 +1,170 @@
+{
+  "date": "2026-12-30",
+  "note": "NO_DRAFT=1 rows=1; 3 requests per session; ABBA ordering; no decay (per-session restart)",
+  "summary": {
+    "serial62": {
+      "n": 4,
+      "median": 15.91,
+      "values": [
+        16.47,
+        15.35,
+        15.87,
+        15.96
+      ]
+    },
+    "mix71": {
+      "n": 4,
+      "median": 15.5,
+      "values": [
+        15.94,
+        15.6,
+        15.4,
+        15.22
+      ]
+    },
+    "mix62": {
+      "n": 4,
+      "median": 14.61,
+      "values": [
+        15.09,
+        14.87,
+        14.19,
+        14.36
+      ]
+    }
+  },
+  "sessions": [
+    {
+      "i": 0,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        12.28,
+        16.47,
+        17.19
+      ],
+      "median": 16.47
+    },
+    {
+      "i": 1,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        12.44,
+        15.94,
+        17.2
+      ],
+      "median": 15.94
+    },
+    {
+      "i": 2,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        11.93,
+        15.09,
+        15.86
+      ],
+      "median": 15.09
+    },
+    {
+      "i": 3,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        11.67,
+        14.87,
+        15.79
+      ],
+      "median": 14.87
+    },
+    {
+      "i": 4,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        12.44,
+        15.6,
+        16.38
+      ],
+      "median": 15.6
+    },
+    {
+      "i": 5,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        11.46,
+        15.35,
+        16.99
+      ],
+      "median": 15.35
+    },
+    {
+      "i": 6,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        12.38,
+        15.87,
+        17.18
+      ],
+      "median": 15.87
+    },
+    {
+      "i": 7,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        12.05,
+        15.4,
+        16.23
+      ],
+      "median": 15.4
+    },
+    {
+      "i": 8,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        11.52,
+        14.19,
+        14.27
+      ],
+      "median": 14.19
+    },
+    {
+      "i": 9,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        11.57,
+        14.36,
+        14.66
+      ],
+      "median": 14.36
+    },
+    {
+      "i": 10,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        12.06,
+        15.22,
+        16.03
+      ],
+      "median": 15.22
+    },
+    {
+      "i": 11,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        11.9,
+        15.96,
+        17.06
+      ],
+      "median": 15.96
+    }
+  ]
+}
