@@ -2012,6 +2012,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     bool decode_split_overlap = false;
 #ifdef HX47_ENABLED
     bool hx47_active = false;
+    // Mirrors the output gather in qwen4exp.cpp. this->n_tokens is the
+    // original ubatch size, n_tokens is the current MoE tensor width.
+    const bool hx47_sweep = hx47::all_layers();
+    const bool hx47_projects_last = hx47_sweep && arch == LLM_ARCH_QWEN4EXP &&
+        !(cparams.embeddings_pre_norm && !cparams.embeddings_pre_norm_masked);
+    const bool hx47_rows_ok = hx47::full_batch_rows(
+        this->n_tokens, n_tokens, this->n_outputs, hx47_projects_last);
 #endif
     switch (exec_path) {
         case llama_moe::route::exec_path::EXEC_PATH_NONE:
@@ -2055,7 +2062,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             break;
         case llama_moe::route::exec_path::EXEC_PATH_SLOT_MAP:
 #ifdef HX47_ENABLED
-            if ((il==0 || hx47::all_layers()) && (n_tokens==1 || n_tokens==2) && n_expert_used==8 && layer_decode_window &&
+            if ((il==0 || hx47_sweep) && hx47_rows_ok && n_expert_used==8 && layer_decode_window &&
                 !has_loras && split_layout && !split_experts && arch!=LLM_ARCH_STEP35 &&
                 gate_exps->type==GGML_TYPE_Q4_0 && up_exps->type==GGML_TYPE_Q4_0 &&
                 down_exps->type==GGML_TYPE_Q4_0) {
