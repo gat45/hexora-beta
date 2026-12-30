@@ -1,0 +1,107 @@
+{
+  "prompts": {
+    "0": {
+      "native_miss": 704,
+      "native_unique": 7939,
+      "native_pct": 8.868,
+      "L_window_keys": 602,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "1": {
+      "native_miss": 1227,
+      "native_unique": 10112,
+      "native_pct": 12.134,
+      "L_window_keys": 841,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "2": {
+      "native_miss": 1321,
+      "native_unique": 9321,
+      "native_pct": 14.172,
+      "L_window_keys": 761,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "3": {
+      "native_miss": 1516,
+      "native_unique": 11562,
+      "native_pct": 13.112,
+      "L_window_keys": 961,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "4": {
+      "native_miss": 1171,
+      "native_unique": 10799,
+      "native_pct": 10.844,
+      "L_window_keys": 921,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "5": {
+      "native_miss": 1211,
+      "native_unique": 10225,
+      "native_pct": 11.844,
+      "L_window_keys": 841,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "6": {
+      "native_miss": 1055,
+      "native_unique": 8502,
+      "native_pct": 12.409,
+      "L_window_keys": 641,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "7": {
+      "native_miss": 1641,
+      "native_unique": 8458,
+      "native_pct": 19.402,
+      "L_window_keys": 681,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "8": {
+      "native_miss": 1669,
+      "native_unique": 11093,
+      "native_pct": 15.046,
+      "L_window_keys": 881,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    },
+    "9": {
+      "native_miss": 1266,
+      "native_unique": 10099,
+      "native_pct": 12.536,
+      "L_window_keys": 761,
+      "mismatch": 0,
+      "bad_bitmaps": 0,
+      "dup": 0,
+      "sample_mism": []
+    }
+  },
+  "total_native_miss": 12781,
+  "total_L_window_miss": 12781,
+  "total_mismatch": 0
+}

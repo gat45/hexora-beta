@@ -94,6 +94,33 @@ def parse_snapshots(text):
                           experts=experts, _seq=len(snaps)))
     return snaps
 
+def parse_lookup(text):
+    """Parse exact lookup-time events L emitted in process_build_demand_request.
+
+    L epoch layer rows n_used window managed unique hits misses phase res hit miss
+    Returns list of dicts with 256-bit bitmaps decoded to expert lists (bit e = expert e).
+    """
+    out = []
+    for line in text.splitlines():
+        if not line.startswith('L '):
+            continue
+        p = line.split()
+        ep, layer, rows, n_used, window, managed, unique, hits, misses = map(int, p[1:10])
+        phase = p[10]
+        if not window:
+            phase = 'PREFILL'
+        resbits = int(p[11], 16)
+        hitbits = int(p[12], 16)
+        missbits = int(p[13], 16)
+        out.append(dict(epoch=ep, layer=layer, rows=rows, n_used=n_used,
+                        window=bool(window), managed=bool(managed), unique=unique,
+                        hits=hits, misses=misses, phase=phase,
+                        resident=[e for e in range(256) if (resbits >> e) & 1],
+                        hit_ids=[e for e in range(256) if (hitbits >> e) & 1],
+                        miss_ids=[e for e in range(256) if (missbits >> e) & 1],
+                        _seq=len(out)))
+    return out
+
 def decode_slices(records):
     """Split records into (prefill_requests, decode_requests) per layer.
 
