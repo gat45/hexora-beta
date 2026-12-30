@@ -8484,6 +8484,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
 }
 ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,ggml_tensor*h,ggml_tensor*logical){
     const unsigned keep=unsigned(h->ne[1]);
+    moe_log("HX47 collect build layer=%d h_type=%d keep=%u rows=%lld logical_rows=%lld",layer,int(h->type),keep,(long long)h->ne[2],(long long)logical->ne[1]);
     hx47::require(h->type==GGML_TYPE_F32&&(keep==6||keep==7)&&h->ne[2]==logical->ne[1]&&
                   ggml_nelements(h)==int64_t(keep)*h->ne[0]*h->ne[2]&&ggml_is_contiguous(h),"HX47 down shape");
     ggml_tensor*args[]={h,logical};
@@ -8512,8 +8513,10 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                         (float*)dst->src[0]->data+keep*width*row,result,width,keep);
                 }
                 if(keep==7 || keep==6){
+                    const int id0 = (keep < 8) ? ids[row][keep] : -1;
+                    const int id1 = (keep + 1 < 8) ? ids[row][keep+1] : -1;
                     moe_log("HX47 joined_n layer=0 epoch=%llu keep=%u cpu_n=%u cpu_ids=%d,%d pread=%llu job_us=%lld wait_us=%lld row=%d rows=%d",
-                        (unsigned long long)p.graph_epoch,keep,8u-keep,ids[row][keep],ids[row][keep+1],
+                        (unsigned long long)p.graph_epoch,keep,8u-keep,id0,id1,
                         (unsigned long long)result.bytes,(long long)(result.finish-result.t0),
                         (long long)(hx47::us()-join_us),row,n);
                 }
