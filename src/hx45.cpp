@@ -317,6 +317,13 @@ struct Device{
     }
 };
 std::shared_ptr<Device> create(){return std::make_shared<Device>();}
+// BatchFlight drains the previous task before planning. No other owner
+// mutates this device. Revalidate under worker lock at actual dispatch.
+bool plan_resident(Device&d,std::vector<Work>&batch){
+    std::lock_guard<std::mutex> guard(d.worker);
+    require(!d.failed && !batch.empty(),"resident device unavailable");
+    return plan_rows(d.resident,batch);
+}
 Result calculate(Device&d,const Work&w){
     using hx45::check;
     std::lock_guard<std::mutex> guard(d.worker);
@@ -335,6 +342,9 @@ Result calculate(Device&d,const Work&w){
     auto &j=*d.job;auto &a=d.api;
     Cache next=d.resident; // commit metadata only after successful GPU return
     r.plan=next.reserve(w,multi);
+    r.route=w.route;
+    if(w.route.hit())require(!r.plan.misses,"GPU residence changed before dispatch");
+    if(w.route.seed)require(!r.plan.evicted,"resident seed overflow");
     r.hits=2-r.plan.misses;
     r.cross=r.plan.cross;
     r.evictions=r.plan.evicted;
