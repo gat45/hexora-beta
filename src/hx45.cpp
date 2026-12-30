@@ -36,7 +36,7 @@ struct API {
     HX_SYM(clSetKernelArg);HX_SYM(clEnqueueNDRangeKernel);HX_SYM(clFinish);
     HX_SYM(clReleaseMemObject);HX_SYM(clReleaseKernel);HX_SYM(clReleaseProgram);
     HX_SYM(clReleaseContext);HX_SYM(clReleaseCommandQueue);
-    HX_SYM(clWaitForEvents);HX_SYM(clReleaseEvent);HX_SYM(clGetProgramBuildInfo);
+    HX_SYM(clGetEventProfilingInfo);HX_SYM(clWaitForEvents);HX_SYM(clReleaseEvent);HX_SYM(clGetProgramBuildInfo);
 #undef HX_SYM
     clEnqueueAcquireExternalMemObjectsKHR_fn acquire=nullptr;
     clEnqueueReleaseExternalMemObjectsKHR_fn release=nullptr;
@@ -58,11 +58,12 @@ struct API {
         std::vector<char> v(n+1);check(clGetDeviceInfo(dev,field,n,v.data(),nullptr));
         return v.data();
     }
-    void init(){
+    void init(bool profile=false){
         lib=dlopen("libOpenCL.so",RTLD_LOCAL|RTLD_NOW);
         if(!lib)throw std::runtime_error("driver");
 #define S(x) x=reinterpret_cast<decltype(x)>(dlsym(lib,#x));if(!x)throw std::runtime_error(#x)
         S(clGetPlatformIDs);S(clGetDeviceIDs);S(clGetDeviceInfo);S(clGetExtensionFunctionAddressForPlatform);
+        if(profile){S(clGetEventProfilingInfo);}
         S(clCreateContext);S(clCreateCommandQueueWithProperties);S(clCreateProgramWithSource);
         S(clBuildProgram);S(clCreateKernel);S(clCreateBufferWithProperties);S(clCreateBuffer);
         S(clEnqueueWriteBuffer);S(clEnqueueReadBuffer);S(clSetKernelArg);S(clEnqueueNDRangeKernel);
@@ -97,7 +98,8 @@ struct API {
         release=reinterpret_cast<decltype(release)>(clGetExtensionFunctionAddressForPlatform(platform,"clEnqueueReleaseExternalMemObjectsKHR"));
         if(!acquire||!release)throw std::runtime_error("missing acquire/release");
         cl_int rc=0;ctx=clCreateContext(nullptr,1,&dev,nullptr,nullptr,&rc);check(rc);
-        q=clCreateCommandQueueWithProperties(ctx,dev,nullptr,&rc);check(rc);
+        const cl_queue_properties props[]={CL_QUEUE_PROPERTIES,CL_QUEUE_PROFILING_ENABLE,0};
+        q=clCreateCommandQueueWithProperties(ctx,dev,profile?props:nullptr,&rc);check(rc);
         prog=clCreateProgramWithSource(ctx,1,&source,nullptr,&rc);check(rc);
         rc=clBuildProgram(prog,1,&dev,"-cl-std=CL1.2",nullptr,nullptr);
         if(rc){char log[4096]{};clGetProgramBuildInfo(prog,dev,CL_PROGRAM_BUILD_LOG,sizeof(log)-1,log,nullptr);
@@ -189,10 +191,13 @@ struct Job {
         cl_int rc=0;auto m=api.clCreateBuffer(api.ctx,CL_MEM_READ_WRITE,bytes,nullptr,&rc);
         check(rc);objs[count++]=m;return m;
     }
-    template<class... A>void launch(cl_kernel k,size_t n,A... a){
+    template<class... A>void enqueue(cl_event *ev,cl_kernel k,size_t n,A... a){
         unsigned i=0;
         (check(api.clSetKernelArg(k,i++,sizeof(a),&a)),...);
-        check(api.clEnqueueNDRangeKernel(api.q,k,1,nullptr,&n,nullptr,0,nullptr,nullptr));
+        check(api.clEnqueueNDRangeKernel(api.q,k,1,nullptr,&n,nullptr,0,nullptr,ev));
+    }
+    template<class... A>void launch(cl_kernel k,size_t n,A... a){
+        enqueue(nullptr,k,n,a...);
     }
     void run(Triple t,unsigned width,unsigned hidden,const float*x,float*y){
         if(!width||!hidden||width%32||hidden%32||uint64_t(width)*hidden!=1048576||
@@ -249,7 +254,7 @@ bool execute(const Triple&t,unsigned width,unsigned hidden,const float*x,float*y
 }
 
 #ifdef HX47_ENABLED
-#include "hx47.hpp"
+#include "hx47-files.hpp"
 #include <rpcmem.h>
 #include "llama-moe-experts.h"
 #include <linux/dma-buf.h>
@@ -266,11 +271,11 @@ struct Device{
     void* lib=nullptr;
     unsigned char* ptr=nullptr;
     void(*drop)(void*)=nullptr;
-    int fd=-1,file=-1;
+    int fd=-1,previous_layer=-1;
+    LayerFiles files;
     Cache resident;
     std::mutex worker;
     unsigned width=0,hidden=0;
-    std::string path;
     std::unique_ptr<hx45::Job> job;
     cl_mem slab{},in{},act{},out{};
     cl_kernel gate2=nullptr,down2=nullptr;
@@ -279,12 +284,11 @@ struct Device{
         job.reset();
         if(gate2)api.clReleaseKernel(gate2);
         if(down2)api.clReleaseKernel(down2);
-        if(file>=0)close(file);
         if(ptr)drop(ptr);
         if(lib)dlclose(lib);
     }
     void init(const Work&w){
-        api.init();
+        api.init(all_layers());
         lib=dlopen("libcdsprpc.so",RTLD_NOW|RTLD_LOCAL);require(lib,"rpcmem driver");
         using Alloc=decltype(&rpcmem_alloc2);
         auto alloc=reinterpret_cast<Alloc>(dlsym(lib,"rpcmem_alloc2"));
@@ -295,8 +299,6 @@ struct Device{
         ptr=static_cast<unsigned char*>(alloc(RPCMEM_HEAP_ID_SYSTEM,RPCMEM_DEFAULT_FLAGS,N));require(ptr,"GPU slab allocation");
         fd=tofd(ptr);distinct(w,fd);
         struct stat st{};require(!fstat(fd,&st)&&st.st_size>=off_t(N),"DMA extent");
-        path=w.path;file=open(path.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
-        require(file>=0&&!fstat(file,&st)&&S_ISREG(st.st_mode)&&st.st_size==off_t(R)*256,"expert file");
         width=unsigned(w.x.size());hidden=w.hidden;
         job.reset(new hx45::Job(api,false));
         slab=job->add({fd,N,0});
@@ -311,39 +313,68 @@ Result calculate(Device&d,const Work&w){
     using hx45::check;
     std::lock_guard<std::mutex> guard(d.worker);
     w.validate();
-    d.failed=false;
+    require(!d.failed,"GPU device quarantined");
+    // A failed read or kernel can partially overwrite the slab. Never reuse it.
+    d.failed=true;
     Result r;r.t0=us();
     if(!d.job)d.init(w);
-    require(d.path==w.path&&d.width==w.x.size()&&d.hidden==w.hidden,"model changed");
+    const bool multi=persistent();
+    const int file=d.files.bind(w);
+    if(!multi && d.previous_layer!=w.layer)d.resident=Cache{};
+    d.previous_layer=w.layer;
+    require(d.width==w.x.size()&&d.hidden==w.hidden,"model changed");
     distinct(w,d.fd);
     auto &j=*d.job;auto &a=d.api;
     Cache next=d.resident; // commit metadata only after successful GPU return
-    r.plan=next.reserve(w);
+    r.plan=next.reserve(w,multi);
+    r.hits=2-r.plan.misses;
+    r.cross=r.plan.cross;
+    r.evictions=r.plan.evicted;
     const cl_uint base0=R*r.plan.slot[0], base1=R*r.plan.slot[1];
     if(r.plan.misses){
         cpu_access(d.fd,DMA_BUF_SYNC_START);
         try{
             for(unsigned i=0;i<2;i++)if(r.plan.load[i]){
                 auto dst=d.ptr+R*r.plan.slot[i];
-                read_record(d.file,w.pos[i],dst);
+                read_record(file,w.pos[i],dst);
                 if(w.indexed)require(llama_moe_expert_crc32(0,dst,R)==w.crc[i],"CRC");
                 r.bytes+=R;
             }
+            d.files.bind(w); // verify generation after the last pread
         }catch(...){cpu_access(d.fd,DMA_BUF_SYNC_END);throw;}
         cpu_access(d.fd,DMA_BUF_SYNC_END);
 
     }
     r.pair.resize(2*d.width);
     check(a.clEnqueueWriteBuffer(a.q,d.in,CL_TRUE,0,d.width*4,w.x.data(),0,nullptr,nullptr));
+    struct Events {
+        hx45::API &api;
+        cl_event ev[2]{};
+        ~Events(){for(auto e:ev)if(e)api.clReleaseEvent(e);}
+        uint64_t elapsed(){
+            uint64_t ns=0;
+            for(auto e:ev){
+                cl_ulong start=0,end=0;
+                require(e!=nullptr,"missing OpenCL event");
+                hx45::check(api.clGetEventProfilingInfo(e,CL_PROFILING_COMMAND_START,sizeof(start),&start,nullptr));
+                hx45::check(api.clGetEventProfilingInfo(e,CL_PROFILING_COMMAND_END,sizeof(end),&end,nullptr));
+                require(end>=start,"invalid GPU clock");
+                ns+=end-start;
+            }
+            return ns;
+        }
+    } events{a};
+    const bool profile=all_layers();
     r.submit=us();
     check(a.acquire(a.q,1,&d.slab,0,nullptr,nullptr));j.held=true;
     try{
-        j.launch(d.gate2,d.hidden*2,d.slab,w.offset[0],w.offset[1],d.width,d.hidden,d.in,d.act,base0,base1);
-        j.launch(d.down2,d.width*2,d.slab,w.offset[2],d.hidden,d.width,d.act,d.out,base0,base1);
+        j.enqueue(profile?&events.ev[0]:nullptr,d.gate2,d.hidden*2,d.slab,w.offset[0],w.offset[1],d.width,d.hidden,d.in,d.act,base0,base1);
+        j.enqueue(profile?&events.ev[1]:nullptr,d.down2,d.width*2,d.slab,w.offset[2],d.hidden,d.width,d.act,d.out,base0,base1);
     }catch(...){j.give_back();throw;}
-    j.give_back();
+    require(j.give_back(),"OpenCL external release");
     check(a.clEnqueueReadBuffer(a.q,d.out,CL_TRUE,0,d.width*8,r.pair.data(),0,nullptr,nullptr));
     r.finish=us();
+    if(profile)r.kernel_ns=events.elapsed();
     for(float v:r.pair)require(std::isfinite(v),"nonfinite GPU");
     d.resident=next;
     d.failed=false;
