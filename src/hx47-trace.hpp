@@ -30,6 +30,7 @@ public:
     RouteTrace(const RouteTrace&)=delete;
     RouteTrace& operator=(const RouteTrace&)=delete;
     ~RouteTrace(){if(fd>=0)close(fd);}
+    void format(const char *literal){buffer.append(literal);}
     template<class... A> void format(const char *fmt,A...args){
         char b[768];
         int n=std::snprintf(b,sizeof(b),fmt,args...);
