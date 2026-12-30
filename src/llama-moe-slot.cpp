@@ -8349,9 +8349,10 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
     const int keep = cpu_n ? (8 - cpu_n) : 6;
     const int policy = cpu_n ? 100 + cpu_n : hx47::mode();
     moe_log("HX47 graph layer=0 policy=%d split=%d+%d rows=%lld",policy,keep,cpu_n?cpu_n:2,(long long)rows);
-    auto* six=ggml_cont(ctx,ggml_view_2d(ctx,logical,keep,rows,logical->nb[1],0));
-    // Keep the original CPU slot manager and its demand transaction. Only keep IDs enter it.
-    auto* mapped=build_slot_ids_tensor(ctx,six,layer,false);
+    // Demand all 8 experts so the CPU ranks are loaded and resident for the whole step;
+    // only the first `keep` mapped slots are handed to the HTP matmuls.
+    auto* mapped_all=build_slot_ids_tensor(ctx,logical,layer,false);
+    auto* mapped=ggml_cont(ctx,ggml_view_2d(ctx,mapped_all,keep,rows,mapped_all->nb[1],0));
     ggml_tensor* args[]={mapped,logical,x};
     auto op=[](ggml_tensor*dst,int ith,int,void*raw){
         if(ith)return;
