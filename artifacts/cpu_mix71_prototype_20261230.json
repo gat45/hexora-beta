@@ -1,0 +1,16 @@
+[
+  {
+    "ok": true,
+    "decode_tps_natif": 16.92,
+    "ttft_ms": 1521,
+    "total_ms": 5306,
+    "error": null
+  },
+  {
+    "ok": true,
+    "decode_tps_natif": 24.32,
+    "ttft_ms": 1020,
+    "total_ms": 3651,
+    "error": null
+  }
+]
