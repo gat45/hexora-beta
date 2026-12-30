@@ -49,7 +49,8 @@ int main(){
  // Negative/contract checks (issue #14): invalid ids, mask bits outside 0..7,
  // duplicate ownership, CPU rank remapped in final_b, stale epoch.
  {
-   auto p=plan(a,b,127,1,1);
+   IDs aa{0,1,2,3,4,5,6,-1};
+   auto p=plan(aa,b,127,1,1);
    IDs fb=b; fb[7]=7;
    assert(valid(p,1,fb));
    fb[6]=6; assert(!valid(p,1,fb)); // CPU rank must stay unmapped in B
