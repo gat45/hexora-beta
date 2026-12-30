@@ -118,5 +118,46 @@ pas par le chemin HX47 actuel.
 - `artifacts/gpu_opencl_check_control_20261230.json`
 - `artifacts/gpu_opencl_check_mix62_20261230.json`
 - `artifacts/gpu_opencl_check_20261230.json` (shadow)
+- `artifacts/gpu_matrix_20261230.json` (matrice complete 8 runs, ci-dessous)
 - rapports de reference : `E:\hexora\deps\htp-npu-runtime\reports\RAPPORT_MOE_PLACEMENT_REVERSEMENT_20260902.md`,
   `RAPPORT_CAMPAGNE_RATIOS_NPU_GPU_20260902.md`, `RAPPORT_PROFIL_MIXTE_MOE_GPU_HTP_20260902.md`
+
+## 7. Matrice complete GPU/HTP (8/8 runs termines, aucun kill externe)
+Script `tools/gpu_matrix_test.py` : ordre ABBA sur 2 repetitions
+(`control, restricted, shadow, mix62, mix62, shadow, restricted, control`),
+prompt P2 64 jetons, `p_min=0.65`, PID neuf par run.
+
+- `control` : HTP seul, optimisations natives.
+- `restricted` : HTP seul + memes variables que les modes HX45
+  (`GLOBAL_POOL=0`, `CHUNK_POOL_SHARE_SLOTS=0`, `GLOBAL_SPARE_SLOTS=0`,
+  `MATMUL_SPLIT=0`, `DSP_SLOT_MAP_STAGE2=0`, `DECODE_SPLIT_OVERLAP=0`,
+  `SHARED_PF_DEC_POOL=0`, `LOOKAHEAD_PREFETCH=0`, `PREFETCH_REFRESH=0`).
+- `shadow` : `HEXORA_OPENCL=1`, `HEXORA_HX45=shadow` (+ restrictions).
+- `mix62` : `HEXORA_OPENCL=1`, `HEXORA_HX45=mix62` (+ restrictions).
+
+| Mode | runs | decode_tps_natif | moyenne | total_ms moyen | callbacks/joins |
+|---|---|---:|---:|---:|---|
+| control | 16,45 / 16,48 | | **16,47** | 5361,5 | 0 |
+| restricted | 15,99 / 16,45 | | **16,22** | 5417,5 | 0 |
+| shadow | 14,26 / 15,07 | | **14,67** | 5890,5 | 34-35 shadow rows |
+| mix62 | 15,12 / 14,59 | | **14,86** | 5782,0 | 34-36 joins |
+
+Lecture :
+- Desactiver les optimisations HTP coute ~**1,5 %** (16,47 -> 16,22) : ce
+  n'est donc pas la cause principale.
+- `shadow` (GPU calcule en plus, sans remplacer HTP) coute **-9,6 %** vs
+  `restricted` (16,22 -> 14,67), ~+473 ms sur 64 jetons pour 17 callbacks
+  (~28 ms/callback aller-retour OpenCL + verification CPU) : **le cout de
+  synchronisation GPU par etape est enorme**.
+- `mix62` ne recupere presque rien vs `shadow` (+0,19 tok/s, +1,3 %) alors qu'il
+  remplace 2 experts sur 8 de la couche 0 : le gain maximal theorique de cette
+  substitution est ~0,6 %, noye dans le cout de join/sync (~8-16 ms/etape).
+- Bilan : **le GPU n'aide pas parce que (1) il ne couvre que 0,625 % du MoE,
+  (2) chaque etape GPU coute 10-28 ms de synchronisation/merge, (3) les modes
+  GPU desactivent en plus shared_pf/pools/stage2/overlap (~1,5 %)**. Pour aider,
+  il faut un seul mega-graphe OpenCL GPU-first (comme Marco-Nano, +40 %) ou
+  amortir la synchro sur des dizaines de couches, pas un callback/join par step.
+
+Note : un `llama-server` orphelin (PID 17128, `fork-0515`, port 18080) laisse
+par le bench coupe precedemment monopolisait ~10 Go de RAM ; il a ete arrete
+proprement par `kill -TERM` (pas un test actif) avant la matrice.
