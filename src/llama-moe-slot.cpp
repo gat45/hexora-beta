@@ -8571,7 +8571,8 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
     out->flags |= GGML_TENSOR_FLAG_COMPUTE;
     return out;
 }
-ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,ggml_tensor*h,ggml_tensor*logical,ggml_tensor*weights){
+ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,ggml_tensor*h,ggml_tensor*logical,ggml_tensor*weights,
+        ggml_tensor*gate,ggml_tensor*up,ggml_tensor*product){
     const auto arm=hx47::all_layers()?hx47::arm():hx47::Arm::off;
     const bool gpu=arm==hx47::Arm::gpu;
     const unsigned keep=gpu?0:unsigned(h->ne[1]);
@@ -8586,7 +8587,10 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
     if(capture)hx47::require(weights && weights->type==GGML_TYPE_F32 &&
         weights->ne[0]==1 && weights->ne[1]==8 && weights->ne[2]==rows &&
         weights->ne[3]==1,"HX47 trace weights shape");
-    ggml_tensor*args[]={h,logical,weights};
+    const bool stages=hx47::stages();
+    if(stages)hx47::require(gate && up && product && weights,"missing oracle tensors");
+    // A standalone SiLU probe is not the internal activation of the fused DSP op.
+    ggml_tensor*args[]={h,logical,weights,gate,up,stages?ggml_silu(ctx,gate):nullptr,product};
     auto op=[](ggml_tensor*dst,int ith,int,void*raw){
         if(ith)return;
         auto&u=*static_cast<impl::map_userdata*>(raw);auto&p=*u.runtime->pimpl;
@@ -8600,7 +8604,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
         try{
             const auto arm=hx47::all_layers()?hx47::arm():hx47::Arm::off;
             const int n=int(dst->ne[2]);
-            auto *wt=dst->src[2];
+            auto *wt=hx47::capture_enabled()?dst->src[2]:nullptr;
             auto &trace=p.hx47_trace;
             auto report=[&](const char *fmt,auto... values){
                 moe_log(fmt,values...);
@@ -8674,6 +8678,43 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                     if(arm==hx47::Arm::oracle){
                         // Never feed experimental values back into the reference trajectory.
                         const float *ref=(const float*)dst->src[0]->data+8*width*row;
+                        if(hx47::stages()){
+                            const size_t hidden=dst->src[3]->ne[0];
+                            hx47::require(hidden && result.intermediate.size()==32*hidden,"oracle pair layout");
+                            const char *names[]={"gate","up","silu_probe","swiglu","down"};
+                            const size_t offsets[]={2,4,6,0};
+                            for(int s=0;s<5;++s){
+                                const auto *t=dst->src[s==4?0:s+3];
+                                const size_t len=s==4?width:hidden;
+                                hx47::require(t && t->data && t->type==GGML_TYPE_F32 &&
+                                    t->nb[0]==sizeof(float) && size_t(t->ne[0])==len &&
+                                    t->ne[1]==8 && t->ne[2]==n && t->ne[3]==1,"oracle stage shape");
+                                hx47::Diff total{};
+                                int first=-1;
+                                float a=0,b=0;
+                                for(size_t rank=0;rank<8;++rank){
+                                    auto *v=reinterpret_cast<const float*>(
+                                        static_cast<const char*>(t->data)+row*t->nb[2]+rank*t->nb[1]);
+                                    auto *g=s==4?out+rank*len:result.intermediate.data()+
+                                        (8*(rank/2)+offsets[s]+rank%2)*hidden;
+                                    auto d=hx47::compare(v,g,len);
+                                    total.unequal+=d.unequal;
+                                    total.max_abs=std::max(total.max_abs,d.max_abs);
+                                    total.err+=d.err;
+                                    total.norm+=d.norm;
+                                    if(first<0 && d.unequal){
+                                        size_t i=0;
+                                        while(i<len && !std::memcmp(v+i,g+i,sizeof(float)))++i;
+                                        hx47::require(i<len,"oracle inconsistent sample");
+                                        first=int(rank*len+i); a=v[i]; b=g[i];
+                                    }
+                                }
+                                moe_log("HX47S epoch=%llu layer=%d row=%d q8=%d stage=%s unequal=%llu rank=%d index=%d ref=%.9g gpu=%.9g max_abs=%.9g rel_l2=%.9g",
+                                    (unsigned long long)p.graph_epoch,u.layer,row,int(hx47::q8_oracle()),names[s],
+                                    (unsigned long long)total.unequal,first<0?-1:first/int(len),first<0?-1:first%int(len),
+                                    a,b,total.max_abs,std::sqrt(total.err/std::max(total.norm,1.e-30)));
+                            }
+                        }
                         auto diff=hx47::compare(ref,out,8*width);
                         report("HX47O epoch=%llu layer=%d row=%d unequal=%llu max_abs=%.9g rel_l2=%.9g",
                             (unsigned long long)p.graph_epoch,u.layer,row,(unsigned long long)diff.unequal,
@@ -8716,7 +8757,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
         }catch(const std::exception&e){p.hx47_job.drain(); p.record_step_error(u.layer,e.what());}
         catch(...){p.hx47_job.drain(); p.record_step_error(u.layer,"HX47 join");}
     };
-    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_F32,width,8,rows,1,args,capture?3:2,op,1,&pimpl->userdata.at(layer));
+    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_F32,width,8,rows,1,args,stages?7:(capture?3:2),op,1,&pimpl->userdata.at(layer));
     out->flags |= GGML_TENSOR_FLAG_COMPUTE;
     return out;
 }
