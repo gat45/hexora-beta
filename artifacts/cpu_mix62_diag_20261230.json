@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-30",
+  "device": "CPH2747",
+  "mode": "HEXORA_CPU_MOE=mix62 (keep=6)",
+  "restrictions": "runtime.json {prefetch:0,cache_slots:132}; HX47 restrictions",
+  "observed": [
+    "HX47 graph layer=0 policy=102 split=6+2 rows=1",
+    "HX47 collect build layer=0 h_type=0 keep=6 rows=1 logical_rows=1"
+  ],
+  "counts": {
+    "collect_build": 3,
+    "collect_enter": 0,
+    "joined_n": 0,
+    "ready": false
+  },
+  "conclusion": "keep=6 CPU mix62 reproduit le meme blocage que keep=7 : les callbacks custom launch/collect ne s'executent pas et l'app n'atteint pas pret; le probleme n'est pas specifique a la largeur 7 des IDs."
+}
