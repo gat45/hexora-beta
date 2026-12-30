@@ -27,6 +27,13 @@ inline int mode(){
     if(!a||std::strcmp(a,"1")||!b)return 0;
     return !std::strcmp(b,"mix62")?2:!std::strcmp(b,"serial62")?1:0;
 }
+inline int cpu_mode(){
+    const char* e=std::getenv("HEXORA_CPU_MOE");
+    if(!e)return 0;
+    if(!std::strcmp(e,"mix71"))return 1;
+    if(!std::strcmp(e,"mix62"))return 2;
+    return 0;
+}
 inline int64_t us(){return std::chrono::duration_cast<std::chrono::microseconds>(
     std::chrono::steady_clock::now().time_since_epoch()).count();}
 struct Object{
@@ -48,13 +55,23 @@ struct Work{
     std::vector<float> x;
     unsigned hidden=0;
     uint64_t epoch=0;
+    // Experimental CPU+HTP mode: caller holds resident pointers, no file/pread.
+    unsigned cpu_n=0;
+    std::array<std::array<const unsigned char*,3>,2> cpu{};
     void validate()const{
-        require(!path.empty()&&!htp.empty()&&hidden&&!(hidden%32)&&x.size()%32==0&&
+        require(hidden&&!(hidden%32)&&x.size()%32==0&&
             uint64_t(hidden)*x.size()==1048576,"layout");
         for(int i=0;i<8;i++){
             require(ids[i]>=0&&ids[i]<256,"HX40 id");
             for(int j=0;j<i;j++)require(ids[i]!=ids[j],"duplicate id");
         }
+        if(cpu_n){
+            require(cpu_n==1||cpu_n==2,"HXCPU cpu count");
+            for(unsigned j=0;j<cpu_n;j++)for(int f=0;f<3;f++)
+                require(cpu[j][f]!=nullptr,"HXCPU resident pointer");
+            return;
+        }
+        require(!path.empty()&&!htp.empty(),"HX47 path");
         require(pos[0]>=0&&pos[0]<256&&pos[1]>=0&&pos[1]<256&&pos[0]!=pos[1],"positions");
         for(int i=0;i<3;i++){
             require(offset[i]%M==0&&offset[i]<R,"matrix offset");
@@ -178,5 +195,11 @@ inline void merge(float*out,const float*h,const Result&g,size_t width){
     require(width&&out&&h&&g.pair.size()==width*2,"join shape");
     std::memmove(out,h,6*width*sizeof(float));
     std::memcpy(out+6*width,g.pair.data(),2*width*sizeof(float));
+}
+inline void merge_n(float*out,const float*h,const Result&g,size_t width,unsigned keep){
+    require(width&&out&&h&&(keep==6u||keep==7u),"join keep");
+    require(g.pair.size()==size_t(8u-keep)*width,"join cpu shape");
+    std::memcpy(out,h,keep*width*sizeof(float));
+    std::memcpy(out+keep*width,g.pair.data(),(8u-keep)*width*sizeof(float));
 }
 }
