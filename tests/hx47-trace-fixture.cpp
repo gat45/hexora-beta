@@ -13,9 +13,21 @@ int main(int argc,char **argv){
     RouteTrace t;
     Cache c;
     try{
-        for(int epoch=1;epoch<=4;epoch++){
-            int n=epoch==1?1:2;
+        // A projected prefill must not start a trace at layer 39. A 2->1
+        // gather must not open a partial frame on layers 0..38 either.
+        struct Shape { int batch, outputs; bool gather, eligible; };
+        const Shape shapes[]={{24,1,true,false},{128,1,true,false},{512,2,true,false},
+            {1,1,true,true},{2,1,true,false},{2,2,true,true},{2,1,false,true},
+            {24,2,true,false},{2,2,true,true}};
+        int epoch=0;
+        for(auto shape:shapes){
+            ++epoch;
+            int n=shape.batch;
             for(int layer=0;layer<40;layer++){
+                const int local=(shape.gather && layer==39)?shape.outputs:n;
+                const bool enabled=full_batch_rows(n,local,shape.outputs,shape.gather);
+                require(enabled==shape.eligible,"wrong HX47 admission");
+                if(!enabled)continue;
                 t.begin(epoch,layer,n);
                 IDs ids[2],pos[2];
                 unsigned hits=0,misses=0,cross=0,evictions=0;
