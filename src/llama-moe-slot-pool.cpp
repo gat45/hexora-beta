@@ -2,8 +2,23 @@
 // and shared zero-evict Prefill/Decode routes + pf_delta_pool.
 
 #include "llama-moe-slot-impl.h"
+#include <cstdarg>
 
 using namespace llama_moe_detail;
+
+static void hx_pager_trace(const char * fmt, ...) {
+    const char * path = std::getenv("HEXORA_PAGER_TRACE");
+    if (!path || !*path) return;
+    static FILE * fp = nullptr;
+    if (!fp) fp = std::fopen(path, "a");
+    if (!fp) return;
+    va_list ap; va_start(ap, fmt);
+    std::fprintf(fp, "P ");
+    std::vfprintf(fp, fmt, ap);
+    std::fputc('\n', fp);
+    std::fflush(fp);
+    va_end(ap);
+}
 
 namespace {
 
@@ -1851,6 +1866,13 @@ void llama_moe_slot_runtime::impl::chunk_paging_trace_line(const char * op, size
         return;
     }
     const auto inf = pager->info(pl, chunk, chunk_paging_age);
+    hx_pager_trace("kind=op epoch=%llu tick=%lld op=%s layer=%zu chunk=%d bytes=%zu cls=%s age=%lld last_age=%lld live=%d resident_layer=%d absent=%d pending=%d reason=%s memavail_kb=%lld floor_kb=%lld resident=%d budget=%d elapsed_us=%lld",
+        (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq, op, il, chunk, bytes, cls,
+        (long long) chunk_paging_age, (long long) inf.last_age, (int) inf.live_slots,
+        (int) pager->resident_chunks_in_layer(pl), (int) pager->absent_chunks_in_layer(pl),
+        (int) pager->pending_shortage(pl), reason ? reason : "-",
+        (long long) chunk_paging_memavail_kb, (long long) chunk_paging_grow_floor_kb,
+        (int) pager->resident_chunks(), (int) pager->budget(), (long long) elapsed_us);
     if (uncertain >= 0 || unmapped >= 0) {
         moe_profile_log("{\"ev\":\"chunk-paging\",\"tick\":%lld,\"op\":\"%s\","
                 "\"layer\":%zu,\"chunk\":%d,\"bytes\":%zu,\"class\":\"%s\","
@@ -2308,6 +2330,10 @@ int llama_moe_slot_runtime::impl::take_cold_offer(int il, int lo, int hi, uint64
         }
         prewarm_placed.erase(std::remove_if(prewarm_placed.begin(), prewarm_placed.end(),
                 [&](const prewarm_place & v) { return v.layer == from && v.slot == ds; }), prewarm_placed.end());
+        hx_pager_trace("kind=transfer epoch=%llu tick=%lld op=transfer layer=%zu chunk=%d from=%d to=%d expert=%d slot=%d resident=%d budget=%d memavail_kb=%lld floor_kb=%lld",
+            (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq, il, slot / std::max(1, target.k8_group_width),
+            from, il, e, slot, pager ? (int) pager->resident_chunks() : -1, pager ? (int) pager->budget() : -1,
+            (long long) chunk_paging_memavail_kb, (long long) chunk_paging_grow_floor_kb);
         if (chunk_paging_trace) moe_log("chunk-slot-demand-steal from=%d to=%d expert=%d slot=%d", from, il, e, slot);
         return slot;
     }
@@ -2815,6 +2841,11 @@ size_t llama_moe_slot_runtime::impl::chunk_paging_alloc_next() {
             const size_t bytes = k8_alloc_chunk((size_t) chunk_paging_layers[(size_t) pl], g, "restore");
             chunk_paging_restore_cursor = (size_t) (pl + 1) % (size_t) n;
             if (bytes) {
+                hx_pager_trace("kind=op epoch=%llu tick=%lld op=alloc_next layer=%zu chunk=%d bytes=%zu reason=restore memavail_kb=%lld floor_kb=%lld resident=%d budget=%d",
+                    (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq,
+                    (size_t) chunk_paging_layers[(size_t) pl], g, bytes,
+                    (long long) chunk_paging_memavail_kb, (long long) chunk_paging_grow_floor_kb,
+                    (int) pager->resident_chunks(), (int) pager->budget());
                 return bytes;
             }
         }
@@ -2957,6 +2988,12 @@ int64_t llama_moe_slot_runtime::impl::chunk_paging_tick(int64_t sync_us) {
         if (a.none()) {
             break;
         }
+        hx_pager_trace("kind=decide epoch=%llu tick=%lld op=%s layer=%zu chunk=%d reason_int=%d memavail_kb=%lld floor_kb=%lld resident=%d budget=%d tick_ops=%d",
+            (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq,
+            a.k == llama_moe::chunk_pager::kind::alloc ? "alloc" : "free",
+            (size_t) chunk_paging_layers[(size_t) a.layer], (int) a.chunk, (int) a.why,
+            (long long) chunk_paging_memavail_kb, (long long) chunk_paging_grow_floor_kb,
+            (int) pager->resident_chunks(), (int) pager->budget(), (int) ops);
         if (a.k == llama_moe::chunk_pager::kind::alloc) {
             if (chunk_paging_alloc_blocked) {
                 break;
