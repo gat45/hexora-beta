@@ -1,0 +1,38 @@
+{
+  "date": "2026-12-30",
+  "config": "CPH2747, Qwen4 35B-A3B Q4_0, DFlash2 ON (no HEXORA_NO_DRAFT), no HEXORA_OPENCL/HEXORA_HX45/HEXORA_HX47_BENCH, restrictions LLAMA_MOE_* (prefetch/lookahead/overlap/pools off), runtime.json {prefetch:0,cache_slots:132}",
+  "request": "POST /completion, prompt='Compte de 1 a 20 en francais, separes par des virgules.', n_predict=32, temperature=0, seed=42, stream=false, return_tokens=true, cache_prompt=false; same fresh process, 3 consecutive identical requests",
+  "runs": [
+    {
+      "request": 1,
+      "phase": "cold",
+      "native_tps": 15.05,
+      "validated_tps_Nminus1": 14.58,
+      "predicted_ms": 2126.8,
+      "prompt_ms": 1339.5,
+      "draft_rollback_rows": 5,
+      "tokens": 32
+    },
+    {
+      "request": 2,
+      "phase": "warm",
+      "native_tps": 28.53,
+      "validated_tps_Nminus1": 27.64,
+      "predicted_ms": 1121.8,
+      "prompt_ms": 473.4,
+      "draft_rollback_rows": 2,
+      "tokens": 32
+    },
+    {
+      "request": 3,
+      "phase": "warm",
+      "native_tps": 34.17,
+      "validated_tps_Nminus1": 33.1,
+      "predicted_ms": 936.6,
+      "prompt_ms": 445.1,
+      "draft_rollback_rows": 2,
+      "tokens": 32
+    }
+  ],
+  "note": "Same-prompt repeated within one process; not a mixed-prompt production benchmark. Shows dominant recoverable throughput is HTP warm residency/caching (+127% cold->3rd native). Compare with GPU arms ~4 tok/s and HTP oracle-instrumented ~14.4 tok/s cold."
+}
