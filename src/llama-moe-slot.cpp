@@ -8360,6 +8360,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
         const int policy=cpu_n?100+cpu_n:hx47::mode();
         auto&u=*static_cast<impl::map_userdata*>(raw);
         auto&p=*u.runtime->pimpl;
+        moe_log("HX47 launch enter layer=%d keep=%d cpu_n=%d policy=%d rows=%lld epoch=%llu",u.layer,keep,cpu_n,policy,(long long)dst->ne[1],(unsigned long long)p.graph_epoch);
         const int n=int(dst->ne[1]);
         if(!ggml_is_contiguous(dst->src[0]) || ggml_nbytes(dst->src[0])!=ggml_nbytes(dst)){
             p.record_step_error(u.layer,"HX47 mapping shape");return;
