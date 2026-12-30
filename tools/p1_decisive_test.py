@@ -119,7 +119,7 @@ def parse_log_block(log_text):
         out["prompt_eval_tokens"] = int(m.group(2))
         out["prompt_ms_per_tok"] = float(m.group(3))
         out["prompt_tps"] = float(m.group(4))
-    m = re.search(r"eval time =\s*([\d.]+) ms /\s*(\d+) tokens \(\s*([\d.]+) ms per token,\s*([\d.]+) tokens per second\)", text)
+    m = re.search(r"(?m)^\s*eval time =\s*([\d.]+) ms /\s*(\d+) tokens \(\s*([\d.]+) ms per token,\s*([\d.]+) tokens per second\)", text)
     if m:
         out["eval_ms"] = float(m.group(1))
         out["eval_tokens"] = int(m.group(2))
