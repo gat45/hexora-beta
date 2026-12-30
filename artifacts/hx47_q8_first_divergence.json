@@ -1,0 +1,157 @@
+{
+  "B_first_divergence": {
+    "epoch": "3",
+    "layer": "0",
+    "row": "0",
+    "q8": "0",
+    "stage": "gate",
+    "unequal": "4096",
+    "rank": "0",
+    "index": "0",
+    "ref": "0.535866857",
+    "gpu": "0.536002994",
+    "max_abs": "0.0111683011",
+    "rel_l2": "0.00551382701",
+    "ulp": "1972239616",
+    "nrel": "0.00491410151"
+  },
+  "C_first_divergence": {
+    "epoch": "3",
+    "layer": "0",
+    "row": "0",
+    "q8": "1",
+    "stage": "silu_probe",
+    "unequal": "3985",
+    "rank": "0",
+    "index": "0",
+    "ref": "0.338052034",
+    "gpu": "0.338051826",
+    "max_abs": "7.4505806e-07",
+    "rel_l2": "1.04421743e-06",
+    "ulp": "34",
+    "nrel": "4.32608791e-07"
+  },
+  "B_stage_stats": {
+    "gate": {
+      "records": 760,
+      "records_unequal": 760,
+      "unequal_values": 3112936,
+      "max_abs": 0.039958477,
+      "max_rel_l2": 0.00668858398,
+      "max_ulp": 2025691488,
+      "max_nrel": 0.00788725412
+    },
+    "up": {
+      "records": 760,
+      "records_unequal": 760,
+      "unequal_values": 3112934,
+      "max_abs": 0.0524611473,
+      "max_rel_l2": 0.00907543656,
+      "max_ulp": 2023383000,
+      "max_nrel": 0.00939700903
+    },
+    "silu_probe": {
+      "records": 760,
+      "records_unequal": 760,
+      "unequal_values": 3112825,
+      "max_abs": 0.0310088396,
+      "max_rel_l2": 0.00840657465,
+      "max_ulp": 2008949956,
+      "max_nrel": 0.0101886234
+    },
+    "swiglu": {
+      "records": 760,
+      "records_unequal": 760,
+      "unequal_values": 3112955,
+      "max_abs": 0.209861755,
+      "max_rel_l2": 0.0127665989,
+      "max_ulp": 2035970339,
+      "max_nrel": 0.0173653481
+    },
+    "down": {
+      "records": 760,
+      "records_unequal": 760,
+      "unequal_values": 12451805,
+      "max_abs": 0.116494417,
+      "max_rel_l2": 0.0149265835,
+      "max_ulp": 2049624782,
+      "max_nrel": 0.0206013322
+    }
+  },
+  "C_stage_stats": {
+    "gate": {
+      "records": 760,
+      "records_unequal": 1,
+      "unequal_values": 3655,
+      "max_abs": 0.000669181347,
+      "max_rel_l2": 0.00031303245,
+      "max_ulp": 1910762112,
+      "max_nrel": 0.00031595373
+    },
+    "up": {
+      "records": 760,
+      "records_unequal": 1,
+      "unequal_values": 3637,
+      "max_abs": 0.000647008419,
+      "max_rel_l2": 0.000410926937,
+      "max_ulp": 5488480,
+      "max_nrel": 0.000336537889
+    },
+    "silu_probe": {
+      "records": 760,
+      "records_unequal": 760,
+      "unequal_values": 3032642,
+      "max_abs": 0.000503778458,
+      "max_rel_l2": 0.000335315358,
+      "max_ulp": 1893984492,
+      "max_nrel": 0.000266467348
+    },
+    "swiglu": {
+      "records": 760,
+      "records_unequal": 760,
+      "unequal_values": 3045301,
+      "max_abs": 0.000580012798,
+      "max_rel_l2": 0.000458595457,
+      "max_ulp": 1841925979,
+      "max_nrel": 0.000213513409
+    },
+    "down": {
+      "records": 760,
+      "records_unequal": 188,
+      "unequal_values": 427242,
+      "max_abs": 0.00213955343,
+      "max_rel_l2": 0.00275697434,
+      "max_ulp": 1942316384,
+      "max_nrel": 0.00146028772
+    }
+  },
+  "B_oracle_final": {
+    "rows": 760,
+    "rows_unequal": 760,
+    "unequal_values": 12451805,
+    "max_abs": 0.116494417,
+    "max_rel_l2": 0.0149265835
+  },
+  "C_oracle_final": {
+    "rows": 760,
+    "rows_unequal": 188,
+    "unequal_values": 427242,
+    "max_abs": 0.00213955343,
+    "max_rel_l2": 0.00275697434
+  },
+  "D_oracle_final": {
+    "rows": 760,
+    "rows_unequal": 760,
+    "unequal_values": 12451818,
+    "max_abs": 0.123728871,
+    "max_rel_l2": 0.015400096
+  },
+  "E_oracle_final": {
+    "rows": 760,
+    "rows_unequal": 170,
+    "unequal_values": 381229,
+    "max_abs": 0.00773310661,
+    "max_rel_l2": 0.00247428567
+  },
+  "interpretation": "Q8 off: first divergence at gate. Q8 on: gate/up bitwise equal at first record; first divergence at silu_probe (exp approximation) 34 ULP."
+}

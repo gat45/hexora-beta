@@ -1,0 +1,262 @@
+{
+  "description": "Q8=0 oracle runs on CPH2747, DFlash2, 40 layers, rows=2/1, seed=42 temp=0 n_predict=32",
+  "B_q8_off_stages1": {
+    "ok": true,
+    "config": {
+      "arm": "oracle",
+      "q8": 0,
+      "stages": 1
+    },
+    "env": [
+      "HEXORA_HX47_CACHE=multi",
+      "HEXORA_HX47_BENCH=oracle",
+      "HEXORA_HX47_Q8=0",
+      "HEXORA_HX47_STAGES=1",
+      "HEXORA_HX47_TOP8=/data/user/0/com.hexora.harness/files/B_oracle_q8off_stages.hxt",
+      "HEXORA_HX47_TRACE_FILE=/data/user/0/com.hexora.harness/files/B_oracle_q8off_stages.trace"
+    ],
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821,
+      11,
+      178687,
+      11,
+      4590,
+      11,
+      33190,
+      11,
+      206991,
+      11,
+      183044,
+      11,
+      184853,
+      11,
+      53934,
+      11,
+      23800,
+      2891,
+      11,
+      4118,
+      537,
+      11,
+      893,
+      824,
+      2891
+    ],
+    "predicted_n": 32,
+    "predicted_ms": 22633.112,
+    "native_tps_N_over_t": 1.413857714308134,
+    "validated_tps_Nminus1_over_t": 1.3696746607360049,
+    "draft_n": 24,
+    "draft_accepted": 16,
+    "draft_rollback_rows": 4,
+    "markers": {
+      "HX47P": 400,
+      "HX47S": 3800,
+      "HX47O": 760,
+      "HX47M": 0,
+      "HX47D": 0,
+      "HX47R": 0,
+      "HX47 graph": 280,
+      "HX47 launch": 0,
+      "HX47 joined": 0,
+      "step-error": 0
+    },
+    "capture": {
+      "lines": 5741,
+      "profiler": {
+        "window_us": 265430,
+        "wait_us": 18658102,
+        "gpu_us": 18819531,
+        "bytes": 8075870208,
+        "kernel_ns": 2635370000,
+        "hits": 1516,
+        "cross": 19,
+        "evictions": 4532,
+        "slots": [
+          32
+        ],
+        "cache": [
+          1
+        ],
+        "events": 400
+      },
+      "oracle_rows": {
+        "rows": 760,
+        "rows_unequal": 760,
+        "unequal_values": 12451805,
+        "max_abs": 0.116494417,
+        "max_rel_l2": 0.0149265835
+      },
+      "stages": {
+        "gate": {
+          "records": 760,
+          "records_unequal": 760,
+          "unequal_values": 3112936,
+          "max_abs": 0.039958477,
+          "max_rel_l2": 0.00668858398,
+          "max_ulp": 2025691488,
+          "max_nrel": 0.00788725412
+        },
+        "up": {
+          "records": 760,
+          "records_unequal": 760,
+          "unequal_values": 3112934,
+          "max_abs": 0.0524611473,
+          "max_rel_l2": 0.00907543656,
+          "max_ulp": 2023383000,
+          "max_nrel": 0.00939700903
+        },
+        "silu_probe": {
+          "records": 760,
+          "records_unequal": 760,
+          "unequal_values": 3112825,
+          "max_abs": 0.0310088396,
+          "max_rel_l2": 0.00840657465,
+          "max_ulp": 2008949956,
+          "max_nrel": 0.0101886234
+        },
+        "swiglu": {
+          "records": 760,
+          "records_unequal": 760,
+          "unequal_values": 3112955,
+          "max_abs": 0.209861755,
+          "max_rel_l2": 0.0127665989,
+          "max_ulp": 2035970339,
+          "max_nrel": 0.0173653481
+        },
+        "down": {
+          "records": 760,
+          "records_unequal": 760,
+          "unequal_values": 12451805,
+          "max_abs": 0.116494417,
+          "max_rel_l2": 0.0149265835,
+          "max_ulp": 2049624782,
+          "max_nrel": 0.0206013322
+        }
+      },
+      "first_stage_diff": {
+        "epoch": "3",
+        "layer": "0",
+        "row": "0",
+        "q8": "0",
+        "stage": "gate",
+        "unequal": "4096",
+        "rank": "0",
+        "index": "0",
+        "ref": "0.535866857",
+        "gpu": "0.536002994",
+        "max_abs": "0.0111683011",
+        "rel_l2": "0.00551382701",
+        "ulp": "1972239616",
+        "nrel": "0.00491410151"
+      },
+      "sha256": "b634cf656a46ac73e6af94ed463f3d0e2221840b619ca2cc8ac422a222635a87"
+    }
+  },
+  "D_q8_off_stages0": {
+    "ok": true,
+    "config": {
+      "arm": "oracle",
+      "q8": 0,
+      "stages": 0
+    },
+    "env": [
+      "HEXORA_HX47_CACHE=multi",
+      "HEXORA_HX47_BENCH=oracle",
+      "HEXORA_HX47_Q8=0",
+      "HEXORA_HX47_STAGES=0",
+      "HEXORA_HX47_TOP8=/data/user/0/com.hexora.harness/files/D_oracle_q8off_nostages.hxt",
+      "HEXORA_HX47_TRACE_FILE=/data/user/0/com.hexora.harness/files/D_oracle_q8off_nostages.trace"
+    ],
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821,
+      11,
+      178687,
+      11,
+      4590,
+      11,
+      33190,
+      11,
+      206991,
+      11,
+      183044,
+      11,
+      184853,
+      11,
+      53934,
+      11,
+      23800,
+      2891,
+      11,
+      4118,
+      537,
+      11,
+      893,
+      824,
+      2891
+    ],
+    "predicted_n": 32,
+    "predicted_ms": 22043.866,
+    "native_tps_N_over_t": 1.4516509944308316,
+    "validated_tps_Nminus1_over_t": 1.4062869008548682,
+    "draft_n": 25,
+    "draft_accepted": 16,
+    "draft_rollback_rows": 5,
+    "markers": {
+      "HX47P": 400,
+      "HX47S": 0,
+      "HX47O": 760,
+      "HX47M": 0,
+      "HX47D": 0,
+      "HX47R": 0,
+      "HX47 graph": 280,
+      "HX47 launch": 0,
+      "HX47 joined": 0,
+      "step-error": 0
+    },
+    "capture": {
+      "lines": 1941,
+      "profiler": {
+        "window_us": 245091,
+        "wait_us": 18555370,
+        "gpu_us": 18695184,
+        "bytes": 8123645952,
+        "kernel_ns": 2646170200,
+        "hits": 1489,
+        "cross": 18,
+        "evictions": 4559,
+        "slots": [
+          32
+        ],
+        "cache": [
+          1
+        ],
+        "events": 400
+      },
+      "oracle_rows": {
+        "rows": 760,
+        "rows_unequal": 760,
+        "unequal_values": 12451818,
+        "max_abs": 0.123728871,
+        "max_rel_l2": 0.015400096
+      },
+      "stages": {},
+      "first_stage_diff": null,
+      "sha256": "02e4f77b01e4a12739da0228529106bc8571393193057b08b87cae057ca64231"
+    }
+  }
+}
