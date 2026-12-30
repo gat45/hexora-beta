@@ -22,6 +22,7 @@ def audit(path):
     seen = set()
     totals = dict(rows=0, splits=0, fallback=0, bytes=0, wait_us=0,
                   kernel_ns=0, unequal=0, max_abs=0., max_rel_l2=0., compared=0)
+    unique_before = unique_after = 0
     q8 = set()
     layers = set()
 
@@ -43,6 +44,8 @@ def audit(path):
             check(p['arm'] == arm and int(p['rows']) == n and int(p['slots']) == slots
                   and p['cache'] == '1' and p['evictions'] == '0', 'profile mismatch')
             expected = []
+            omitted = [set() for _ in range(n)]
+            logical, required = set(), set()
             hits = loaded = 0
             for row in range(n):
                 d = event('HX47D')
@@ -61,6 +64,7 @@ def audit(path):
                 totals['fallback'] += fallback
                 if hit:
                     layers.add(layer)
+                    omitted[row].update((a,b))
                 if hit and arm == '7':
                     for rank in (a,b):
                         r = event('HX47R')
@@ -85,14 +89,24 @@ def audit(path):
                 check(len(route) == 11 and route[:3] == ['ROUTE',str(layer),str(row)], 'route order')
                 ids = [int(x.split(':')[0]) for x in route[3:]]
                 check(len(set(ids)) == 8 and min(ids) >= 0 and max(ids) < 256, 'invalid ids')
+                logical.update(ids)
+                required.update(expert for rank,expert in enumerate(ids) if rank not in omitted[row])
                 for i,rank,expert in expected:
                     if i == row:
                         check(ids[rank] == expert, 'wrong expert')
+            unique_before += len(logical)
+            unique_after += len(required)
         check(next(it, '') == f'END {epoch}', 'partial frame')
     check(2 in seen and len(q8) == 1 and q8 <= {0,1}, 'missing DFlash2 or inconsistent Q8')
     totals.update(arm=arm, slots=slots, q8=q8.pop(), layers_with_hits=len(layers),
                   oracle_status=('unmeasured' if not totals['compared'] else
                                  'different' if totals['unequal'] else 'exact_on_hits'))
+    # Reconstruct the union from both rows. Oracle always retains the full
+    # HTP trajectory. A removed request need not have been a storage miss.
+    totals.update(htp_unique_before=unique_before,
+                  htp_unique_planned=unique_after if arm == '6' else unique_before,
+                  potential_unique_reduction=unique_before-unique_after,
+                  potential_unique_pct=100*(unique_before-unique_after)/unique_before)
     return totals
 
 
