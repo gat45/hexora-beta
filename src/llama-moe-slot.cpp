@@ -8571,7 +8571,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
     out->flags |= GGML_TENSOR_FLAG_COMPUTE;
     return out;
 }
-ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,ggml_tensor*h,ggml_tensor*logical){
+ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,ggml_tensor*h,ggml_tensor*logical,ggml_tensor*weights){
     const auto arm=hx47::all_layers()?hx47::arm():hx47::Arm::off;
     const bool gpu=arm==hx47::Arm::gpu;
     const unsigned keep=gpu?0:unsigned(h->ne[1]);
@@ -8582,7 +8582,11 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
         hx47::require(h->type==GGML_TYPE_F32&&(keep==6||keep==7||keep==8)&&h->ne[2]==rows&&
                       ggml_nelements(h)==int64_t(keep)*width*rows&&ggml_is_contiguous(h),"HX47 down shape");
     }
-    ggml_tensor*args[]={h,logical};
+    const bool capture=hx47::capture_enabled();
+    if(capture)hx47::require(weights && weights->type==GGML_TYPE_F32 &&
+        weights->ne[0]==1 && weights->ne[1]==8 && weights->ne[2]==rows &&
+        weights->ne[3]==1,"HX47 trace weights shape");
+    ggml_tensor*args[]={h,logical,weights};
     auto op=[](ggml_tensor*dst,int ith,int,void*raw){
         if(ith)return;
         auto&u=*static_cast<impl::map_userdata*>(raw);auto&p=*u.runtime->pimpl;
@@ -8596,16 +8600,41 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
         try{
             const auto arm=hx47::all_layers()?hx47::arm():hx47::Arm::off;
             const int n=int(dst->ne[2]);
+            auto *wt=dst->src[2];
+            auto &trace=p.hx47_trace;
+            auto report=[&](const char *fmt,auto... values){
+                moe_log(fmt,values...);
+                if(wt){trace.format(fmt,values...);trace.format("\n");}
+            };
+            auto save=[&]{
+                if(!wt)return;
+                auto &st=p.layers.at(size_t(u.layer));
+                for(int row=0;row<n;row++){
+                    auto ids=hx47_read_ids(dst->src[1],row);
+                    hx47::IDs pos{};
+                    std::array<float,8> coeff{};
+                    {
+                        std::lock_guard<std::mutex> guard(st.mutex);
+                        for(int k=0;k<8;k++)pos[k]=st.expert_to_pos.at(ids[k]);
+                    }
+                    for(int k=0;k<8;k++)
+                        std::memcpy(&coeff[k],(const char*)wt->data+row*wt->nb[2]+k*wt->nb[1],4);
+                    trace.row(row,ids,pos,coeff);
+                }
+                trace.finish_layer();
+            };
             if(arm==hx47::Arm::htp){
+                if(wt)trace.begin(p.graph_epoch,u.layer,n);
                 std::memmove(dst->data,dst->src[0]->data,ggml_nbytes(dst));
-                moe_log("HX47P arm=1 epoch=%llu layer=%d rows=%d window_us=%lld wait_us=0 gpu_us=0 bytes=0 kernel_ns=0",
+                report("HX47P arm=1 epoch=%llu layer=%d rows=%d window_us=%lld wait_us=0 gpu_us=0 bytes=0 kernel_ns=0",
                     (unsigned long long)p.graph_epoch,u.layer,n,(long long)(join_us-p.hx47_job.launch_us));
-                return;
+                save();return;
             }
             std::vector<hx47::IDs> ids;
             for(int row=0;row<n;row++)ids.push_back(hx47_read_ids(dst->src[1],row));
             auto batch=p.hx47_job.join(ids,p.graph_epoch);
             const auto joined=hx47::us();
+            if(wt)trace.begin(p.graph_epoch,u.layer,n);
             p.hx47_collects.fetch_add(1,std::memory_order_relaxed);
             if(hx47::cpu_mode()!=0){
                 int64_t work_us=0; double g_us=0,u_us=0,a_us=0,d_us=0;
@@ -8627,7 +8656,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                     bytes+=item.bytes;kernel_ns+=item.kernel_ns;
                     hits+=item.hits;cross+=item.cross;evictions+=item.evictions;
                 }
-                moe_log("HX47P arm=%d epoch=%llu layer=%d rows=%d window_us=%lld wait_us=%lld gpu_us=%lld bytes=%llu submit_offset_us=%lld finish_offset_us=%lld kernel_ns=%llu cache=%d slots=%u hits=%llu cross=%llu evictions=%llu",
+                report("HX47P arm=%d epoch=%llu layer=%d rows=%d window_us=%lld wait_us=%lld gpu_us=%lld bytes=%llu submit_offset_us=%lld finish_offset_us=%lld kernel_ns=%llu cache=%d slots=%u hits=%llu cross=%llu evictions=%llu",
                     int(arm),(unsigned long long)p.graph_epoch,u.layer,n,
                     (long long)(join_us-p.hx47_job.launch_us),(long long)(joined-join_us),
                     (long long)(batch.back().finish-batch.front().t0),(unsigned long long)bytes,
@@ -8646,7 +8675,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                         // Never feed experimental values back into the reference trajectory.
                         const float *ref=(const float*)dst->src[0]->data+8*width*row;
                         auto diff=hx47::compare(ref,out,8*width);
-                        moe_log("HX47O epoch=%llu layer=%d row=%d unequal=%llu max_abs=%.9g rel_l2=%.9g",
+                        report("HX47O epoch=%llu layer=%d row=%d unequal=%llu max_abs=%.9g rel_l2=%.9g",
                             (unsigned long long)p.graph_epoch,u.layer,row,(unsigned long long)diff.unequal,
                             diff.max_abs,std::sqrt(diff.err/std::max(diff.norm,1.e-30)));
                         out=ref;
@@ -8683,10 +8712,11 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                         (long long)(hx47::us()-join_us),row,n);
                 }
             }
+            save();
         }catch(const std::exception&e){p.hx47_job.drain(); p.record_step_error(u.layer,e.what());}
         catch(...){p.hx47_job.drain(); p.record_step_error(u.layer,"HX47 join");}
     };
-    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_F32,width,8,rows,1,args,2,op,1,&pimpl->userdata.at(layer));
+    ggml_tensor* out = ggml_custom_4d(ctx,GGML_TYPE_F32,width,8,rows,1,args,capture?3:2,op,1,&pimpl->userdata.at(layer));
     out->flags |= GGML_TENSOR_FLAG_COMPUTE;
     return out;
 }
