@@ -386,7 +386,7 @@ export async function runTerminal(adb, cmd, useRoot = false) {
   if (useRoot) {
     output = await adb.rootShell(clean, { timeout: 20000 });
   } else {
-    output = await adb.shell(clean);
+    output = await (adb.userShell ? adb.userShell(clean) : adb.shell(clean));
   }
   return { ok: true, output: String(output ?? '').slice(0, 16000), durationMs: Date.now() - started, root: Boolean(useRoot) };
 }
