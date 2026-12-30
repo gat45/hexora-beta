@@ -2366,7 +2366,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
 #ifdef HX47_ENABLED
     if(hx47_active){
-        experts=moe_slots->hx47_collect(ctx0,il,experts,selected_experts);
+        experts=moe_slots->hx47_collect(ctx0,il,experts,selected_experts,weights);
         cb(experts,"hx47_join8",il);
     }
 #endif
