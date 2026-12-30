@@ -1,0 +1,178 @@
+[
+  {
+    "pmin": "0.90",
+    "rep": 1,
+    "time": "2026-12-30 11:18:47",
+    "ready": true,
+    "status_first": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "max_tokens": 48,
+        "ok": true,
+        "completion_tokens": 48,
+        "ttft_ms": 1228,
+        "decode_tps": 12.11,
+        "total_ms": 5112,
+        "wall_ms": 5124,
+        "text": "Le ciel est bleu parce que les mol\u00e9cules de l'atmosph\u00e8re dis",
+        "error": null
+      },
+      {
+        "max_tokens": 64,
+        "ok": true,
+        "completion_tokens": 64,
+        "ttft_ms": 1351,
+        "decode_tps": 18.07,
+        "total_ms": 4839,
+        "wall_ms": 4862,
+        "text": "un, deux, trois, quatre, cinq, six, sept, huit, neuf, dix, o",
+        "error": null
+      }
+    ],
+    "draft_acceptance": [
+      0.6,
+      0.72093
+    ],
+    "draft_accepted_generated": [
+      [
+        18,
+        30
+      ],
+      [
+        31,
+        43
+      ]
+    ],
+    "p_min_seen": [],
+    "eval_tps_timing": [
+      29.65,
+      12.36,
+      34.34,
+      18.35
+    ],
+    "runtime_log_len": 8153,
+    "mem_note": "MemFree:          256516 kB\r\nMemAvailable:    1298696 kB\r\nSwapTotal:      12582908 kB\r\nSwapFree:       10344888 kB\r\nFilename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\r\n/dev/block/zram0                        partition\t12582908\t2238276\t\t32758"
+  },
+  {
+    "pmin": "0.90",
+    "rep": 2,
+    "time": "2026-12-30 11:19:13",
+    "ready": false,
+    "status_first": "\u00e9chec g\u00e9n\u00e9ration de contr\u00f4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.90",
+    "rep": 1,
+    "time": "2026-12-30 11:25:34",
+    "ready": true,
+    "status_first": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "max_tokens": 48,
+        "ok": true,
+        "completion_tokens": 48,
+        "ttft_ms": 1224,
+        "decode_tps": 11.52,
+        "total_ms": 5306,
+        "wall_ms": 5318,
+        "text": "Le ciel est bleu parce que l'atmosph\u00e8re diffuse pr\u00e9f\u00e9rentiel",
+        "error": null
+      },
+      {
+        "max_tokens": 64,
+        "ok": true,
+        "completion_tokens": 64,
+        "ttft_ms": 1302,
+        "decode_tps": 17.39,
+        "total_ms": 4926,
+        "wall_ms": 4936,
+        "text": "un, deux, trois, quatre, cinq, six, sept, huit, neuf, dix, o",
+        "error": null
+      }
+    ],
+    "draft_acceptance": [
+      0.46875,
+      0.72093
+    ],
+    "draft_accepted_generated": [
+      [
+        15,
+        32
+      ],
+      [
+        31,
+        43
+      ]
+    ],
+    "p_min_seen": [],
+    "eval_tps_timing": [
+      29.79,
+      11.76,
+      35.16,
+      17.66
+    ],
+    "runtime_log_len": 8153,
+    "mem_note": "MemFree:          246056 kB\r\nMemAvailable:    1269520 kB\r\nSwapTotal:      12582908 kB\r\nSwapFree:       10318644 kB\r\nFilename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\r\n/dev/block/zram0                        partition\t12582908\t2264264\t\t32758"
+  },
+  {
+    "pmin": "0.90",
+    "rep": 2,
+    "time": "2026-12-30 11:26:01",
+    "ready": true,
+    "status_first": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "max_tokens": 48,
+        "ok": true,
+        "completion_tokens": 48,
+        "ttft_ms": 1259,
+        "decode_tps": 11.88,
+        "total_ms": 5216,
+        "wall_ms": 5248,
+        "text": "Le ciel est bleu parce que les mol\u00e9cules de l'atmosph\u00e8re dif",
+        "error": null
+      },
+      {
+        "max_tokens": 64,
+        "ok": true,
+        "completion_tokens": 64,
+        "ttft_ms": 1345,
+        "decode_tps": 17.84,
+        "total_ms": 4878,
+        "wall_ms": 4885,
+        "text": "un, deux, trois, quatre, cinq, six, sept, huit, neuf, dix, o",
+        "error": null
+      }
+    ],
+    "draft_acceptance": [
+      0.6,
+      0.72093
+    ],
+    "draft_accepted_generated": [
+      [
+        18,
+        30
+      ],
+      [
+        31,
+        43
+      ]
+    ],
+    "p_min_seen": [],
+    "eval_tps_timing": [
+      28.94,
+      12.13,
+      33.9,
+      18.12
+    ],
+    "runtime_log_len": 8153,
+    "mem_note": "MemFree:          292160 kB\r\nMemAvailable:    1361720 kB\r\nSwapTotal:      12582908 kB\r\nSwapFree:       10283940 kB\r\nFilename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\r\n/dev/block/zram0                        partition\t12582908\t2298968\t\t32758"
+  },
+  {
+    "pmin": "0.90",
+    "rep": 3,
+    "time": "2026-12-30 11:26:26",
+    "ready": false,
+    "status_first": "\u00e9chec g\u00e9n\u00e9ration de contr\u00f4le: SocketTimeoutException: Read timed out"
+  }
+]

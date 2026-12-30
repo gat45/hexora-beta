@@ -1,0 +1,364 @@
+[
+  {
+    "pmin": "0.30",
+    "seq": "P1>P2",
+    "time": "2026-12-30 11:35:33",
+    "ready": false,
+    "status": "\u00e9chec g\u00e9n\u00e9ration de contr\u00f4le: HTTP 500 {\"error\":{\"code\":500,\"message\":\"Execution or state commit failed (llama_decode=-3, batch_tokens=24, embeddings=0, any_slot_spec_verify=0).\",\"type\":\"server_error\"}}"
+  },
+  {
+    "pmin": "0.30",
+    "seq": "P2>P1",
+    "time": "2026-12-30 11:35:46",
+    "ready": false,
+    "status": "timeout"
+  },
+  {
+    "pmin": "0.30",
+    "seq": "P1>P1",
+    "time": "2026-12-30 11:36:48",
+    "ready": false,
+    "status": "timeout"
+  },
+  {
+    "pmin": "0.30",
+    "seq": "P2>P2",
+    "time": "2026-12-30 11:37:50",
+    "ready": false,
+    "status": "\u00e9chec g\u00e9n\u00e9ration de contr\u00f4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.65",
+    "seq": "P1>P2",
+    "time": "2026-12-30 11:38:47",
+    "ready": true,
+    "status": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "label": "P1",
+        "max_tokens": 48,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 825,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      },
+      {
+        "label": "P2",
+        "max_tokens": 64,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 13,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      }
+    ]
+  },
+  {
+    "pmin": "0.65",
+    "seq": "P2>P1",
+    "time": "2026-12-30 11:39:07",
+    "ready": true,
+    "status": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "label": "P2",
+        "max_tokens": 64,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 7,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      },
+      {
+        "label": "P1",
+        "max_tokens": 48,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 24,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      }
+    ]
+  },
+  {
+    "pmin": "0.65",
+    "seq": "P1>P1",
+    "time": "2026-12-30 11:39:39",
+    "ready": false,
+    "status": "timeout"
+  },
+  {
+    "pmin": "0.65",
+    "seq": "P2>P2",
+    "time": "2026-12-30 11:40:42",
+    "ready": true,
+    "status": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "label": "P2",
+        "max_tokens": 64,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 374,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      },
+      {
+        "label": "P2",
+        "max_tokens": 64,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 6,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      }
+    ]
+  },
+  {
+    "pmin": "0.90",
+    "seq": "P1>P2",
+    "time": "2026-12-30 11:41:00",
+    "ready": true,
+    "status": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "label": "P1",
+        "max_tokens": 48,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 7,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      },
+      {
+        "label": "P2",
+        "max_tokens": 64,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 4,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      }
+    ]
+  },
+  {
+    "pmin": "0.90",
+    "seq": "P2>P1",
+    "time": "2026-12-30 11:41:32",
+    "ready": false,
+    "status": "\u00e9chec g\u00e9n\u00e9ration de contr\u00f4le: HTTP 500 {\"error\":{\"code\":500,\"message\":\"Execution or state commit failed (llama_decode=-3, batch_tokens=24, embeddings=0, any_slot_spec_verify=0).\",\"type\":\"server_error\"}}"
+  },
+  {
+    "pmin": "0.90",
+    "seq": "P1>P1",
+    "time": "2026-12-30 11:41:59",
+    "ready": true,
+    "status": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "label": "P1",
+        "max_tokens": 48,
+        "ok": true,
+        "completion_tokens": 48,
+        "content_events": 48,
+        "decode_tps": 11.02,
+        "ttft_ms": 1275,
+        "total_ms": 5541,
+        "wall_ms": 5571,
+        "finish": "length",
+        "error": null,
+        "text": "Le ciel est bleu parce que l'atmosph\u00e8re diffuse pr\u00e9f\u00e9rentiellement les courtes l",
+        "dflash": {
+          "acc": [
+            0.4375
+          ],
+          "acc_gen": [
+            [
+              14,
+              32
+            ]
+          ],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      },
+      {
+        "label": "P1",
+        "max_tokens": 48,
+        "ok": true,
+        "completion_tokens": 48,
+        "content_events": 48,
+        "decode_tps": 17.55,
+        "ttft_ms": 815,
+        "total_ms": 3493,
+        "wall_ms": 3503,
+        "finish": "length",
+        "error": null,
+        "text": "Le ciel est bleu parce que l'atmosph\u00e8re diffuse pr\u00e9f\u00e9rentiellement les courtes l",
+        "dflash": {
+          "acc": [
+            0.54839
+          ],
+          "acc_gen": [
+            [
+              17,
+              31
+            ]
+          ],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      }
+    ]
+  },
+  {
+    "pmin": "0.90",
+    "seq": "P2>P2",
+    "time": "2026-12-30 11:42:26",
+    "ready": true,
+    "status": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "label": "P2",
+        "max_tokens": 64,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 5,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      },
+      {
+        "label": "P2",
+        "max_tokens": 64,
+        "ok": false,
+        "completion_tokens": null,
+        "content_events": null,
+        "decode_tps": null,
+        "ttft_ms": null,
+        "total_ms": null,
+        "wall_ms": 4,
+        "finish": null,
+        "error": "RemoteDisconnected('Remote end closed connection without response')",
+        "text": "",
+        "dflash": {
+          "acc": [],
+          "acc_gen": [],
+          "pmin_seen": [],
+          "nmax": [],
+          "nmin": []
+        }
+      }
+    ]
+  }
+]

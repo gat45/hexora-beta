@@ -1,0 +1,56 @@
+[
+  {
+    "pmin": "0.80",
+    "rep": 1,
+    "time": "2026-12-30 10:54:07",
+    "ready": true,
+    "status_first": "pr\u00eat (port 8080, g\u00e9n\u00e9ration de contr\u00f4le OK)",
+    "prompts": [
+      {
+        "max_tokens": 48,
+        "ok": true,
+        "completion_tokens": 48,
+        "ttft_ms": 1132,
+        "decode_tps": 11.8,
+        "total_ms": 5117,
+        "wall_ms": 5131,
+        "text": "Le ciel est bleu parce que les molecules de l'atmosph\u00e8re dif",
+        "error": null
+      },
+      {
+        "max_tokens": 64,
+        "ok": true,
+        "completion_tokens": 64,
+        "ttft_ms": 1290,
+        "decode_tps": 18.08,
+        "total_ms": 4776,
+        "wall_ms": 4809,
+        "text": "un, deux, trois, quatre, cinq, six, sept, huit, neuf, dix, o",
+        "error": null
+      }
+    ],
+    "draft_acceptance": [
+      0.54286,
+      0.66667
+    ],
+    "draft_accepted_generated": [
+      [
+        19,
+        35
+      ],
+      [
+        32,
+        48
+      ]
+    ],
+    "p_min_seen": [],
+    "eval_tps_timing": [
+      32.1,
+      12.05,
+      35.93,
+      18.36
+    ],
+    "runtime_log_len": 8155,
+    "mem_note": "MemFree:          347332 kB\r\nMemAvailable:    1229564 kB\r\nSwapTotal:      12582908 kB\r\nSwapFree:       10093760 kB\r\nFilename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\r\n/dev/block/zram0                        partition\t12582908\t2489148\t\t32758"
+  }
+]
