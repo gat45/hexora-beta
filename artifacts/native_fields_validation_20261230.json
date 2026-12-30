@@ -1,0 +1,59 @@
+{
+  "results": [
+    {
+      "name": "P2",
+      "ok": true,
+      "prompt_tokens": 43,
+      "completion_tokens": 64,
+      "content_events": 64,
+      "ttft_ms": 1501,
+      "decode_ms": 3832,
+      "total_ms": 5334,
+      "decode_tps": 16.44,
+      "decode_tps_visibles": 16.44,
+      "decode_tps_natif": 16.7,
+      "prefill_tps": 28.65,
+      "prefill_tps_natif": 30.08,
+      "natif_predicted_n": 64,
+      "natif_prompt_n": 43,
+      "end_to_end_tps": 12,
+      "finish_reason": "length",
+      "wall_ms": 5349
+    },
+    {
+      "name": "P1",
+      "ok": true,
+      "prompt_tokens": 34,
+      "completion_tokens": 48,
+      "content_events": 48,
+      "ttft_ms": 1066,
+      "decode_ms": 3599,
+      "total_ms": 4666,
+      "decode_tps": 13.06,
+      "decode_tps_visibles": 13.06,
+      "decode_tps_natif": 13.34,
+      "prefill_tps": 31.89,
+      "prefill_tps_natif": 34.64,
+      "natif_predicted_n": 48,
+      "natif_prompt_n": 34,
+      "end_to_end_tps": 10.29,
+      "finish_reason": "length",
+      "wall_ms": 4674
+    }
+  ],
+  "runtime_log_excerpt": [
+    "common_speculative_impl_draft_dflash: - n_max=6, n_min=0, p_min=0.65",
+    "common_speculative_impl_draft_dflash: - adaptive spec enabled: n_min=3, n_base=5, n_max_cap=6, p_min_base=0.65, p_min_low=0.65, p_min_ext=0.25",
+    "statistics     draft-dflash: #calls(b,g,a) =    1      0      0, #gen drafts =      0, #acc drafts =     0, #gen tokens =      0, #acc tokens =     0, dur(b,g,a) = 0.006, 0.000, 0.000 ms, proc(1) = 19.475 ms",
+    "slot print_timing: id  0 | task 2 | draft acceptance = 0.61538 (   32 accepted /    52 generated)",
+    "slot print_timing: id  0 | task 2 | draft steps = 31, avg_verify_rows = 1.68 (max 6), zero = 10, partial = 3, full = 18, rollback_rows = 6, avg_step_ms = 123.42",
+    "statistics     draft-dflash: #calls(b,g,a) =    2     31     31, #gen drafts =     31, #acc drafts =    21, #gen tokens =     52, #acc tokens =    32, dur(b,g,a) = 0.009, 272.522, 0.195 ms, proc(33) = 33.604 ms",
+    "statistics     draft-dflash: steps=31 avg_verify_rows=1.68 max_verify_rows=6 zero=10 partial=3 full=18 rollback_rows=6",
+    "statistics     draft-dflash: io-adaptive plans=31 updates=31 avg_k=3.52 win_clamps=0 contr=4 exp=1 hi_hit=2 hit=95.8% miss1=11.2 t_miss=1.08ms t_base=70.5ms t_dft=6.2ms p_geo=0.66",
+    "slot print_timing: id  0 | task 35 | draft acceptance = 0.57576 (   19 accepted /    33 generated)",
+    "slot print_timing: id  0 | task 35 | draft steps = 28, avg_verify_rows = 1.18 (max 3), zero = 10, partial = 3, full = 15, rollback_rows = 4, avg_step_ms = 128.27",
+    "statistics     draft-dflash: #calls(b,g,a) =    3     59     59, #gen drafts =     59, #acc drafts =    39, #gen tokens =     85, #acc tokens =    51, dur(b,g,a) = 0.012, 448.001, 0.533 ms, proc(62) = 42.324 ms",
+    "statistics     draft-dflash: steps=59 avg_verify_rows=1.44 max_verify_rows=6 zero=20 partial=6 full=33 rollback_rows=10",
+    "statistics     draft-dflash: io-adaptive plans=28 updates=28 avg_k=3.82 win_clamps=0 contr=6 exp=1 hi_hit=10 hit=92.9% miss1=18.0 t_miss=1.10ms t_base=66.1ms t_dft=7.9ms p_geo=0.54"
+  ]
+}
