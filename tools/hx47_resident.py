@@ -1,0 +1,100 @@
+"""Audit one HX47T1 resident capture. Never infer tokens/s from GPU timings."""
+from pathlib import Path
+import math
+import json
+import sys
+
+
+def check(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def audit(path):
+    raw = Path(path).read_bytes()
+    check(raw.endswith(b'\n'), 'truncated capture')
+    it = iter(raw.decode('ascii').splitlines())
+    magic, arm, slots, multi = next(it).split()
+    slots = int(slots)
+    check(magic == 'HX47T1' and arm in ('6','7') and multi == '1'
+          and 2 <= slots <= 320, 'expected resident or resident_oracle')
+    last = -1
+    seen = set()
+    totals = dict(rows=0, splits=0, fallback=0, bytes=0, wait_us=0,
+                  kernel_ns=0, unequal=0, max_abs=0., max_rel_l2=0., compared=0)
+    q8 = set()
+    layers = set()
+
+    def event(tag):
+        fields = next(it, '').split()
+        check(fields and fields[0] == tag, 'missing ' + tag)
+        d = dict(field.split('=', 1) for field in fields[1:])
+        check(int(d['epoch']) == epoch and int(d['layer']) == layer, 'wrong event')
+        return d
+
+    for start in it:
+        prefix, epoch, n = start.split()
+        epoch, n = int(epoch), int(n)
+        check(prefix == 'BEGIN' and epoch > last and n in (1,2), 'epoch order')
+        last = epoch
+        seen.add(n)
+        for layer in range(40):
+            p = event('HX47P')
+            check(p['arm'] == arm and int(p['rows']) == n and int(p['slots']) == slots
+                  and p['cache'] == '1' and p['evictions'] == '0', 'profile mismatch')
+            expected = []
+            hits = loaded = 0
+            for row in range(n):
+                d = event('HX47D')
+                q8.add(int(d['q8']))
+                seed, hit, fallback, a, b, size = (int(d[k]) for k in
+                    ('seed','hit','fallback','a','b','bytes'))
+                check(int(d['row']) == row and (seed,hit,fallback) in
+                      ((1,0,1),(0,1,0),(0,0,1)), 'route flags')
+                check((seed and size in (2*1769472,4*1769472)) or
+                      (not seed and size == 0), 'unexpected GPU read')
+                check((0 <= a < b < 8) if hit or seed else a == b == -1, 'rank pair')
+                loaded += size
+                hits += hit
+                totals['rows'] += 1
+                totals['splits'] += hit
+                totals['fallback'] += fallback
+                if hit:
+                    layers.add(layer)
+                if hit and arm == '7':
+                    for rank in (a,b):
+                        r = event('HX47R')
+                        check(int(r['row']) == row and int(r['rank']) == rank, 'oracle order')
+                        expected.append((row,rank,int(r['id'])))
+                        ma, rel = float(r['max_abs']), float(r['rel_l2'])
+                        check(all(math.isfinite(x) and x >= 0 for x in (ma,rel))
+                              and int(r['unequal']) >= 0, 'bad oracle')
+                        totals['compared'] += 1
+                        totals['unequal'] += int(r['unequal'])
+                        totals['max_abs'] = max(totals['max_abs'], ma)
+                        totals['max_rel_l2'] = max(totals['max_rel_l2'], rel)
+            check(int(p['bytes']) == loaded and int(p['hits']) == 2*hits, 'GPU accounting')
+            check((int(p['kernel_ns']) > 0) == bool(hits or loaded), 'GPU event mismatch')
+            if not (hits or loaded):
+                check(int(p['gpu_us']) == 0, 'phantom GPU time')
+            for k in ('bytes','kernel_ns','wait_us'):
+                check(int(p[k]) >= 0, 'negative timing')
+                totals[k] += int(p[k])
+            for row in range(n):
+                route = next(it, '').split()
+                check(len(route) == 11 and route[:3] == ['ROUTE',str(layer),str(row)], 'route order')
+                ids = [int(x.split(':')[0]) for x in route[3:]]
+                check(len(set(ids)) == 8 and min(ids) >= 0 and max(ids) < 256, 'invalid ids')
+                for i,rank,expert in expected:
+                    if i == row:
+                        check(ids[rank] == expert, 'wrong expert')
+        check(next(it, '') == f'END {epoch}', 'partial frame')
+    check(2 in seen and len(q8) == 1 and q8 <= {0,1}, 'missing DFlash2 or inconsistent Q8')
+    totals.update(arm=arm, slots=slots, q8=q8.pop(), layers_with_hits=len(layers),
+                  oracle_status=('unmeasured' if not totals['compared'] else
+                                 'different' if totals['unequal'] else 'exact_on_hits'))
+    return totals
+
+
+if __name__ == '__main__':
+    print(json.dumps(audit(sys.argv[1]), indent=2))
