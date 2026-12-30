@@ -1790,7 +1790,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     if (hx45_serial) {
         shared_pf_dec_pool_on = false;
         for (const char * k : { "LLAMA_MOE_GLOBAL_POOL", "LLAMA_MOE_CHUNK_POOL_SHARE_SLOTS",
-                "LLAMA_MOE_GLOBAL_SPARE_SLOTS", "LLAMA_MOE_MATMUL_SPLIT", "LLAMA_MOE_DSP_SLOT_FASTPATH",
+                "LLAMA_MOE_GLOBAL_SPARE_SLOTS", "LLAMA_MOE_MATMUL_SPLIT",
                 "LLAMA_MOE_DSP_SLOT_MAP_STAGE2", "LLAMA_MOE_DECODE_SPLIT_OVERLAP" }) {
             if (!env.set(k, "0")) throw std::runtime_error("HX45 cannot set serial mode");
         }
@@ -4237,4 +4237,5 @@ MoeWindowStats MoeRuntime::moeWindowStats() const {
 std::string MoeRuntime::moeWindowStatsJson() const {
     return mobiinfer::moe_window_stats_to_json(moeWindowStats()).dump();
 }
+
 
