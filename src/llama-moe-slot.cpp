@@ -8388,7 +8388,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
         return nullptr;
     }
     const auto arm=hx47::all_layers()?hx47::arm():hx47::Arm::off;
-    const int keep = cpu_n ? (8 - cpu_n) : (arm==hx47::Arm::htp || hx47::full_gpu(arm) ? 8 : 6);
+    const int keep = cpu_n ? (8 - cpu_n) : (arm==hx47::Arm::htp || hx47::full_gpu(arm) || hx47::dynamic_route(arm) ? 8 : 6);
     const int policy = cpu_n ? 100 + cpu_n : hx47::mode();
     moe_log("HX47 graph layer=%d policy=%d mapped=%d rows=%lld",layer,policy,keep,(long long)rows);
     // Historical serial62 path demands only the `keep` HTP experts. In CPU mix
@@ -8446,7 +8446,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                                   p.was_window.load()&&!p.k8_view_live(il)&&!p.global_slots&&!p.direct_buft&&
                                   !p.lookahead.enabled&&!p.prefetch_slots&&!p.pf_shared_routes_active,"HX47 state changed");
                     w.path=st.dec_tiled.path;
-                    for(int i=hx47::full_gpu(arm)?0:6;i<8;i++){
+                    for(int i=(hx47::full_gpu(arm)||hx47::dynamic_route(arm))?0:6;i<8;i++){
                         int pos=st.expert_to_pos.at(w.ids[i]);
                         hx47::require(pos>=0&&pos<256,"HX47 position");
                         w.all_pos[i]=pos;
@@ -8556,11 +8556,32 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
             } else {
                 if(!f.device)f.device=hx47::create();
                 auto d=f.device;
+                if(hx47::dynamic_route(arm)){
+                    const bool active=hx47::plan_resident(*d,batch);
+                    for(int row=0;row<n;++row){
+                        const auto route=batch[row].route;
+                        if(!route.hit()){
+                            p.hx47_fallback_80.fetch_add(1,std::memory_order_relaxed);
+                            continue;
+                        }
+                        // Preserve the eight logical ranks. The DSP skips -1.
+                        // Oracle keeps all eight reference outputs intact.
+                        if(arm==hx47::Arm::resident){
+                            const int32_t skip=-1;
+                            for(int r:{route.a,route.b})
+                                std::memcpy((char*)dst->data+row*dst->nb[1]+r*dst->nb[0],&skip,4);
+                        }
+                    }
+                    f.start(std::move(batch),active?2:1,[d](const hx47::Work &w){
+                        return hx47::run_resident(*d,w);
+                    });
+                }else{
                 const int dispatch=arm==hx47::Arm::off?hx47::mode():(arm==hx47::Arm::serial?1:2);
                 f.start(std::move(batch),dispatch,[d,arm](const hx47::Work &w){
                     return hx47::run_gpu(w,hx47::full_gpu(arm),
                         [&](const hx47::Work &pair){return hx47::calculate(*d,pair);});
                 });
+                }
             }
             p.hx47_launches.fetch_add(1,std::memory_order_relaxed);
             if(arm==hx47::Arm::off)moe_log("HX47 kick epoch=%llu policy=%d split=%d+%d cpu_n=%d htp_window_start_us=%lld", (unsigned long long)p.graph_epoch,policy,keep,cpu_n?cpu_n:2,cpu_n,(long long)hx47::us());
@@ -8672,6 +8693,31 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
             const unsigned keep=unsigned(dst->src[0]->ne[1]);
             for(int row=0;row<n;row++){
                 auto &result=batch[row];
+                if(hx47::dynamic_route(arm)){
+                    const auto route=result.route;
+                    const float *ref=(const float*)dst->src[0]->data+8*width*row;
+                    auto *target=(float*)dst->data+8*width*row;
+                    std::memmove(target,ref,8*width*sizeof(float));
+                    report("HX47D epoch=%llu layer=%d row=%d seed=%d hit=%d fallback=%d a=%d b=%d bytes=%llu q8=%d",
+                        (unsigned long long)p.graph_epoch,u.layer,row,int(route.seed),int(route.hit()),
+                        int(!route.hit()),route.a,route.b,(unsigned long long)result.bytes,int(hx47::q8_oracle()));
+                    if(!route.hit())continue;
+                    hx47::require(result.bytes==0 && result.hits==2 && result.pair.size()==2*width &&
+                                  route.a<route.b && route.b<8,"resident join");
+                    for(int j=0;j<2;++j){
+                        const int rank=j?route.b:route.a;
+                        const float *g=result.pair.data()+j*width;
+                        if(arm==hx47::Arm::resident_oracle){
+                            auto diff=hx47::compare(ref+rank*width,g,width);
+                            report("HX47R epoch=%llu layer=%d row=%d rank=%d id=%d unequal=%llu max_abs=%.9g rel_l2=%.9g",
+                                (unsigned long long)p.graph_epoch,u.layer,row,rank,ids[row][rank],
+                                (unsigned long long)diff.unequal,diff.max_abs,std::sqrt(diff.err/std::max(diff.norm,1.e-30)));
+                        }else{
+                            std::memcpy(target+rank*width,g,width*sizeof(float));
+                        }
+                    }
+                    continue;
+                }
                 if(hx47::full_gpu(arm)){
                     hx47::require(result.pair.size()==8*width,"GPU output shape");
                     const float *out=result.pair.data();
