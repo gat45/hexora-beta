@@ -23,6 +23,7 @@ def config(case):
     flags=dict(hx52.GUARDED if case in GRAPH else host.COMMON,
                HEXORA_NO_PROPOSALS=str(int(case in OFF)),
                LLAMA_SPEC_IO_ADAPTIVE='0',
+               LLAMA_SPEC_FIXED_PLAN='1',
                LLAMA_MOE_VERIFY_CRC='1',LLAMA_MOE_VERIFY_CRC_ONCE='0')
     if case=='T2':
         flags['HEXORA_OPENCL']='1'
