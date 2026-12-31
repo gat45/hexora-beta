@@ -30,7 +30,7 @@ class Tests(unittest.TestCase):
 
     def test_dynamic_split_respects_gpu_and_cpu_caps(self):
         hw = HardwareState(ufs_gbs=4, thermal_status=0, gpu_available=True, gpu_busy=0.1)
-        exps = [ExpertCost(rank=r, bytes=1_000_000_000,
+        exps = [ExpertCost(rank=r, bytes=1_000_000,
                            compute_ms={"htp": 10, "gpu": 3, "cpu": 6},
                            transfer_ms={"gpu": 1, "cpu": 1}) for r in range(8)]
         s = Scheduler()
@@ -226,6 +226,59 @@ class Regression(unittest.TestCase):
                             resident=True) for i, row in enumerate(costs)]
             result = Scheduler().assign(e, HardwareState(prime_cores=1))
             self.assertEqual(result.estimated_ms, min(map(max, loads)))
+
+    def test_hot_rank_can_pass_pending_read(self):
+        e = [ExpertCost(0, 100, {"htp": 1}, read_ms=10),
+             ExpertCost(1, 100, {"htp": 9}, resident=True)]
+        result = Scheduler(expected_ranks=2).assign(e, HardwareState())
+        self.assertEqual(result.dispatch_order, (1, 0))
+        self.assertEqual(result.estimated_ms, 11)
+        self.assertEqual(list(result.devices), [0, 1])
+
+    def test_ddr_cannot_precede_ufs(self):
+        e = [ExpertCost(0, 10_000_000, {"htp": 1}, read_ms=10)]
+        a = Scheduler(expected_ranks=1).assign(e, HardwareState(ddr_gbs=1))
+        self.assertEqual(a.estimated_ms, 20)
+
+    def test_calibration_scope(self):
+        m = CostModel()
+        m.calibrate("gpu", 10, 1, measured_bw=20, n_ops=100,
+                    driver="v1", thermal="cool", profile="A")
+        s = Scheduler(m, expected_ranks=1)
+        e = [ExpertCost(0, 100, resident=True, ops={"gpu": 1})]
+        hw = HardwareState(driver="v1", thermal_profile="cool")
+        self.assertEqual(s.assign(e, hw, profile="A").devices, {0: "gpu"})
+        with self.assertRaises(StopCampaign):
+            s.assign(e, hw, profile="B")
+        hw.driver = "v2"
+        with self.assertRaises(StopCampaign):
+            s.assign(e, hw, profile="A")
+        hw.driver, hw.thermal_profile = "v1", "warm"
+        with self.assertRaises(StopCampaign):
+            s.assign(e, hw, profile="A")
+
+    def test_bandwidth_domains_do_not_mix(self):
+        m = CostModel()
+        m.calibrate("gpu", 10, 1, measured_bw=20, n_ops=100)
+        self.assertEqual(m.calibrate("gpu", 5, 1).bw_gbs, 5)
+
+    def test_mapping_requires_explicit_transfer(self):
+        e = [ExpertCost(0, 100, {"htp": 1}, hot_on=("gpu",))]
+        s = Scheduler(expected_ranks=1)
+        with self.assertRaises(StopCampaign):
+            s.assign(e, HardwareState())
+        e[0].transfer_ms["htp"] = 0
+        self.assertEqual(s.assign(e, HardwareState()).read_bytes, 0)
+
+    def test_incomplete_cache_metadata(self):
+        e = experts(htp=1)
+        e[0].expert_id = 42
+        with self.assertRaises(ValueError):
+            Scheduler().assign(e, HardwareState())
+        e[0].expert_id = None
+        e[0].hot_on = ("htp",)
+        with self.assertRaises(ValueError):
+            Scheduler().assign(e, HardwareState(chunk_budget=0))
 
 
 if __name__ == "__main__":

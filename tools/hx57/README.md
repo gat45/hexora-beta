@@ -30,6 +30,9 @@ Activation suspendue aux validations HX54, HX53 et H0–H4 du rapport 90.
   l'identité des experts et les barrières avant de déclarer un slot.
   `hot_on` indique une copie RAM disponible. Chiffrer les transferts requis
   pour tout autre moteur dans `transfer_ms`, y compris le HTP.
+  Pour hot_on, un transfert absent exclut le moteur non mappé. Un zéro
+  explicite est requis en cas de partage sans copie. Avec un budget physique,
+  tout hit HTP exige un slot. Fournir tous les expert_id ou aucun.
 - Une lecture froide par expert sélectionné, en ordre de rang, sur une
   file UFS commune. Fournir `read_ms` ou `ufs_gbs` et la latence. L'heure
   de disponibilité borne le début du travail. Une opération chaude peut
@@ -40,9 +43,13 @@ Activation suspendue aux validations HX54, HX53 et H0–H4 du rapport 90.
   GPU et de chaque cœur Prime, avec affectation au premier Prime libre.
   Une tâche CPU représente un expert mono-thread. Les cœurs Performance
   servent au transport dont le coût est inclus dans les temps observés.
-  L'ordre de soumission par moteur reste celui des rangs. Minimiser
-  `max(fin des files avec barrières, octets DDR cumulés / débit DDR) + réduction`.
-  La borne DDR reste optimiste. Inclure staging et copies dans ddr_bytes.
+  Le champ dispatch_order donne la priorité aux données disponibles,
+  puis au rang en cas d’égalité. La réduction conserve toujours l’ordre
+  des rangs. Minimiser
+  `max(fin des files avec barrières, borne DDR) + réduction`.
+  Pour chaque instant de disponibilité, ajouter le temps DDR minimum
+  des octets encore indisponibles, puis prendre le maximum de ces bornes.
+  Cette borne reste optimiste. Inclure staging et copies dans ddr_bytes.
   Les temps sont en ms, les débits en Go/s décimaux. Files et barrières
   absentes valent zéro. Les renseigner depuis les traces, sans convertir
   un pourcentage d'occupation en délai fictif.
@@ -55,7 +62,7 @@ Activation suspendue aux validations HX54, HX53 et H0–H4 du rapport 90.
   estimer uniquement un débit effectif. Spécifier les octets réellement
   transférés par token, KV compris à la calibration. En prédiction le KV
   est ajouté séparément. Le mode ops par expert nécessite un profil
-  calibré pour ce kernel. Recalibrer lors d'un changement de contexte.
+  calibré pour ce kernel, avec driver, thermal_profile et profil concordants. Recalibrer lors d'un changement de contexte.
   Aucune constante historique du modèle 9B n'est appliquée à Qwen4.
 
 ## Croisement des six PR expérimentales de hexora-npu-gpu

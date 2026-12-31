@@ -59,6 +59,8 @@ class HardwareState:
     htp_freq_mhz: Optional[float] = None
     htp_reference_mhz: Optional[float] = None
     # Physical cache snapshot. Each chunk backs slots in ONE layer.
+    driver: Optional[str] = None
+    thermal_profile: Optional[str] = None
     chunk_budget: Optional[int] = None
     chunks_by_layer: Dict[int, int] = field(default_factory=dict)
     slots_per_chunk: int = 40
@@ -157,7 +159,8 @@ class CostModel:
             number(n_ops, positive=True)
         if not independent or (n_ops is None and measured_bw is None):
             independent = False
-            bw = ema(bw, number(traffic / seconds, positive=True))
+            bw = ema(None if prev.independent_bw else bw,
+                     number(traffic / seconds, positive=True))
             cost = None
         elif n_ops is not None:
             residual = seconds - traffic / (measured_bw or bw)
@@ -210,10 +213,11 @@ class Assignment:
     io_ms: float
     finish_ms: Dict[str, float]
     ddr_floor_ms: float
+    dispatch_order: tuple
 
 
 class Scheduler:
-    """Enumerate disjoint assignments, with rank-order dispatch in each queue."""
+    """Enumerate disjoint assignments, with ready-first dispatch and rank-order reduction."""
 
     def __init__(self, model=None, hysteresis=0.04, min_dwell=2,
                  margin_tau=None, *, expected_ranks=8):
@@ -227,7 +231,7 @@ class Scheduler:
         self.expected_ranks = expected_ranks
         self._history = {}
 
-    def _prepare(self, experts, hw, layer, cores):
+    def _prepare(self, experts, hw, layer, cores, profile):
         devices = {"htp": hw.htp_available, "gpu": hw.gpu_allowed(), "cpu": cores > 0}
         clocks = {"cpu": (hw.cpu_reference_mhz, hw.prime_freq_mhz),
                   "htp": (hw.htp_reference_mhz, hw.htp_freq_mhz),
@@ -236,8 +240,14 @@ class Scheduler:
         reads = 0
         jobs = []
         slots, ids = set(), set()
+        identified = [ex.expert_id is not None for ex in experts]
+        if any(identified) and not all(identified):
+            raise ValueError("partial expert identities")
         for ex in experts:
             count(ex.bytes)
+            if ((hw.chunk_budget is not None or hw.chunks_by_layer)
+                    and "htp" in ex.hot_on and ex.slot is None):
+                raise ValueError("HTP cache hit without physical slot")
             if ex.expert_id is not None:
                 if count(ex.expert_id) in ids:
                     raise ValueError("duplicate expert")
@@ -275,11 +285,19 @@ class Scheduler:
                     reference, actual = clocks[d]
                     if reference is not None:
                         compute *= reference / actual
-                elif d in ex.ops and self.model.state(d).c_par_op_s is not None:
+                elif d in ex.ops:
+                    st = self.model.state(d)
+                    if (st.c_par_op_s is None or
+                            (st.profile or "", st.driver, st.thermal) !=
+                            (profile, hw.driver, hw.thermal_profile)):
+                        continue
                     if not count(ex.ops[d]):
                         raise ValueError("empty operation count")
                     compute = 1000 / self.model.predict_tps(d, traffic / 1e9, n_ops=ex.ops[d])
                 else:
+                    continue
+                # A mapping on another engine is not proof of zero-copy.
+                if ex.hot_on and d not in ex.hot_on and d not in ex.transfer_ms:
                     continue
                 transfer = number(ex.transfer_ms.get(d, 0.0))
                 choices.append((d, ready, number(compute + transfer), traffic))
@@ -292,9 +310,14 @@ class Scheduler:
     def _timeline(plan, hw, cores):
         end = {}
         lanes = [hw.queue_ms.get("cpu", 0.0)] * cores
+        # No bytes can be consumed before their UFS dependencies complete.
+        # Every suffix needs at least its volume / shared DDR throughput.
         traffic = 0
-        for d, ready, work, size in plan:
+        floor = 0.0
+        for _, ready, _, size in reversed(plan):
             traffic += size
+            floor = max(floor, ready + traffic / (hw.ddr_gbs * 1e6))
+        for d, ready, work, size in plan:
             if d == "cpu":
                 lane = lanes.index(min(lanes))
                 lanes[lane] = max(lanes[lane], ready) + work
@@ -303,7 +326,6 @@ class Scheduler:
                 start = end.get(d, hw.queue_ms.get(d, 0.0))
                 end[d] = max(start, ready) + work
         finish = {d: t + hw.sync_ms.get(d, 0.0) for d, t in end.items()}
-        floor = traffic / (hw.ddr_gbs * 1e6)
         elapsed = max(max(finish.values()), floor) + hw.reduction_ms
         return number(elapsed), finish, floor
 
@@ -312,13 +334,16 @@ class Scheduler:
         cores = hw.allowed_cpu_cores()
         experts = sorted(experts, key=lambda e: e.rank)
         check_ranks((e.rank for e in experts), self.expected_ranks)
-        jobs, reads, io = self._prepare(experts, hw, layer, cores)
-        key = (layer, phase, profile)
+        jobs, reads, io = self._prepare(experts, hw, layer, cores, profile)
+        # All choices for a rank share the same UFS dependency. Preserve
+        # rank for ties and return assignments in logical rank order.
+        order = tuple(sorted(range(len(jobs)), key=lambda r: jobs[r][0][1]))
+        key = (layer, phase, profile, hw.driver, hw.thermal_profile)
         previous, dwell = self._history.get(key, (None, 0))
         best = old = None
         for plan in product(*jobs):
             devices = tuple(job[0] for job in plan)
-            elapsed, finish, floor = self._timeline(plan, hw, cores)
+            elapsed, finish, floor = self._timeline([plan[r] for r in order], hw, cores)
             candidate = (elapsed, devices, finish, floor)
             if devices == previous:
                 old = candidate
@@ -333,7 +358,7 @@ class Scheduler:
         elapsed, devices, finish, floor = best
         changed = devices != previous
         self._history[key] = (devices, 0 if changed else dwell + 1)
-        return Assignment(dict(enumerate(devices)), elapsed, changed, reads, io, finish, floor)
+        return Assignment(dict(enumerate(devices)), elapsed, changed, reads, io, finish, floor, order)
 
     def margin_decision(self, margin):
         if (self.margin_tau is None or type(margin) not in (int, float) or not isfinite(margin)
