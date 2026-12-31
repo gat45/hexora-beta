@@ -15,6 +15,20 @@ Utiliser le [fork HX54](https://github.com/gat45/Mobiinfer-Fix/tree/85b02d6476fd
 
 Le test T4 isole le journal du routeur. Les sondes HX54 restent actives sur T4 et T5. Le mode T2 exige une bibliothèque libOpenCL.so accessible. Une erreur de création invalide ce contrôle. T0 et T6 vérifient le chemin sans propositions tout en gardant la pression mémoire du draft. La désinstallation du draft est hors protocole.
 
+## Lancement en fond (sans timeout)
+
+Pour toute campagne > 2 min, utiliser le lanceur détaché qui écrit le log et
+un fichier `.done` avec le code de sortie :
+
+```powershell
+$dir = "I:\hexora\hx54-run-" + [guid]::NewGuid().ToString("N")
+& tools\hx54\run_bg.ps1 -CmdArgs "tools\hx54\hx54.py device --adb `"C:\Program Files\platform-tools\adb.exe`" --serial 3B15BK0067A00000 --token-file E:\temp\opencode\token.txt --out `"$dir`" --repeats 6" -LogPath "$dir.jsonl" -DonePath "$dir.done"
+```
+
+Ne pas lancer deux harnais ADB en parallèle (forwards/configs partagés).
+A/B efficacité propre : `tools\hx54\efficiency_ab.py --out <dir> --reps 3`
+(voir `docs/94`).
+
 ## Avant exécution
 
 Utiliser deux nouveaux worktrees sans déplacer les changements existants. Examiner les PR et issues #14, #13 et #11 du harnais. Inventorier les commits locaux absents des remotes et le statut des worktrees actifs. Ne publier aucun fichier privé, jeton, modèle, trace brute ou changement étranger au diagnostic. Ne jamais nettoyer un ancien répertoire pour le réutiliser.

@@ -25,6 +25,17 @@ def is_adb_crash(returncode, stderr=b''):
     return (b'bad_alloc' in text or b'libc++abi' in text or
             b'std::bad_alloc' in text)
 
+def is_adb_transport_error(stderr=b''):
+    """Classify transient adb transport/server loss (retry after server restart)."""
+    if isinstance(stderr, str):
+        stderr = stderr.encode('utf-8', 'replace')
+    text = (stderr or b'').lower()
+    needles = (b'device not found', b'not found', b'no devices', b'device offline',
+               b'device unauthorized', b'protocol fault', b'connection reset',
+               b'connection closed', b'cannot connect', b'daemon not running',
+               b'failed to start daemon', b'error: closed')
+    return any(n in text for n in needles)
+
 PKG = 'com.hexora.harness'
 ENV = 'files/debug_env.properties'
 RUNTIME = 'files/models/qwen4-35b-a3b-q40/models/runtime.json'
@@ -866,16 +877,16 @@ def cmd_capture(args):
         time.sleep(0.5)
     def retry(fn, *a, **k):
         last = None
-        for attempt in range(5):
+        for attempt in range(6):
             try:
                 return fn(*a, **k)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
                 last = e
                 err = getattr(e, 'stderr', b'') or b''
-                if is_adb_crash(getattr(e, 'returncode', None), err):
-                    print('adb crash (%s), restarting adb server' %
-                          (getattr(e, 'returncode', '?'),), file=sys.stderr,
-                          flush=True)
+                rc = getattr(e, 'returncode', None)
+                if is_adb_crash(rc, err) or is_adb_transport_error(err):
+                    print('adb transport/crash (%s), restarting adb server' % (rc,),
+                          file=sys.stderr, flush=True)
                     restart_server()
                 time.sleep(0.25 * (attempt + 1))
         raise last
@@ -884,7 +895,40 @@ def cmd_capture(args):
     def run_read(cmd, **k):
         return retry(run, cmd, **k)
     def stop():
-        run(['shell', 'am', 'force-stop', PKG])
+        try:
+            run(['shell', 'am', 'force-stop', PKG], check=False)
+        except Exception:
+            pass
+    def wait_qwen_exit(timeout_s=10.0):
+        end = time.time() + timeout_s
+        while time.time() < end:
+            try:
+                if not run_read(['shell', 'pidof', PKG + ':qwen'], check=False).strip():
+                    return True
+            except Exception:
+                pass
+            time.sleep(0.25)
+        return False
+    def recover_stale_backup(rel, tag):
+        try:
+            info = app_read(f"if test -e {rel}; then echo LIVE; else echo NOLIVE; fi; ls -1 {rel}.{tag}-* 2>/dev/null || true").decode().splitlines()
+            live = any(x.strip() == 'LIVE' for x in info)
+            backups = [x.strip() for x in info if x.strip().startswith(rel + '.' + tag + '-')]
+            if not live and backups:
+                pick = sorted(backups)[-1]
+                print('recovering stale config backup', pick, '->', rel, file=sys.stderr, flush=True)
+                retry(app, f'mv -f {shlex.quote(pick)} {shlex.quote(rel)}')
+                backups.remove(pick)
+            for b in backups:
+                if live:
+                    retry(app, f'rm -f {shlex.quote(b)}')
+        except Exception as e:
+            print('stale backup check failed:', e, file=sys.stderr, flush=True)
+    def safe_cleanup(cmd):
+        try:
+            app_read(cmd)
+        except Exception as e:
+            print('cleanup failed (ignored):', cmd, e, file=sys.stderr, flush=True)
     profile = getattr(args, 'profile', None) or (case.lower() if case else 'c0')
     env = build_env(profile, getattr(args, 'env', []))
     cache_slots = getattr(args, 'cache_slots', 132)
@@ -921,6 +965,14 @@ def cmd_capture(args):
         hx54_rel = 'files/hx54-' + uid + '.trace'
         env += ['HEXORA_HX54_CASE='+hx54,'HEXORA_HX54_TRACE=/data/user/0/'+PKG+'/'+hx54_rel]
         (out/'requested.json').write_text(json.dumps(env,indent=2))
+
+    # Recover configs orphaned by a previous killed/timed-out run before backup.
+    try:
+        stop()
+        recover_stale_backup(ENV, 'hx47')
+        recover_stale_backup(RUNTIME, 'hx47')
+    except Exception as e:
+        print('pre-run config recovery warning:', e, file=sys.stderr, flush=True)
 
     def configuration(rel, data):
         backup = rel + '.hx47-' + uid
@@ -1051,35 +1103,38 @@ def cmd_capture(args):
             else:
                 for pi in indices:
                     stop()
-                    time.sleep(1.0)
                     if case:
-                        require(not run(['shell','pidof',PKG+':qwen'], check=False).strip(),
-                                'previous process still alive')
-                        start_time = run(['shell','date','+%s.%3N']).decode().strip()
+                        require(wait_qwen_exit(10.0), 'previous process still alive')
+                        start_time = run_read(['shell','date','+%s.%3N']).decode().strip()
                         require(re.fullmatch(r'\d+\.\d{3}', start_time), 'bad device clock')
+                    else:
+                        wait_qwen_exit(3.0)
                     for rel in (route_rel, log_rel, pager_rel):
-                        app('rm -f ' + rel)
-                    run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
+                        safe_cleanup('rm -f ' + rel)
+                    run_read(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
                     wait_ready()
                     send_prompt(pi, 0, 0, 0)
         finally:
-            run(['forward', '--remove', 'tcp:' + local_bridge], check=False)
-            if local_server:
-                run(['forward', '--remove', 'tcp:' + local_server], check=False)
+            try:
+                run_read(['forward', '--remove', 'tcp:' + local_bridge], check=False)
+                if local_server:
+                    run_read(['forward', '--remove', 'tcp:' + local_server], check=False)
+            except Exception as e:
+                print('forward removal warning:', e, file=sys.stderr, flush=True)
     finally:
         # Attempt every restoration even if adb stop or one restore fails.
-        with contextlib.ExitStack() as cleanup:
-            for rel in (route_rel, log_rel, pager_rel):
-                cleanup.callback(app, 'rm -f ' + rel)
-            if hx52_table is not None:
-                cleanup.callback(app, 'rm -f ' + hx52_rel)
-            if hx54 is not None:
-                cleanup.callback(app, 'rm -f ' + hx54_rel)
-            for rel, st in saved:
-                backup = rel + '.hx47-' + uid
-                cleanup.callback(app, f'mv -f {backup} {rel}' if st == 'saved'
-                                 else f'rm -f {rel}')
-            stop()
+        cleanup_cmds = ['rm -f ' + rel for rel in (route_rel, log_rel, pager_rel)]
+        if hx52_table is not None:
+            cleanup_cmds.append('rm -f ' + hx52_rel)
+        if hx54 is not None:
+            cleanup_cmds.append('rm -f ' + hx54_rel)
+        for rel, st in saved:
+            backup = rel + '.hx47-' + uid
+            cleanup_cmds.append(f'mv -f {backup} {rel}' if st == 'saved'
+                                else 'rm -f ' + rel)
+        for cmd in cleanup_cmds:
+            safe_cleanup(cmd)
+        stop()
     (out / 'capture.json').write_text(json.dumps({'prompts': PROMPTS, 'results': results}, indent=2), encoding='utf-8')
     print('wrote', out / 'capture.json')
     return results

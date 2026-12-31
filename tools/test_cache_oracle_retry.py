@@ -16,6 +16,15 @@ class RetryClassificationTests(unittest.TestCase):
         self.assertFalse(c.is_adb_crash(0, b''))
         self.assertFalse(c.is_adb_crash(None, b''))
 
+    def test_transport_errors_trigger_server_restart(self):
+        for msg in (b'error: device not found', b'error: no devices/emulators found',
+                    b'error: device offline', b'error: device unauthorized',
+                    b'error: protocol fault (couldn\'t read status)',
+                    b'error: closed', b'cannot connect to daemon'):
+            self.assertTrue(c.is_adb_transport_error(msg), msg)
+        self.assertFalse(c.is_adb_transport_error(b'cat: No such file or directory'))
+        self.assertFalse(c.is_adb_transport_error(b''))
+
 
 if __name__ == '__main__':
     unittest.main()
