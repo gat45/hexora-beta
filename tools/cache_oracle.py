@@ -699,7 +699,7 @@ def active(case, log):
     return bits
 
 
-def validate_tokens(resp, n):
+def validate_tokens(resp, n, *, no_proposals=False):
     tokens, t = resp['tokens'], resp['timings']
     require(resp['stop'] and not resp['truncated'] and resp['stop_type'] == 'limit'
             and len(tokens) == t['predicted_n'] == resp['tokens_predicted'] == n
@@ -707,6 +707,12 @@ def validate_tokens(resp, n):
     cfg = resp['generation_settings']
     require(cfg['speculative.types'] == 'draft-dflash' and cfg['temperature'] == 0
             and cfg['seed'] == 42 and t['cache_n'] == 0, 'wrong generation settings')
+    if no_proposals:
+        require(t['predicted_ms']>0 and all(t.get('draft_'+k,0)==0 for k in
+                ('steps','n','n_accepted','verify_rows','rollback_rows','zero_steps','full_steps','partial_steps')),
+                'unexpected draft activity')
+        return dict(tokens=tokens, validated_tps=(n-1)*1000/t['predicted_ms'],
+                    timings=t, model=resp['model'])
     require(t['draft_steps'] > 0 and t['draft_n'] > 0 and t['draft_verify_rows'] > 0
             and 0 <= t['draft_n_accepted'] <= min(n, t['draft_n'])
             and 0 <= t['draft_rollback_rows'] <= t['draft_verify_rows']
@@ -852,6 +858,16 @@ def cmd_capture(args):
                 'HEXORA_HX52_TRACE=/data/user/0/' + PKG + '/' + hx52_rel]
         (out/'requested.json').write_text(json.dumps(env, indent=2))
 
+    hx54 = getattr(args, 'hx54', None)
+    if hx54 is not None:
+        require(case=='C0' and profile=='c0' and not args.persistent and args.prompts=='4'
+                and args.n_predict==32 and re.fullmatch('T[0-7]',hx54)
+                and (hx52_table==('0'*169) if hx54 in ('T4','T5','T6') else hx52_table is None),
+                'invalid HX54 capture')
+        hx54_rel = 'files/hx54-' + uid + '.trace'
+        env += ['HEXORA_HX54_CASE='+hx54,'HEXORA_HX54_TRACE=/data/user/0/'+PKG+'/'+hx54_rel]
+        (out/'requested.json').write_text(json.dumps(env,indent=2))
+
     def configuration(rel, data):
         backup = rel + '.hx47-' + uid
         status = app(f'set -e; test ! -L {rel}; test ! -e {backup}; '
@@ -931,6 +947,8 @@ def cmd_capture(args):
                 base.with_suffix('.pagerlog').write_bytes(pager)
                 if hx52_table is not None:
                     (out/'hx52.trace').write_bytes(app('cat ' + hx52_rel))
+                if hx54 is not None:
+                    (out/'hx54.trace').write_bytes(app('cat '+hx54_rel))
                 tokens = resp.get('tokens', [])
                 t = resp.get('timings', {})
                 if not verified['done'] and not case:
@@ -950,7 +968,7 @@ def cmd_capture(args):
                     log = startup+'\n'+logs()
                     (out/'qwen.log').write_text(log, encoding='utf-8')
                     require(resp['prompt'] == PROMPTS[pi], 'wrong prompt')
-                    results[-1].update(validate_tokens(resp, args.n_predict))
+                    results[-1].update(validate_tokens(resp, args.n_predict, no_proposals=hx54 in ('T0','T6')))
                     results[-1].update(audit(route.decode(), hxlog.decode(), pager.decode()))
                     results[-1].update(pid=process, observed=active(case, log),
                                        protection=protection_evidence(case, log))
@@ -995,6 +1013,8 @@ def cmd_capture(args):
                 cleanup.callback(app, 'rm -f ' + rel)
             if hx52_table is not None:
                 cleanup.callback(app, 'rm -f ' + hx52_rel)
+            if hx54 is not None:
+                cleanup.callback(app, 'rm -f ' + hx54_rel)
             for rel, st in saved:
                 backup = rel + '.hx47-' + uid
                 cleanup.callback(app, f'mv -f {backup} {rel}' if st == 'saved'
