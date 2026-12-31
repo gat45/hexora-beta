@@ -1053,7 +1053,7 @@ int64_t llama_moe_slot_runtime::impl::reclaim_growth_pages(int count) {
                     ++dropped;
                 }
             }
-            if (!k8_release_pool_chunk(il, g)) {
+            if (!k8_release_pool_chunk(il, g, "pressure_pool")) {
                 stopped = true;
                 break;
             }

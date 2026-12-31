@@ -231,8 +231,13 @@ void moe_log(const char * fmt, ...) {
     fprintf(stderr, "[moe-ssd] %s\n", buf);
     fflush(stderr);
     LLAMA_LOG_INFO("[moe-ssd] %s\n", buf);
-    // Optional file trace for HX47 markers (bypasses vendor per-process log quota).
-    if (std::strstr(buf, "HX47") || std::strstr(buf, "step-error")) {
+    // Optional file trace for HX47 markers + native config signatures
+    // (bypasses vendor per-process log quota).
+    if (std::strstr(buf, "HX47") || std::strstr(buf, "step-error") ||
+        std::strstr(buf, "lookahead-prefetch:") || std::strstr(buf, "lookahead-momentum:") ||
+        std::strstr(buf, "prefetch-refresh:") || std::strstr(buf, "prefetch-refresh-summary:") ||
+        std::strstr(buf, "shared-pf-pool:") || std::strstr(buf, "LLAMA_MOE_PREFETCH_REFRESH requires") ||
+        std::strstr(buf, "lookahead-momentum-summary:")) {
         const char * path = std::getenv("HEXORA_HX47_TRACE_FILE");
         if (path && *path) {
             static FILE * fp = nullptr;

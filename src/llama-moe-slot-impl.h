@@ -1848,10 +1848,10 @@ struct llama_moe_slot_runtime::impl {
     int take_cold_offer(int il, int lo, int hi, uint64_t local_age);
     bool prepare_spare(int il);
     bool expand_shared_binding(size_t il);
-    size_t k8_release_pool_chunk(size_t il, int32_t chunk);
+    size_t k8_release_pool_chunk(size_t il, int32_t chunk, const char * reason = "direct");
     size_t k8_alloc_chunk(size_t il, int32_t chunk, const char * reason);
     size_t k8_alloc_chunk_impl(size_t il, int32_t chunk);
-    size_t k8_release_chunk(size_t il, int32_t chunk);
+    size_t k8_release_chunk(size_t il, int32_t chunk, const char * reason = "direct");
     size_t chunk_paging_free_next();
     size_t chunk_paging_alloc_next();
     bool chunk_paging_needs_tick() const;

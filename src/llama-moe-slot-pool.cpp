@@ -1866,12 +1866,13 @@ void llama_moe_slot_runtime::impl::chunk_paging_trace_line(const char * op, size
         return;
     }
     const auto inf = pager->info(pl, chunk, chunk_paging_age);
-    hx_pager_trace("kind=op epoch=%llu tick=%lld op=%s layer=%zu chunk=%d bytes=%zu cls=%s age=%lld last_age=%lld live=%d resident_layer=%d absent=%d pending=%d reason=%s memavail_kb=%lld floor_kb=%lld resident=%d budget=%d elapsed_us=%lld",
+    hx_pager_trace("kind=op epoch=%llu tick=%lld op=%s layer=%zu chunk=%d bytes=%zu cls=%s age=%lld last_age=%lld live=%d resident_layer=%d absent=%d pending=%d reason=%s memavail_kb=%lld floor_kb=%lld shrink_low_kb=%lld grow_high_kb=%lld resident=%d budget=%d elapsed_us=%lld",
         (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq, op, il, chunk, bytes, cls,
         (long long) chunk_paging_age, (long long) inf.last_age, (int) inf.live_slots,
         (int) pager->resident_chunks_in_layer(pl), (int) pager->absent_chunks_in_layer(pl),
         (int) pager->pending_shortage(pl), reason ? reason : "-",
         (long long) chunk_paging_memavail_kb, (long long) chunk_paging_grow_floor_kb,
+        (long long) env.chunk_shrink_low_mb() * 1024LL, (long long) env.chunk_grow_high_mb() * 1024LL,
         (int) pager->resident_chunks(), (int) pager->budget(), (long long) elapsed_us);
     if (uncertain >= 0 || unmapped >= 0) {
         moe_profile_log("{\"ev\":\"chunk-paging\",\"tick\":%lld,\"op\":\"%s\","
@@ -2469,7 +2470,7 @@ bool llama_moe_slot_runtime::impl::expand_shared_binding(size_t il) {
 
 /// 调用方必须已持有 layers[il].mutex（k8_release_chunk 的外层 lock_guard）。
 /// 之前这里再 try_lock 同一把非递归 mutex，会“自锁”失败并被误判成 worker 竞争。
-size_t llama_moe_slot_runtime::impl::k8_release_pool_chunk(size_t il, int32_t chunk) {
+size_t llama_moe_slot_runtime::impl::k8_release_pool_chunk(size_t il, int32_t chunk, const char * reason) {
     std::lock_guard<std::recursive_mutex> pool_lock(chunk_pool_mutex);
     auto & st = layers[il];
     auto & arena = *window_arenas[il];
@@ -2496,6 +2497,10 @@ size_t llama_moe_slot_runtime::impl::k8_release_pool_chunk(size_t il, int32_t ch
     if (!k8_change_peers(arena, (size_t) chunk, {})) {
         return 0;
     }
+    int freed_experts = 0;
+    for (int32_t s = chunk * per; s < hi; ++s) {
+        if (st.slot_to_expert[(size_t) s] >= 0) ++freed_experts;
+    }
     st.k8_missing |= (uint8_t) (1u << chunk);
     st.dec_warmed_wide.store(false, std::memory_order_release);
     invalidate_dsp_fastpath_layer(st);
@@ -2520,7 +2525,10 @@ size_t llama_moe_slot_runtime::impl::k8_release_pool_chunk(size_t il, int32_t ch
             ? chunk_pool_groups[(size_t) rel_gid].chunk_bytes : chunk_paging_chunk_bytes;
     pager->apply_free(pl, chunk, chunk_paging_age);
     recompute_window_bytes();
-    chunk_paging_trace_line("free", il, chunk, rel_bytes, "warm");
+    chunk_paging_trace_line("free", il, chunk, rel_bytes, "warm", -1, -1, reason, -1);
+    hx_pager_trace("kind=evict epoch=%llu tick=%lld op=free_pool layer=%zu chunk=%d evicted_experts=%d bytes=%zu reason=%s resident=%d budget=%d",
+        (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq, il, chunk, freed_experts,
+        rel_bytes, reason ? reason : "direct", (int) pager->resident_chunks(), (int) pager->budget());
     pool_check_invariants("free");
     return rel_bytes;
 }
@@ -2677,7 +2685,7 @@ size_t llama_moe_slot_runtime::impl::k8_alloc_chunk_impl(size_t il, int32_t chun
 /// 回收一个 chunk（**一个操作只处理一个 chunk**）：
 /// sparse bind 置 nullptr → ext_unmap → buffer free → 发布。
 /// 失败按现有 fail-stop 语义回滚（重新 bind 回旧 peer，不 free），不 apply。
-size_t llama_moe_slot_runtime::impl::k8_release_chunk(size_t il, int32_t chunk) {
+size_t llama_moe_slot_runtime::impl::k8_release_chunk(size_t il, int32_t chunk, const char * reason) {
     if (!chunk_paging || !pager || chunk <= 0) {
         return 0;
     }
@@ -2702,7 +2710,7 @@ size_t llama_moe_slot_runtime::impl::k8_release_chunk(size_t il, int32_t chunk) 
         return 0;
     }
     if (chunk_paging_pool_chunks_eff > 0) {
-        return k8_release_pool_chunk(il, chunk);
+        return k8_release_pool_chunk(il, chunk, reason);
     }
     const int32_t per = st.k8_group_width;
     std::array<ggml_tensor *, 3> old{};
@@ -2764,6 +2772,10 @@ size_t llama_moe_slot_runtime::impl::k8_release_chunk(size_t il, int32_t chunk) 
     if (st.manager) {
         st.manager->set_slot_backed_range(chunk * per, hi, false);
     }
+    int freed_experts = 0;
+    for (int32_t s = chunk * per; s < hi; ++s) {
+        if (st.slot_to_expert[(size_t) s] >= 0) ++freed_experts;
+    }
     for (int32_t s = chunk * per; s < hi; ++s) {
         const int32_t e = st.slot_to_expert[(size_t) s];
         if (e >= 0) {
@@ -2784,7 +2796,11 @@ size_t llama_moe_slot_runtime::impl::k8_release_chunk(size_t il, int32_t chunk) 
             unmap_confirmed ? "chunk-paging-free" : "chunk-paging-free-quarantine");
     chunk_paging_trace_line(unmap_confirmed ? "free" : "free-quarantine", il, chunk, bytes,
             cls_before == llama_moe::chunk_pager::cls::hot ? "hot" :
-            cls_before == llama_moe::chunk_pager::cls::warm ? "warm" : "cold");
+            cls_before == llama_moe::chunk_pager::cls::warm ? "warm" : "cold",
+            -1, -1, reason, -1);
+    hx_pager_trace("kind=evict epoch=%llu tick=%lld op=free_chunk layer=%zu chunk=%d evicted_experts=%d bytes=%zu reason=%s resident=%d budget=%d",
+        (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq, il, chunk, freed_experts,
+        bytes, reason ? reason : "direct", (int) pager->resident_chunks(), (int) pager->budget());
     return unmap_confirmed ? bytes : 0;
 }
 
@@ -2809,7 +2825,7 @@ size_t llama_moe_slot_runtime::impl::chunk_paging_free_next() {
     if (a.k != llama_moe::chunk_pager::kind::free) {
         return 0;
     }
-    return k8_release_chunk((size_t) chunk_paging_layers[(size_t) a.layer], a.chunk);
+    return k8_release_chunk((size_t) chunk_paging_layers[(size_t) a.layer], a.chunk, "free_next");
 }
 
 
@@ -2941,7 +2957,7 @@ int64_t llama_moe_slot_runtime::impl::chunk_paging_tick(int64_t sync_us) {
     size_t free_bytes = 0;
     // P2：本边界开始时的可用内存。只在门限开启时才读 /proc（默认路径零开销），
     // 每 tick 读一次，每个 op 用同一份快照做门限判断（不额外增加 /proc 抖动）。
-    chunk_paging_memavail_kb = chunk_paging_grow_floor_kb > 0
+    chunk_paging_memavail_kb = (chunk_paging_grow_floor_kb > 0 || std::getenv("HEXORA_PAGER_TRACE"))
             ? moe_read_proc_value("/proc/meminfo", "MemAvailable")
             : -1;
     pager->set_memavail_kb(chunk_paging_memavail_kb);
@@ -2988,11 +3004,12 @@ int64_t llama_moe_slot_runtime::impl::chunk_paging_tick(int64_t sync_us) {
         if (a.none()) {
             break;
         }
-        hx_pager_trace("kind=decide epoch=%llu tick=%lld op=%s layer=%zu chunk=%d reason_int=%d memavail_kb=%lld floor_kb=%lld resident=%d budget=%d tick_ops=%d",
+        hx_pager_trace("kind=decide epoch=%llu tick=%lld op=%s layer=%zu chunk=%d reason_int=%d memavail_kb=%lld floor_kb=%lld shrink_low_kb=%lld grow_high_kb=%lld resident=%d budget=%d tick_ops=%d",
             (unsigned long long) graph_epoch, (long long) chunk_paging_tick_seq,
             a.k == llama_moe::chunk_pager::kind::alloc ? "alloc" : "free",
             (size_t) chunk_paging_layers[(size_t) a.layer], (int) a.chunk, (int) a.why,
             (long long) chunk_paging_memavail_kb, (long long) chunk_paging_grow_floor_kb,
+            (long long) env.chunk_shrink_low_mb() * 1024LL, (long long) env.chunk_grow_high_mb() * 1024LL,
             (int) pager->resident_chunks(), (int) pager->budget(), (int) ops);
         if (a.k == llama_moe::chunk_pager::kind::alloc) {
             if (chunk_paging_alloc_blocked) {
@@ -3069,8 +3086,9 @@ int64_t llama_moe_slot_runtime::impl::chunk_paging_tick(int64_t sync_us) {
                           !pager->memavail_allows(0))) {
                 break;
             }
+            const char * free_reason = is_rebalance ? "rebalance_free" : (over ? "budget_over" : "shortage_free");
             const size_t bytes = k8_release_chunk(
-                    (size_t) chunk_paging_layers[(size_t) a.layer], a.chunk);
+                    (size_t) chunk_paging_layers[(size_t) a.layer], a.chunk, free_reason);
             if (bytes == 0) {
                 // 池 churn 或在线重平衡：该层无法释放时换一个可回收层再试（有界次数）。
                 if ((chunk_paging_pool_chunks_eff > 0 || is_rebalance) && skip_attempts < 8) {
