@@ -857,10 +857,8 @@ def cmd_capture(args):
     saved = []
     try:
         runtime_json = build_runtime(profile, cache_slots)
-        st_runtime = configuration(RUNTIME, runtime_json)
-        saved.append((RUNTIME, st_runtime))
-        st_env = configuration(ENV, ('\n'.join(env) + '\n').encode())
-        saved.append((ENV, st_env))
+        configuration(RUNTIME, runtime_json)
+        configuration(ENV, ('\n'.join(env) + '\n').encode())
         if case:
             (out/'runtime.json').write_bytes(runtime_json)
         local_bridge = run(['forward', 'tcp:0', 'tcp:8790']).decode().strip()
