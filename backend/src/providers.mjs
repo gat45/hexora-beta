@@ -231,18 +231,23 @@ async function ensureQwenVisionIfNeeded(provider, messages) {
   if (!String(provider?.baseUrl || '').includes(':8080')) return;
   const base = String(process.env.NATIVE_BRIDGE_URL || '').replace(/\/+$/, '');
   if (!base) return;
-  try {
-    const headers = { 'Content-Type': 'application/json' };
-    if (process.env.NATIVE_BRIDGE_TOKEN) headers['X-Hexora-Token'] = process.env.NATIVE_BRIDGE_TOKEN;
-    const r = await fetch(`${base}/qwen/vision/ensure`, {
-      method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(45000),
-    });
-    const text = (await r.text()).trim();
-    if (!r.ok) throw new Error(`HTTP ${r.status} ${text.slice(0, 160)}`);
-    if (!/^vision (deja )?chargee/i.test(text)) throw new Error(text.slice(0, 240) || 'reponse vide');
-  } catch (e) {
-    throw new Error(`Chargement vision Qwen4 impossible : ${e.message}`);
+  const headers = { 'Content-Type': 'application/json' };
+  if (process.env.NATIVE_BRIDGE_TOKEN) headers['X-Hexora-Token'] = process.env.NATIVE_BRIDGE_TOKEN;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const r = await fetch(`${base}/qwen/vision/ensure`, {
+        method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(45000),
+      });
+      const text = (await r.text()).trim();
+      if (r.ok && /^vision (deja )?chargee/i.test(text)) return;
+      lastErr = new Error(r.ok ? (text.slice(0, 240) || 'reponse vide') : `HTTP ${r.status} ${text.slice(0, 160)}`);
+    } catch (e) {
+      lastErr = e;
+    }
+    if (attempt === 1) await new Promise((resolve) => setTimeout(resolve, 600));
   }
+  throw new Error(`Chargement vision Qwen4 impossible apres 2 essais : ${lastErr?.message || 'inconnu'}. Verifie la memoire libre ou relance Qwen4.`);
 }
 
 async function callFetch(fetchImpl, url, init) {
@@ -280,19 +285,11 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   const fetchImpl = opts.fetchImpl || externalFetch;
   const started = Date.now();
   const promptMode = !provider.supportsTools && tools.length > 0;
-  const outbound = promptMode
+  let outbound = promptMode
     ? [{ role: 'system', content: toolProtocolPrompt(tools) }, ...messages]
     : messages.slice();
 
   const strict = provider.strictQ40 === true;
-  if (strict) {
-    if (outbound.some((m) => m.role === 'tool')) {
-      throw new Error('Contrat Hexora Q40 : le role tool n\'est pas transporte par ce moteur.');
-    }
-    if (!outbound.length || outbound.length > 128) {
-      throw new Error('Contrat Hexora Q40 : 1 a 128 messages texte attendus.');
-    }
-  }
   const minted = strict ? Math.max(1, Math.min(128, Number(provider.maxTokens) || 128)) : (provider.maxTokens || 768);
   const temp = Number(provider.temperature ?? 0.6);
   const qwen4Provider = /:8080\b/.test(String(provider.baseUrl || '')) || /qwen4/i.test(String(provider.model || ''));
@@ -301,15 +298,51 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
       ? 'Temperature invalide Qwen4 : valeur > 0 et <= 2 requise (0 refuse par le pont).'
       : 'Temperature invalide : valeur entre 0 et 2 requise.');
   }
+  if (strict) {
+    // Hexora Q40 n'accepte ni role tool ni gros historique : on adapte au lieu de rejeter brutalement.
+    outbound = outbound.map((m) => {
+      const content = typeof m.content === 'string'
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.filter((c) => c && c.type === 'text').map((c) => c.text || '').join('\n')
+          : String(m.content ?? '');
+      if (m.role === 'tool') {
+        return { role: 'user', content: `Resultat outil (${m.tool_call_id || 'outil'}): ${content}` };
+      }
+      return { role: m.role, content };
+    });
+    if (!outbound.length) outbound = [{ role: 'user', content: '' }];
+    if (outbound.length > 128) {
+      const head = outbound[0]?.role === 'system' ? [outbound[0]] : [];
+      outbound = [...head, ...outbound.slice(-(128 - head.length))];
+    }
+    const payloadBytes = () => Buffer.byteLength(JSON.stringify({
+      model: provider.model || 'local', messages: outbound, max_tokens: minted, temperature: temp,
+    }), 'utf8');
+    while (payloadBytes() > 65536 && outbound.length > 1) {
+      const drop = outbound[0]?.role === 'system' ? 1 : 0;
+      if (drop >= outbound.length - 1) break;
+      outbound.splice(drop, 1);
+    }
+    while (payloadBytes() > 65536) {
+      let idx = -1;
+      let best = 0;
+      for (let i = 0; i < outbound.length; i++) {
+        const n = String(outbound[i].content || '').length;
+        if (n > best) { best = n; idx = i; }
+      }
+      if (idx < 0 || best <= 64) break;
+      const cut = Math.max(64, Math.floor(best * 0.7));
+      outbound[idx] = { ...outbound[idx], content: String(outbound[idx].content).slice(0, cut) };
+    }
+    if (payloadBytes() > 65536) throw new Error('Contrat Hexora Q40 : charge > 65536 octets apres troncature.');
+  }
   const body = {
     model: provider.model || 'local',
     messages: outbound,
     max_tokens: minted,
     temperature: temp,
   };
-  if (strict && Buffer.byteLength(JSON.stringify(body), 'utf8') > 65536) {
-    throw new Error('Contrat Hexora Q40 : charge > 65536 octets.');
-  }
   if (provider.supportsTools && tools.length) {
     body.tools = toOpenAiTools(tools);
     body.tool_choice = 'auto';

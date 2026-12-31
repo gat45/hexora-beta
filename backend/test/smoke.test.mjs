@@ -715,7 +715,7 @@ test('agent : journal de tache, reprise sans double effet et blocage sans progre
     const store3 = new JsonStore(dir3);
     const tools3 = new ToolRegistry({ store: store3, adb: noAdb, toolkit: false, bridge: false, dataDir: dir3 });
     let q = 0;
-    tools3.register({ id: 'read_x', description: 'lecture', kind: 'test', confirm: false, params: {}, available: async () => true, execute: async () => { q++; return 'x'; } });
+    tools3.register({ id: 'read_x', description: 'lecture', kind: 'test', confirm: false, params: {}, available: async () => ({ ok: true, reason: '' }), execute: async () => { q++; return 'x'; } });
     const agent3 = new Agent({ store: store3, tools: tools3, completeImpl: async () => ({ content: '', toolCalls: [{ id: `c${q}`, toolId: 'read_x', args: {} }] }) });
     const ev = [];
     const sid = await agent3.runMessage('', 'boucle', (e) => ev.push(e));

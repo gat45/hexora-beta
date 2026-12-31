@@ -8,8 +8,17 @@ const HEXORA_TOKEN = (() => {
     const token = fromHash || fromUrl;
     if (token) {
       localStorage.setItem('hexora.token', token);
-      // Retire le jeton de l'URL (hash/query) après lecture.
-      history.replaceState(null, '', location.pathname + location.search);
+      // Retire le jeton du hash ET de la query (?token=...) sans perdre les autres paramètres.
+      try {
+        const u = new URL(location.href);
+        u.searchParams.delete('token');
+        const hash = new URLSearchParams(u.hash.replace(/^#/, ''));
+        hash.delete('token');
+        u.hash = hash.toString() ? `#${hash.toString()}` : '';
+        history.replaceState(null, '', u.pathname + (u.search || '') + (u.hash || ''));
+      } catch {
+        history.replaceState(null, '', location.pathname);
+      }
       return token;
     }
     return localStorage.getItem('hexora.token') || '';
@@ -106,14 +115,21 @@ async function streamPost(path, body, onEvent, signal) {
     body: JSON.stringify(body),
     signal,
   });
-  if (!res.ok || !res.body) {
+  const ctype = (res.headers.get('content-type') || '').toLowerCase();
+  if (!res.ok || !res.body || !ctype.includes('text/event-stream')) {
     const t = await res.text().catch(() => '');
-    throw new Error(`HTTP ${res.status} ${t.slice(0, 200)}`);
+    let detail = t.slice(0, 300);
+    try {
+      const j = JSON.parse(t);
+      if (j && j.error) detail = String(j.error);
+    } catch {}
+    throw new Error(`HTTP ${res.status}${detail ? ` : ${detail}` : ''}`);
   }
   const reader = res.body.getReader();
   const dec = new TextDecoder();
   let buf = '';
-  for (;;) {
+  let sawDone = false;
+  outer: for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
     buf += dec.decode(value, { stream: true });
@@ -124,11 +140,13 @@ async function streamPost(path, body, onEvent, signal) {
       for (const line of frame.split('\n')) {
         if (!line.startsWith('data:')) continue;
         const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
+        if (!payload) continue;
+        if (payload === '[DONE]') { sawDone = true; break outer; }
         try { onEvent(JSON.parse(payload)); } catch {}
       }
     }
   }
+  if (!sawDone) throw new Error('Flux SSE interrompu : marqueur [DONE] absent.');
 }
 
 // ---------- rendu chat ----------
@@ -365,6 +383,8 @@ function handleEvent(e) {
     return;
   }
   if (e.type === 'error') {
+    live = null;
+    state.streamError = e.message || 'Erreur inconnue';
     addError(e.message || 'Erreur inconnue');
   }
 }
@@ -409,44 +429,50 @@ function stopStream() {
 }
 
 async function refreshSession() {
-  if (!state.sessionId) return;
+  if (!state.sessionId) return false;
   try {
     const s = await api(`/api/sessions/${state.sessionId}`);
     state.session = s;
     if (state.view === 'chat') renderSessionMessages(s);
-  } catch {}
+    return true;
+  } catch { return false; }
 }
 
 async function runStream(path, body) {
   const ac = new AbortController();
   state.abort = ac;
   state.streaming = true;
+  state.streamError = '';
   updateComposer();
   live = null;
   let aborted = false;
+  let caughtError = false;
   try {
     await streamPost(path, body, handleEvent, ac.signal);
   } catch (err) {
     if (err?.name === 'AbortError') aborted = true;
-    else addError(`Erreur : ${err.message}`);
+    else { caughtError = true; addError(`Erreur : ${err.message}`); }
   } finally {
     state.abort = null;
     state.streaming = false;
     live = null;
     updateComposer();
     if (aborted) addError('Génération arrêtée.');
-    await refreshSession();
+    await refreshSession().catch(() => {});
     loadSessions().catch(() => {});
   }
+  return !aborted && !caughtError && !state.streamError;
 }
 
 async function regenerate() {
   if (!state.sessionId || state.streaming) return;
-  for (let el = messagesEl.lastElementChild; el; ) {
-    const prev = el.previousElementSibling;
-    if (el.classList.contains('msg') && el.classList.contains('user')) break;
-    el.remove();
-    el = prev;
+  const users = [...messagesEl.querySelectorAll('.msg.user')];
+  const lastUser = users[users.length - 1];
+  if (lastUser) {
+    while (lastUser.nextSibling) lastUser.nextSibling.remove();
+  } else {
+    messagesEl.innerHTML = '';
+    live = null;
   }
   await runStream(`/api/sessions/${state.sessionId}/regenerate`, {});
 }
@@ -471,12 +497,21 @@ function startEdit(el, index, oldText) {
   save.onclick = async () => {
     const val = ta.value.trim();
     if (!val) return;
+    const prevSession = state.session ? JSON.parse(JSON.stringify(state.session)) : null;
     for (let n = el; n; ) {
       const next = n.nextElementSibling;
       n.remove();
       n = next;
     }
-    await runStream(`/api/sessions/${state.sessionId}/edit`, { index, text: val });
+    const ok = await runStream(`/api/sessions/${state.sessionId}/edit`, { index, text: val });
+    if (!ok) {
+      // Si l'edition a echoue, on restaure l'etat serveur (ou le snapshot local si refresh impossible).
+      const refreshed = await refreshSession();
+      if (!refreshed && prevSession) {
+        state.session = prevSession;
+        renderSessionMessages(prevSession);
+      }
+    }
   };
   row.append(cancel, save);
   box.append(ta, row);
@@ -558,6 +593,8 @@ async function sendMessage(text) {
 /** Redimensionne une image (max 768 px, JPEG 0.85) comme l'assistant hybride OP15, pour image_url. */
 function fileToResizedDataUrl(file, maxDim = 768, quality = 0.85) {
   return new Promise((resolve, reject) => {
+    if (!file || !file.size) return reject(new Error('fichier vide'));
+    if (file.size > 20 * 1024 * 1024) return reject(new Error('image trop volumineuse (max 20 Mo)'));
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
@@ -812,6 +849,8 @@ function syncPhotoLabels() {
 }
 
 async function preparePhoto(file) {
+  if (!file || !file.size) throw new Error('fichier vide');
+  if (file.size > 20 * 1024 * 1024) throw new Error('photo trop volumineuse (max 20 Mo)');
   const raw = await readFileDataUrl(file);
   let img = await loadImageEl(raw);
   const maxDim = 1024;

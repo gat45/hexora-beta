@@ -258,10 +258,12 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
           detail: r.ok ? `modèle ${models.join(', ') || p.model}` : txt.slice(0, 140),
         });
       } catch (e) {
+        const optional = key === 'hexora' || key === 'op15';
+        const code = e?.cause?.code || e?.message || 'injoignable';
         engines.push({
-          key, label: p.label || key, kind: 'engine',
+          key, label: p.label || key, kind: 'engine', optional,
           ok: false, latencyMs: Date.now() - startedAt, baseUrl: p.baseUrl,
-          detail: e?.cause?.code || e?.message || 'injoignable',
+          detail: optional ? `non lancé (optionnel) — ${code}` : code,
         });
       }
     }
@@ -270,7 +272,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       const r = await fetch(`${tkUrl}/health`, { signal: AbortSignal.timeout(1500) });
       engines.push({ key: 'op15_toolkit', label: 'OP15 Toolkit (API 8766)', kind: 'oem', ok: r.ok, detail: `HTTP ${r.status}`, baseUrl: tkUrl });
     } catch (e) {
-      engines.push({ key: 'op15_toolkit', label: 'OP15 Toolkit (API 8766)', kind: 'oem', ok: false, detail: 'injoignable (app/port 8766)', baseUrl: tkUrl });
+      engines.push({ key: 'op15_toolkit', label: 'OP15 Toolkit (API 8766)', kind: 'oem', ok: false, detail: 'injoignable — lance l app OP15 Toolkit pour activer son API', baseUrl: tkUrl });
     }
     const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
     const bridgeH = () => (process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {});
@@ -423,7 +425,10 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     res.on('close', () => { if (!res.writableEnded) ac.abort(); });
     try {
       await fn(emit, ac.signal);
+    } catch (e) {
+      if (!ac.signal.aborted) emit({ type: 'error', message: String(e?.message || e) });
     } finally {
+      // Toujours terminer par [DONE], y compris sur exception/abort, pour que le frontende sorte proprement.
       sseEnd(res);
     }
   };

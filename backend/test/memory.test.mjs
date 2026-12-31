@@ -126,6 +126,23 @@ test('agent : injecte les extraits RAG locaux dans le prompt avec leur source', 
   assert.equal(agent.getSession(sid).messages.at(-1).content, 'ok');
 });
 
+test('agent : les sources web persistees restent injectees apres sauvegarde/relecture', () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
+  const agent = new Agent({ store, tools, completeImpl: async () => ({ content: 'ok', toolCalls: [] }) });
+  const sid = agent.createSession({}).id;
+  const s = agent.getSession(sid);
+  s.messages.push({ role: 'user', content: 'question sur les sources', webContext: '[SOURCE 1] Titre — https://example.com\nExtrait.' });
+  agent.save(s);
+  const reloaded = agent.getSession(sid);
+  const msgs = agent.buildMessages(reloaded);
+  const user = msgs.find((m) => m.role === 'user');
+  assert.ok(user);
+  assert.match(user.content, /SOURCE 1/);
+  assert.match(user.content, /example\.com/);
+});
+
 test('couverture RAG : distinguer repertoire non charge, source absente et recherche sans resultat', () => {
   const manifest = ['docs/a.md', 'docs/b.md'];
   assert.equal(classifySource({ manifest, loadedDirs: [], source: 'docs/a.md' }).status, 'REPERTOIRE_NON_CHARGE');
@@ -252,7 +269,7 @@ test('agent : refus explicite = aucun nouvel effet, echeance depassee = arret', 
   assert.equal(agent2.getSession(s2.id).task.status, 'blocked');
 });
 
-test('provider Hexora Q40 : contrat strict (128 jetons, 64 Kio, role tool refuse, redirection refusee)', async () => {
+test('provider Hexora Q40 : contrat strict (128 jetons, 64 Kio, role tool converti, redirection refusee)', async () => {
   const provider = { ...DEFAULT_PROVIDERS.hexora };
   assert.equal(provider.baseUrl, 'http://127.0.0.1:8081/v1');
   let seen = null;
@@ -265,17 +282,17 @@ test('provider Hexora Q40 : contrat strict (128 jetons, 64 Kio, role tool refuse
   assert.equal(seen.body.max_tokens, 128);
   assert.equal(seen.init.redirect, 'error');
   assert.equal(seen.body.messages.length, 1);
-  // role tool refuse explicitement
-  await assert.rejects(
-    () => providerComplete(provider, [{ role: 'user', content: 'x' }, { role: 'tool', content: 'y' }], [], () => {}, { fetchImpl: fetchOk }),
-    /role tool/i,
-  );
-  // charge > 65536 octets refusee
+  // role tool converti en texte utilisateur (pas de rejet brutal)
+  const toolRes = await providerComplete(provider, [{ role: 'user', content: 'x' }, { role: 'tool', content: 'y' }], [], () => {}, { fetchImpl: fetchOk });
+  assert.equal(toolRes.content, 'ok');
+  assert.equal(seen.body.messages.some((m) => m.role === 'tool'), false);
+  assert.match(seen.body.messages[1].content, /Resultat outil/);
+  // charge > 65536 octets tronquee pour tenir dans le contrat
   const huge = 'a'.repeat(66000);
-  await assert.rejects(
-    () => providerComplete(provider, [{ role: 'user', content: huge }], [], () => {}, { fetchImpl: fetchOk }),
-    /65536/,
-  );
+  const hugeRes = await providerComplete(provider, [{ role: 'user', content: huge }], [], () => {}, { fetchImpl: fetchOk });
+  assert.equal(hugeRes.content, 'ok');
+  assert.ok(Buffer.byteLength(JSON.stringify(seen.body), 'utf8') <= 65536);
+  assert.ok(seen.body.messages[0].content.length < huge.length);
   // tous les fournisseurs restent presents
   const store = new JsonStore(tempDir());
   assert.ok(loadProviders(store).hexora && loadProviders(store).qwen4);

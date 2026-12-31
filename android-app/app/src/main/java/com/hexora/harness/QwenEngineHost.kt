@@ -27,7 +27,7 @@ import java.util.concurrent.atomic.AtomicReference
 object QwenEngineHost {
     private const val TAG = "HexoraQwen"
     private const val MODEL_DIR = "models/qwen4-35b-a3b-q40"
-    private const val MEMORY_BUDGET_MB = 12600
+    private const val MEMORY_BUDGET_MB = 10000
     private const val CONTEXT_SIZE = 16384
     private const val LOCAL_API_PORT = 8080
     private const val EXPECTED_LAYERS = 40
