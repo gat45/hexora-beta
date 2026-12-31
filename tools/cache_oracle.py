@@ -501,7 +501,10 @@ FLAGS = ('LOOKAHEAD_PREFETCH', 'LOOKAHEAD_MOMENTUM', 'SHARED_PF_DEC_POOL',
          'PREFETCH_REFRESH')
 
 
-def settings(case, protection=None):
+PROTECTION = 'LLAMA_MOE_PREFILL_PROTECT_DECODE'
+
+
+def settings(case):
     bits = CASES[case]
     env = dict(zip(FLAGS, map(int, bits)))
     depth = 2 if env['LOOKAHEAD_PREFETCH'] else 0
@@ -509,12 +512,7 @@ def settings(case, protection=None):
                LOOKAHEAD_HORIZON=2, LOOKAHEAD_PREFETCH_DEPTH=depth,
                PREFETCH_READ=depth)
     env = {'LLAMA_MOE_' + k: str(v) for k, v in env.items()}
-    if case == 'C6':
-        if not protection or not re.fullmatch(r'LLAMA_MOE_[A-Z0-9_]*PROTECT[A-Z0-9_]*', protection):
-            raise ValueError('C6 requires a native protection switch and positive log evidence')
-        env[protection] = '1'
-    elif protection:
-        env[protection] = '0'
+    env[PROTECTION] = bits[4]
     return env
 
 
@@ -529,6 +527,26 @@ def plan():
 def require(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def protection_evidence(case, log):
+    rows = re.findall(
+        r'decode-protection: enabled=([01]) path=shared layer=(\d+) eligible=([01]) '
+        r'hits=(\d+) free_fills=(\d+) delta=(\d+) replace=([01])', log)
+    shared, protected = int(CASES[case][2]), int(CASES[case][4])
+    require(bool(rows) == bool(shared), 'shared planning evidence missing or unexpected')
+    layers, eligible_layers, delta_layers = set(), set(), set()
+    for row in rows:
+        on, layer, eligible, hits, free, delta, replace = map(int, row)
+        require(on == protected and 0 <= layer < 40 and
+                replace == (eligible and not protected), 'wrong native protection decision')
+        layers.add(layer)
+        if eligible:
+            eligible_layers.add(layer)
+            if delta:
+                delta_layers.add(layer)
+    return dict(observed_layers=sorted(layers), eligible_layers=sorted(eligible_layers),
+                eligible_with_delta=sorted(delta_layers))
 
 
 def active(case, log):
@@ -554,6 +572,7 @@ def active(case, log):
     if bits[0] == '1':
         require(re.search(r'adaptive-lookahead: enabled=\d configured=2 effective=[1-9]', log),
                 'lookahead depth unconfirmed')
+    protection_evidence(case, log)
     return bits
 
 
@@ -631,24 +650,24 @@ def campaign(args):
     jobs = [(rep, pi, case) for rep, pi, case in plan() if case in selected]
     root = Path(args.out)
     root.mkdir(parents=True, exist_ok=False)
-    configs = {case: settings(case, args.protection_flag)
-               if case != 'C6' or args.protection_flag else None for case in selected}
+    configs = {case: settings(case) for case in selected}
     (root/'plan.json').write_text(json.dumps(dict(jobs=jobs, prompts=PROMPTS, configurations=configs,
         flags=list(FLAGS)+['decode_protection'], cases=CASES,
-        protection=args.protection_flag, n_predict=args.n_predict), indent=2))
+        protection=PROTECTION, n_predict=args.n_predict), indent=2))
     print(len(jobs), 'cold process runs planned')
     if not args.execute:
         return
     require(args.token_file and args.serial, 'specify --serial and --token-file')
-    for case in selected:
-        settings(case, args.protection_flag)
     require('C0' in selected, 'C0 required for paired validation')
     baseline = {}
+    exposed = 0
     for rep, pi, case in jobs:
         dest = root/f'r{rep+1}-p{pi}-{case}'
         opts = vars(args).copy()
         opts.update(out=str(dest), case=case, persistent=False, prompts=str(pi))
         result = cmd_capture(argparse.Namespace(**opts))[0]
+        if case == 'C6' and result['protection']['eligible_with_delta']:
+            exposed += 1
         identity = (result['model'], result['tokens'])
         if pi in baseline:
             require(identity == baseline[pi], f'{dest}: token or model divergence')
@@ -659,7 +678,7 @@ def campaign(args):
             baseline[pi] = identity
         with (root/'results.jsonl').open('a', encoding='utf-8') as fp:
             fp.write(json.dumps(dict(result, rep=rep+1, case=case))+'\n')
-    (root/'complete.json').write_text(json.dumps(dict(paired_runs=len(jobs))))
+    (root/'complete.json').write_text(json.dumps(dict(paired_runs=len(jobs), c6_with_eligible_delta=exposed)))
 
 
 def cmd_capture(args):
@@ -689,7 +708,7 @@ def cmd_capture(args):
     pager_rel = 'files/pager_cap.log'
     results = []
     if case:
-        overrides = settings(case, args.protection_flag)
+        overrides = settings(case)
         env = [v for v in env if v.split('=', 1)[0] not in overrides]
         env += [f'{k}={v}' for k,v in overrides.items()]
         for rel in (route_rel, log_rel, pager_rel):
@@ -782,7 +801,8 @@ def cmd_capture(args):
                     require(resp['prompt'] == PROMPTS[pi], 'wrong prompt')
                     results[-1].update(validate_tokens(resp, args.n_predict))
                     results[-1].update(audit(route.decode(), hxlog.decode(), pager.decode()))
-                    results[-1].update(pid=process, observed=active(case, log))
+                    results[-1].update(pid=process, observed=active(case, log),
+                                       protection=protection_evidence(case, log))
                 print(pi, 'tokens', len(tokens), 'tps', results[-1]['tps'],
                       'lines', route.count(b'\n'), flush=True)
                 return len(route_full), len(log_full), len(pager_full)
@@ -843,7 +863,6 @@ def main():
     m = sub.add_parser('cold')
     m.add_argument('--out', required=True)
     m.add_argument('--cases', default=','.join(CASES))
-    m.add_argument('--protection-flag')
     m.add_argument('--adb', default='adb')
     m.add_argument('--serial')
     m.add_argument('--token-file')
