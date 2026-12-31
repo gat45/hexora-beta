@@ -897,7 +897,7 @@ def cmd_capture(args):
             indices = [int(x) for x in args.prompts.split(',')]
 
             def wait_ready():
-                for _ in range(120):
+                for _ in range(240):
                     try:
                         req = urllib.request.Request(bridge + '/qwen/status',
                                                      headers={'X-Hexora-Token': token})
@@ -1009,9 +1009,9 @@ def cmd_capture(args):
                     wait_ready()
                     send_prompt(pi, 0, 0, 0)
         finally:
-            run(['forward', '--remove', 'tcp:' + local_bridge])
+            run(['forward', '--remove', 'tcp:' + local_bridge], check=False)
             if local_server:
-                run(['forward', '--remove', 'tcp:' + local_server])
+                run(['forward', '--remove', 'tcp:' + local_server], check=False)
     finally:
         # Attempt every restoration even if adb stop or one restore fails.
         with contextlib.ExitStack() as cleanup:
