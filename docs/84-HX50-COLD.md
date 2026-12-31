@@ -1,25 +1,40 @@
 # HX50 — C0 à C6, processus froid
 
-Base 00f7a2e, fork examiné 6991bb21. Aucune mesure appareil nouvelle.
+Base 00f7a2e, fork C6 d337da60 basé sur 6991bb21. Aucune mesure appareil nouvelle.
 Python 3.10+, adb, APK de débogage avec run-as, bridge et traces RT2/S/L, HX47W, PAGER_DECISION.
 Exécuter hors de tout autre test sur ce téléphone. Garder les sorties hors Git
 (logcat privé, prompts, réponses). Chaque dossier doit être neuf.
 
 ```sh
 python tools/test_cache_cold.py -v
+python tools/test_c6_native.py ../Mobiinfer-Fix
 python tools/cache_oracle.py cold --out ../hx50-plan
-python tools/cache_oracle.py cold --out ../hx50-c0-c5 --cases C0,C1,C2,C3,C4,C5 --serial SERIAL --token-file CHEMIN_JETON --execute
+python tools/cache_oracle.py cold --out ../hx50-c0-c6 --serial SERIAL --token-file CHEMIN_JETON --execute
 ```
 
 Le plan complet comporte 6 blocs × 10 prompts × 7 variantes. L'ordre des variantes tourne.
-La commande partielle couvre 360 essais. C0 désactive les quatre options.
+C0 désactive les quatre options.
 C1 active lookahead, C2 ajoute momentum, C3 active uniquement le pool partagé,
 C4 combine C2 et C3, C5 ajoute refresh. C6 demande en plus la protection du
-cache de décodage pendant le prefill. Aucun commutateur de protection confirmé
-dans le fork examiné. Pour les 420 essais, omettre --cases et fournir
---protection-flag avec le vrai nom LLAMA_MOE_*PROTECT* après support natif.
-Le moteur doit alors journaliser « decode-protection: enabled=1 » à l'activation.
-Sans cela la campagne complète est refusée. Le nom utilisé dans les tests est fictif.
+cache de décodage pendant le prefill. Reconstruire le moteur et l’APK avec [le fork C6](https://github.com/gat45/Mobiinfer-Fix/commit/d337da600c1f5996d7250fa7442d9a05744d9d97).
+Le test C++ utilise g++ POSIX et le gestionnaire natif, sans compiler le moteur complet.
+
+LLAMA_MOE_PREFILL_PROTECT_DECODE vaut 1 uniquement pour C6. C5 reste le témoin
+apparié. La protection conserve les hits en place et le remplissage des slots libres.
+Les manquants excédentaires restent dans le tampon delta. Le remplissage classique
+géré utilise acquire_free_no_evict. Les chemins non gérés ou à liaison partagée
+ignorent alors le warm classique. Les lectures demandées, le prewarm statique,
+le préchargement spéculatif et les libérations sous pression restent indépendants.
+Aucun épinglage persistant. Le surcoût delta et la perte de promotion des experts
+de fin de prompt peuvent dégrader le débit.
+
+Pour C3 à C6, le harnais exige une ligne native de planification partagée avec
+la décision replace. Les champs protection.observed_layers, eligible_layers et
+eligible_with_delta donnent la couverture de ce signal, distincte des 40 couches
+de l’oracle. Le compteur c6_with_eligible_delta ne mesure pas des évictions sauvées.
+Si ce compteur vaut zéro, les prompts à froid ne permettent pas de conclure
+sur la protection. Compléter alors par des tours longs dans un processus chaud.
+Chaque redémarrage perd les résidents du tour précédent.
 
 ## Contrôles et limites
 
