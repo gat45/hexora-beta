@@ -918,6 +918,10 @@ def cmd_capture(args):
             def send_prompt(pi, prev_route, prev_log, prev_pager):
                 actual_env = app('cat ' + ENV)
                 (out / 'debug_env_actual.txt').write_bytes(actual_env)
+                if hx54 is not None:
+                    # Drop the one-token warmup trace emitted before the measured request
+                    # (warmup uses /v1/chat/completions max_tokens=1, return_tokens=false).
+                    app('rm -f ' + hx54_rel)
                 if case:
                     process = pid()
                     def logs():
@@ -946,7 +950,9 @@ def cmd_capture(args):
                 base.with_suffix('.hx47log').write_bytes(hxlog)
                 base.with_suffix('.pagerlog').write_bytes(pager)
                 if hx52_table is not None:
-                    (out/'hx52.trace').write_bytes(app('cat ' + hx52_rel))
+                    # Normalize adb shell LF->CRLF translation; T4 mapped sink must stay exactly 512 KiB.
+                    raw_hx52 = app('cat ' + hx52_rel).replace(b'\r\n', b'\n')
+                    (out/'hx52.trace').write_bytes(raw_hx52)
                 if hx54 is not None:
                     (out/'hx54.trace').write_bytes(app('cat '+hx54_rel))
                 tokens = resp.get('tokens', [])
