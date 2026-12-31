@@ -841,6 +841,17 @@ def cmd_capture(args):
         route_rel, log_rel, pager_rel = [x+'.'+uid for x in (route_rel, log_rel, pager_rel)]
         (out/'requested.json').write_text(json.dumps(env, indent=2))
 
+    hx52_table = getattr(args, 'hx52_table', None)
+    if hx52_table is not None:
+        require(case == 'C0' and profile == 'c0' and not args.persistent,
+                'HX52 requires an isolated C0 run')
+        require(re.fullmatch(r'[012]{169}', hx52_table), 'bad Blood policy')
+        require(not any(item.startswith('HEXORA_HX52_') for item in env), 'reserved HX52 settings')
+        hx52_rel = 'files/hx52-' + uid + '.trace'
+        env += ['HEXORA_HX52_TABLE=' + hx52_table,
+                'HEXORA_HX52_TRACE=/data/user/0/' + PKG + '/' + hx52_rel]
+        (out/'requested.json').write_text(json.dumps(env, indent=2))
+
     def configuration(rel, data):
         backup = rel + '.hx47-' + uid
         status = app(f'set -e; test ! -L {rel}; test ! -e {backup}; '
@@ -912,11 +923,14 @@ def cmd_capture(args):
                 route = route_full[prev_route:]
                 hxlog = log_full[prev_log:]
                 pager = pager_full[prev_pager:]
-                base = out / f'p{pi}'
+                occurrence = sum(r['prompt']==pi for r in results)
+                base = out / (f'p{pi}' if not occurrence else f'p{pi}-pass{occurrence+1}')
                 base.with_suffix('.json').write_bytes(raw)
                 base.with_suffix('.txt').write_bytes(route)
                 base.with_suffix('.hx47log').write_bytes(hxlog)
                 base.with_suffix('.pagerlog').write_bytes(pager)
+                if hx52_table is not None:
+                    (out/'hx52.trace').write_bytes(app('cat ' + hx52_rel))
                 tokens = resp.get('tokens', [])
                 t = resp.get('timings', {})
                 if not verified['done'] and not case:
@@ -948,6 +962,9 @@ def cmd_capture(args):
                 stop(); time.sleep(1.0)
                 for rel in (route_rel, log_rel, pager_rel):
                     app('rm -f ' + rel)
+                if case:
+                    start_time = run(['shell', 'date', '+%s.%3N']).decode().strip()
+                    require(re.fullmatch(r'\d+\.\d{3}', start_time), 'bad device clock')
                 run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
                 wait_ready()
                 pr = pl = pg = 0
@@ -976,6 +993,8 @@ def cmd_capture(args):
         with contextlib.ExitStack() as cleanup:
             for rel in (route_rel, log_rel, pager_rel):
                 cleanup.callback(app, 'rm -f ' + rel)
+            if hx52_table is not None:
+                cleanup.callback(app, 'rm -f ' + hx52_rel)
             for rel, st in saved:
                 backup = rel + '.hx47-' + uid
                 cleanup.callback(app, f'mv -f {backup} {rel}' if st == 'saved'
