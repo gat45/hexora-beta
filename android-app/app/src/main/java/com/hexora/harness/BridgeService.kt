@@ -479,6 +479,7 @@ class BridgeService : Service() {
                 method == "GET" && path == "/qwen/route-trace" -> { type = "application/json"; text = QwenProcessClient.handoffTraceSummary(applicationContext) }
                 method == "GET" && path == "/diag/sample" -> { type = "application/json"; text = diagSample() }
                 method == "GET" && path == "/ui/observe" -> text = observeUi().toString()
+                method == "GET" && path == "/ui/marks" -> text = uiMarks()
                 method == "POST" && path == "/ui/act" -> text = uiAct(args)
                 method == "GET" && path == "/aicore/status" -> { type = "application/json"; text = aiCoreStatus() }
                 method == "GET" && path == "/aicore/trials" -> { type = "application/json"; text = aiCoreTrials() }
@@ -650,17 +651,138 @@ class BridgeService : Service() {
                 }
             } catch (_: Exception) {}
         }
+        // Les lignes cliquables (Parametres, listes) sont souvent des conteneurs sans texte :
+        // on leur associe le libelle de leur premier descendant pour l'espace d'actions candidat.
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            if (!n.optBoolean("clickable", false)) continue
+            if (n.optString("text").isNotBlank() || n.optString("desc").isNotBlank() || n.optString("id").isNotBlank()) continue
+            val b = parseBounds(n.optString("bounds")) ?: continue
+            for (j in 0 until nodes.length()) {
+                if (i == j) continue
+                val c = nodes.optJSONObject(j) ?: continue
+                val label = listOf(c.optString("text"), c.optString("desc")).firstOrNull { it.isNotBlank() } ?: continue
+                val cb = parseBounds(c.optString("bounds")) ?: continue
+                val cx = (cb[0] + cb[2]) / 2
+                val cy = (cb[1] + cb[3]) / 2
+                if (cx in b[0]..b[2] && cy in b[1]..b[3]) {
+                    n.put("label", label.trim().take(80))
+                    break
+                }
+            }
+        }
         return JSONObject().put("focus", focus).put("nodeCount", total).put("nodes", nodes)
     }
 
     private fun boundsCenter(bounds: String): Pair<Int, Int>? {
+        val b = parseBounds(bounds) ?: return null
+        return ((b[0] + b[2]) / 2) to ((b[1] + b[3]) / 2)
+    }
+
+    private fun parseBounds(bounds: String): IntArray? {
         val m = Regex("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]").find(bounds) ?: return null
         val v = m.groupValues
         val x1 = v[1].toIntOrNull() ?: return null
         val y1 = v[2].toIntOrNull() ?: return null
         val x2 = v[3].toIntOrNull() ?: return null
         val y2 = v[4].toIntOrNull() ?: return null
-        return ((x1 + x2) / 2) to ((y1 + y2) / 2)
+        return intArrayOf(x1, y1, x2, y2)
+    }
+
+    /** Set-of-marks : capture l'ecran et dessine les candidats cliquables avec leur ref (V-Droid light). */
+    private fun uiMarks(): String {
+        val obs = observeUi()
+        val png = captureScreen()
+            ?: return JSONObject().put("ok", false).put("error", "capture indisponible").toString()
+        val src = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size)
+            ?: return JSONObject().put("ok", false).put("error", "PNG invalide").toString()
+        val bmp = src.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+        if (bmp == null) {
+            src.recycle()
+            return JSONObject().put("ok", false).put("error", "bitmap non modifiable").toString()
+        }
+        val nodes = obs.optJSONArray("nodes") ?: JSONArray()
+        var screenW = 0
+        var screenH = 0
+        for (i in 0 until nodes.length()) {
+            val b = parseBounds(nodes.optJSONObject(i)?.optString("bounds") ?: "") ?: continue
+            if (b[2] > screenW) screenW = b[2]
+            if (b[3] > screenH) screenH = b[3]
+        }
+        val sx = if (screenW > 0) bmp.width.toFloat() / screenW.toFloat() else 1f
+        val sy = if (screenH > 0) bmp.height.toFloat() / screenH.toFloat() else 1f
+        val clickable = ArrayList<JSONObject>()
+        val labeled = ArrayList<JSONObject>()
+        for (i in 0 until nodes.length()) {
+            val n = nodes.optJSONObject(i) ?: continue
+            val label = listOf(n.optString("text"), n.optString("desc"), n.optString("id"))
+                .firstOrNull { it.isNotBlank() }?.trim()?.take(80) ?: ""
+            if (label.isEmpty()) continue
+            val bounds = n.optString("bounds")
+            if (parseBounds(bounds) == null) continue
+            val copy = JSONObject(n.toString()).put("label", label)
+            labeled.add(copy)
+            if (n.optBoolean("clickable", false)) clickable.add(copy)
+        }
+        val cands = (if (clickable.isNotEmpty()) clickable else labeled).take(40)
+        val canvas = android.graphics.Canvas(bmp)
+        val fill = android.graphics.Paint().apply {
+            style = android.graphics.Paint.Style.FILL
+            color = android.graphics.Color.argb(64, 255, 214, 0)
+        }
+        val stroke = android.graphics.Paint().apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = 4f
+            color = android.graphics.Color.rgb(255, 64, 64)
+        }
+        val textPaint = android.graphics.Paint().apply {
+            color = android.graphics.Color.WHITE
+            textSize = 30f
+            isAntiAlias = true
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val labelBg = android.graphics.Paint().apply {
+            style = android.graphics.Paint.Style.FILL
+            color = android.graphics.Color.argb(210, 0, 0, 0)
+        }
+        val marks = JSONArray()
+        for (n in cands) {
+            val ref = n.optString("ref")
+            val b = parseBounds(n.optString("bounds")) ?: continue
+            val x1 = (b[0] * sx).coerceIn(0f, bmp.width.toFloat())
+            val y1 = (b[1] * sy).coerceIn(0f, bmp.height.toFloat())
+            val x2 = (b[2] * sx).coerceIn(0f, bmp.width.toFloat())
+            val y2 = (b[3] * sy).coerceIn(0f, bmp.height.toFloat())
+            if (x2 - x1 < 2f || y2 - y1 < 2f) continue
+            val rect = android.graphics.RectF(x1, y1, x2, y2)
+            canvas.drawRoundRect(rect, 8f, 8f, fill)
+            canvas.drawRoundRect(rect, 8f, 8f, stroke)
+            val tw = textPaint.measureText(ref)
+            var tx = x1 + 4f
+            var ty = y1 - 6f
+            if (ty - 34f < 0f) ty = y1 + 34f
+            if (tx + tw + 10f > bmp.width) tx = (bmp.width - tw - 12f).coerceAtLeast(0f)
+            canvas.drawRect(tx - 4f, ty - 32f, tx + tw + 6f, ty + 4f, labelBg)
+            canvas.drawText(ref, tx, ty - 4f, textPaint)
+            marks.put(JSONObject().put("ref", ref).put("label", n.optString("label"))
+                .put("bounds", n.optString("bounds")))
+        }
+        val dir = File(filesDir, "marks").apply { mkdirs() }
+        val outFile = File(dir, "som_${System.currentTimeMillis()}.png")
+        java.io.FileOutputStream(outFile).use { out ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        }
+        val w = bmp.width
+        val h = bmp.height
+        runCatching {
+            dir.listFiles()?.filter { it.isFile && it.name.startsWith("som_") }
+                ?.sortedByDescending { it.lastModified() }?.drop(30)?.forEach { it.delete() }
+        }
+        src.recycle()
+        bmp.recycle()
+        return JSONObject().put("ok", true).put("path", outFile.absolutePath)
+            .put("width", w).put("height", h).put("focus", obs.optString("focus"))
+            .put("candidateCount", marks.length()).put("candidates", marks).toString()
     }
 
     private fun findTarget(obs: JSONObject, key: String, value: String): Triple<Int, Int, String>? {
@@ -1749,6 +1871,8 @@ class BridgeService : Service() {
                         append("export HEXORA_MODELS_DIR='${File(filesDir, "models").absolutePath}'\n")
                         append("export HEXORA_QWEN_KEY_FILE='${File(filesDir, "backend/qwen_api.key").absolutePath}'\n")
                         append("export NATIVE_BRIDGE_TOKEN='$authToken' HARNESS_TOKEN='$authToken'\n")
+                        // NDGuard actif sur l'appareil : double decision avant toute action critique.
+                        append("export HEXORA_NDGUARD='critical'\n")
                         // exec : le PID ecrit dans backend.pid est celui de Node (kill fiable au redemarrage).
                         append("exec '${nodeBin.absolutePath}' './server.mjs'\n")
                         append("echo \"node exit=\$?\"\n")

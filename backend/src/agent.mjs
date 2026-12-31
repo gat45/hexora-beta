@@ -31,6 +31,7 @@ function contentText(content) {
 const READ_ONLY_KINDS = new Set(['device-read', 'diagnostic', 'forensics', 'web', 'text', 'aicore', 'mcp']);
 const READ_ONLY_IDS = new Set([
   'memory_search', 'memory_history', 'evidence_search', 'mission_status', 'note_list',
+  'android_ui', 'android_ui_marks', 'android_screenshot',
   'root_status', 'root_files', 'root_hardware', 'oem_status', 'thermal_probe', 'getprop_native', 'listen_speech',
   'shared_models', 'models_catalog', 'aiunit_status', 'aiunit_translate', 'gmail_status', 'gmail_search',
 ]);
@@ -615,6 +616,16 @@ export class Agent {
     return null;
   }
 
+  decisionSignature(calls) {
+    return stableStringify((calls || []).map((c) => [c.toolId, c.args || {}]));
+  }
+
+  isCriticalCall(call) {
+    const tool = this.tools.get(call?.toolId);
+    if (!tool) return false;
+    return Boolean(tool.confirm) || toolActionClass(tool) === 'act_consequential';
+  }
+
   isEffectful(call) {
     const tool = this.tools.get(call.toolId);
     if (tool) {
@@ -979,6 +990,8 @@ export class Agent {
     let replanNote = '';
     let invalidArgsNote = '';
     let invalidArgsRetries = 0;
+    let ndguardNote = '';
+    let ndguardRetries = 0;
     let transientRetries = 0;
     const transientError = (msg) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|temporar|HTTP 503|HTTP 502|Moteur injoignable|fetch failed|socket|network/i.test(String(msg || ''));
     for (let step = 0; step < this.maxSteps; step++) {
@@ -1019,6 +1032,7 @@ export class Agent {
       const messages = this.buildMessages(session);
       if (truncationNote) messages.push({ role: 'system', content: truncationNote });
       if (invalidArgsNote) messages.push({ role: 'system', content: invalidArgsNote });
+      if (ndguardNote) messages.push({ role: 'system', content: ndguardNote });
       if (replanNote) messages.push({ role: 'system', content: replanNote });
       let streamed = '';
       let result;
@@ -1066,6 +1080,7 @@ export class Agent {
       }
       transientRetries = 0;
       replanNote = '';
+      ndguardNote = '';
       const truncated = result?.truncated === true || result?.finishReason === 'length' || result?.finishReason === 'max_tokens';
       if (truncated) {
         if (truncationRetries < MAX_TRUNCATED_RETRIES) {
@@ -1111,6 +1126,38 @@ export class Agent {
         }
         invalidArgsRetries = 0;
         invalidArgsNote = '';
+        const ndMode = String(process.env.HEXORA_NDGUARD || 'off').toLowerCase();
+        const critical = calls.some((c) => this.isCriticalCall(c));
+        if (ndMode !== 'off' && critical) {
+          // NDGuard : sur Hexagon la generation n'est pas deterministe ; une action critique n'est
+          // executee que si une seconde decision independante aboutit exactement au meme appel.
+          const sig1 = this.decisionSignature(calls);
+          let guardRes = null;
+          let guardErr = '';
+          try {
+            guardRes = await this.completeImpl(effectiveProvider, messages, tools, () => {}, { signal });
+          } catch (e) { guardErr = String(e?.message || e); }
+          const calls2 = Array.isArray(guardRes?.toolCalls) ? guardRes.toolCalls : [];
+          const agree = !guardErr && calls2.length > 0 && this.decisionSignature(calls2) === sig1;
+          this.addTrace(session, {
+            type: 'ndguard', step, agree, tools: calls.map((c) => c.toolId),
+            ...(guardErr ? { error: guardErr.slice(0, 160) } : {}),
+          });
+          if (!agree) {
+            ndguardRetries += 1;
+            if (ndguardRetries > 1) {
+              emit({ type: 'error', message: 'NDGuard : décision critique non reproductible deux fois — aucune action exécutée.' });
+              this.blockTask(session, 'ndguard: decision non reproductible');
+              return;
+            }
+            ndguardNote = 'NDGuard : deux décisions successives ont divergé sur une action critique. Aucune action n\'a été exécutée. Réexamine l\'état réel et propose une action unique, simple et explicite (ou demande une confirmation).';
+            emit({ type: 'status', message: 'NDGuard : décision non reproductible, action bloquée — nouvelle décision demandée.' });
+            continue;
+          }
+          ndguardRetries = 0;
+        } else {
+          ndguardRetries = 0;
+        }
         const sig = JSON.stringify(calls.map((c) => [c.toolId, c.args || {}]));
         // Un echec transitoire du meme outil peut etre retente une seule fois ; un succes identique non.
         if (sig === lastToolSig) {

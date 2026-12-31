@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHarness } from '../src/server.mjs';
-import { complete } from '../src/providers.mjs';
+import { complete, parsePromptToolCalls } from '../src/providers.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hexora-audit-'));
 const fakeAdb = () => ({ available: async () => ({ ok: false, reason: 'test' }), devices: async () => [], shell: async () => '', rootShell: async () => '', userShell: async () => '' });
@@ -70,6 +70,76 @@ test('sessions : supprimer pendant un tour bloque les ecritures tardives', async
   await running;
   assert.equal(executed, 0, 'aucun outil ne doit s executer apres suppression');
   assert.equal(h.store.read('sessions', {})[id], undefined);
+});
+
+test('NDGuard : action critique executee seulement si deux decisions concordent', async () => {
+  const prev = process.env.HEXORA_NDGUARD;
+  process.env.HEXORA_NDGUARD = 'critical';
+  try {
+    let executed = 0;
+    let step = 0;
+    const h = mk({
+      completeImpl: async () => {
+        step++;
+        if (step <= 2) return { content: '', toolCalls: [{ id: `c${step}`, toolId: 'action_critique', args: { cible: 'a' } }] };
+        return reply('action confirmee');
+      },
+    });
+    h.tools.register({ id: 'action_critique', description: 'd', kind: 'device-action', actionClass: 'act_consequential', confirm: false, params: {}, execute: async () => { executed++; return 'fait'; } });
+    const s = h.agent.createSession();
+    await h.agent.runMessage(s.id, 'fais', () => {});
+    assert.equal(step, 3, 'deux inferences pour la decision critique + reponse finale');
+    assert.equal(executed, 1);
+    const saved = h.agent.getSession(s.id);
+    assert.equal(saved.task.status, 'completed');
+    const traces = saved.task.trace.filter((t) => t.type === 'ndguard');
+    assert.equal(traces.length, 1);
+    assert.equal(traces[0].agree, true);
+  } finally {
+    if (prev === undefined) delete process.env.HEXORA_NDGUARD; else process.env.HEXORA_NDGUARD = prev;
+  }
+});
+
+test('NDGuard : deux decisions divergentes bloquent l action critique', async () => {
+  const prev = process.env.HEXORA_NDGUARD;
+  process.env.HEXORA_NDGUARD = 'critical';
+  try {
+    let executed = 0;
+    let step = 0;
+    const h = mk({
+      completeImpl: async () => {
+        step++;
+        const cible = step % 2 === 1 ? 'a' : 'b';
+        return { content: '', toolCalls: [{ id: `c${step}`, toolId: 'action_critique', args: { cible } }] };
+      },
+    });
+    h.tools.register({ id: 'action_critique', description: 'd', kind: 'device-action', actionClass: 'act_consequential', confirm: false, params: {}, execute: async () => { executed++; return 'fait'; } });
+    const s = h.agent.createSession();
+    const ev = [];
+    await h.agent.runMessage(s.id, 'fais', (e) => ev.push(e));
+    assert.equal(executed, 0, 'aucune execution si les decisions divergent');
+    assert.ok(ev.some((e) => e.type === 'status' && /NDGuard/.test(e.message || '')));
+    assert.ok(ev.some((e) => e.type === 'error' && /NDGuard/.test(e.message || '')));
+    const saved = h.agent.getSession(s.id);
+    assert.equal(saved.task.status, 'blocked');
+    assert.equal(saved.task.trace.filter((t) => t.type === 'ndguard' && t.agree === false).length, 2);
+  } finally {
+    if (prev === undefined) delete process.env.HEXORA_NDGUARD; else process.env.HEXORA_NDGUARD = prev;
+  }
+});
+
+test('parseur prompt : variantes TOOL_CALL nom() et <function=nom(arg="val")>', () => {
+  const a = parsePromptToolCalls('TOOL_CALL android_ui()');
+  assert.equal(a.calls.length, 1);
+  assert.equal(a.calls[0].toolId, 'android_ui');
+  assert.deepEqual(a.calls[0].args, {});
+  const b = parsePromptToolCalls('<function=android_key(key*:="home")');
+  assert.equal(b.calls.length, 1);
+  assert.equal(b.calls[0].toolId, 'android_key');
+  assert.deepEqual(b.calls[0].args, { key: 'home' });
+  const c = parsePromptToolCalls('TOOL_CALL android_tap_ref {"ref":"n34"}');
+  assert.equal(c.calls[0].toolId, 'android_tap_ref');
+  assert.deepEqual(c.calls[0].args, { ref: 'n34' });
 });
 
 test('arguments incomplets : reponse non streamee marquee invalide, jamais executee', async () => {

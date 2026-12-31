@@ -153,6 +153,24 @@ function normalizeToolArgs(parsed) {
   return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
 }
 
+/** Variantes tolerantes : `TOOL_CALL nom()` et `<function=nom(arg="val")>` (Qwen smalle). */
+function parseLooseToolLine(line) {
+  const re = /^\s*(?:TOOL_CALL\s+([A-Za-z0-9_]+)\s*\(([^)]*)\)|(?:<|&lt;)function=([A-Za-z0-9_]+)\s*\(([^)]*)\)?\s*(?:>|&gt;)?)\s*$/i;
+  const m = String(line || '').match(re);
+  if (!m) return null;
+  const section = m[1] ? [m[1], m[2] || ''] : [m[3], m[4] || ''];
+  const name = section[0];
+  const args = {};
+  for (const part of String(section[1]).split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)) {
+    const kv = part.match(/^\s*([A-Za-z0-9_*\-]+)\s*[:=]+\s*(?:"([^"]*)"|'([^']*)'|([^\s,]+))?\s*$/);
+    if (!kv) continue;
+    const key = kv[1].replace(/[^A-Za-z0-9_]/g, '');
+    if (!key) continue;
+    args[key] = kv[2] ?? kv[3] ?? kv[4] ?? '';
+  }
+  return { name, args };
+}
+
 export function parsePromptToolCalls(raw) {
   const lines = String(raw || '').split(/\r?\n/);
   const calls = [];
@@ -165,6 +183,11 @@ export function parsePromptToolCalls(raw) {
     }
     const m = line.match(TOOL_LINE);
     if (!m) {
+      const loose = parseLooseToolLine(line);
+      if (loose) {
+        calls.push({ id: `call_${calls.length}_${Date.now().toString(36)}`, toolId: loose.name, args: loose.args });
+        continue;
+      }
       if (XML_TOOL_NOISE.test(line)) continue;
       kept.push(line);
       continue;

@@ -53,11 +53,11 @@ async function bridgeAvailable(path) {
   return ok;
 }
 
-async function bridgeGet(path, timeoutMs = 5000) {
+async function bridgeGet(path, timeoutMs = 5000, maxChars = 7000) {
   const r = await fetch(`${bridgeBase()}${path}`, { headers: bridgeHeaders(), signal: AbortSignal.timeout(timeoutMs) });
   const t = await r.text();
   if (!r.ok) throw new Error(`pont natif HTTP ${r.status} : ${t.slice(0, 200)}`);
-  return t.slice(0, 7000);
+  return t.slice(0, maxChars);
 }
 
 async function bridgePost(path, body, timeoutMs = 25000) {
@@ -1292,18 +1292,53 @@ export class ToolRegistry {
       available: adbAvail,
       execute: async () => {
         if (await bridgeAvailable('/health')) {
-          const raw = await bridgeGet('/ui/observe', 8000);
+          const raw = await bridgeGet('/ui/observe', 8000, 24000);
           try {
             const obs = JSON.parse(raw);
             const nodes = Array.isArray(obs.nodes) ? obs.nodes : [];
+            const labelOf = (n) => String(n.label || n.text || n.desc || n.id || '').trim();
             // Expose aussi les candidats cliquables (espace d'actions discretise facon V-Droid).
-            const candidates = nodes.filter((n) => n && n.clickable && n.center && (n.text || n.desc || n.id))
-              .map((n) => ({ ref: n.ref, label: (n.text || n.desc || n.id || '').slice(0, 80), center: n.center }));
-            return JSON.stringify({ focus: obs.focus || '', nodeCount: obs.nodeCount || nodes.length, nodes: nodes.slice(0, 80), candidates: candidates.slice(0, 40) });
-          } catch { return raw.slice(0, 7000); }
+            const clickable = nodes.filter((n) => n && n.clickable && n.center && labelOf(n));
+            const pool = clickable.length ? clickable : nodes.filter((n) => n && n.center && labelOf(n));
+            const candidates = pool.slice(0, 30).map((n) => ({ ref: n.ref, label: labelOf(n).slice(0, 70), center: n.center, clickable: Boolean(n.clickable) }));
+            const useful = nodes.filter((n) => n && (n.clickable || labelOf(n)));
+            const compact = useful.slice(0, 40).map((n) => {
+              const o = { ref: n.ref, bounds: n.bounds, clickable: Boolean(n.clickable) };
+              if (labelOf(n)) o.text = labelOf(n).slice(0, 90);
+              if (n.id) o.id = n.id;
+              if (n.center) o.center = n.center;
+              return o;
+            });
+            return JSON.stringify({ focus: obs.focus || '', nodeCount: obs.nodeCount || nodes.length, candidates, nodes: compact });
+          } catch { return raw.slice(0, 24000); }
         }
         const nodes = await this.adb.uiTree();
         return JSON.stringify(nodes.slice(0, 80));
+      },
+    });
+
+    this.register({
+      id: 'android_ui_marks',
+      description: 'Capture l\'ecran et dessine le set-of-marks : rectangles + references (n0, n1...) des candidats cliquables, enregistre le PNG cote harnais et retourne le chemin /files/screenshots/... et les refs.',
+      kind: 'device-read',
+      confirm: false,
+      params: {},
+      available: async () => ({ ok: await bridgeAvailable('/health'), reason: 'pont natif non joignable (lancer Hexora Harness)' }),
+      execute: async () => {
+        const raw = await bridgeGet('/ui/marks', 15000, 30000);
+        let data;
+        try { data = JSON.parse(raw); } catch { return raw; }
+        if (!data.ok) return raw;
+        try {
+          if (data.path && fs.existsSync(data.path)) {
+            const dir = path.join(this.dataDir, 'screenshots');
+            fs.mkdirSync(dir, { recursive: true });
+            const name = `marks-${Date.now()}.png`;
+            fs.copyFileSync(data.path, path.join(dir, name));
+            data.screenshot = `/files/screenshots/${name}`;
+          }
+        } catch { /* chemin brut conservé */ }
+        return JSON.stringify(data);
       },
     });
 
@@ -2400,6 +2435,7 @@ const TOOL_KEYWORDS = {
   gmail_send: ['gmail', 'mail', 'email', 'envoie', 'envoyer', 'ecris'],
   android_ui: ['ecran', 'ui', 'elements', 'interface', 'lis', 'lire'],
   android_screenshot: ['capture', 'screenshot', 'ecran', 'photo'],
+  android_ui_marks: ['marks', 'capture', 'screenshot', 'ecran', 'candidats', 'cliquable'],
   android_tap: ['tap', 'tape', 'clique', 'cliquer', 'appuie'],
   android_swipe: ['swipe', 'glisse', 'defile', 'scroll'],
   android_longpress: ['appui', 'long', 'maintenir'],

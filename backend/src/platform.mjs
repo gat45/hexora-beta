@@ -71,9 +71,12 @@ export async function samplePlatform({ force = false } = {}) {
       ? diag.thermal_zones.reduce((m, z) => Math.max(m, Number(z.temp_c) || 0), 0)
       : null,
   };
+  // Seuils Android : 0 none, 1 light, 2 moderate, 3 severe, 4 critical, 5 emergency, 6 shutdown.
+  // On ne bloque la generation qu'en critique reel (status >= 4 ou zone >= 80 C) pour eviter
+  // les faux refus sur un pic transitoire d'une zone (le throttling severe reste "hot", borne).
   let thermalState = 'normal';
-  if (thermal.androidStatus >= 3 || (thermal.maxTempC && thermal.maxTempC >= 70)) thermalState = 'critical';
-  else if (thermal.androidStatus >= 2 || (thermal.maxTempC && thermal.maxTempC >= 60)) thermalState = 'hot';
+  if (thermal.androidStatus >= 4 || (thermal.maxTempC && thermal.maxTempC >= 80)) thermalState = 'critical';
+  else if (thermal.androidStatus >= 2 || (thermal.maxTempC && thermal.maxTempC >= 62)) thermalState = 'hot';
   else if (thermal.androidStatus >= 1 || (thermal.maxTempC && thermal.maxTempC >= 50)) thermalState = 'warm';
 
   const memAvailableKb = Number(diag.mem_available_kb ?? 0);
