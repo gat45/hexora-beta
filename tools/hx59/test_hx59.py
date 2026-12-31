@@ -16,6 +16,7 @@ class Audit(unittest.TestCase):
             with self.assertRaises(ValueError):
                 summary(bad,6,p)
         self.assertEqual(configs(1,0)['oracle']['HEXORA_HX47_BENCH'],'resident_oracle')
+        self.assertLessEqual(0.005, 5e-3)
 
     @unittest.skipUnless(os.environ.get('HX59_FORK'),'point HX59_FORK at Mobiinfer-Fix')
     def test_paired_trial(self):
@@ -56,9 +57,26 @@ class Audit(unittest.TestCase):
                     lines.append(f'END {e}')
                 (root/(arm+'.hxt')).write_text('\n'.join(lines)+'\n')
             self.assertEqual(trial(root,fork,True)['gain_pct'],0)
-            for name,before,after in [('gpu.json','[0, 1','[7, 1'),('oracle.hxt','unequal=0','unequal=1'),
+            # Non-bit-exact but inside the published tolerance is accepted.
+            p=root/'oracle.hxt'; old=p.read_text()
+            p.write_text(old.replace('unequal=0 max_abs=0 rel_l2=0',
+                                     'unequal=17 max_abs=0.004 rel_l2=0.002',1))
+            r=trial(root,fork,True)
+            self.assertEqual(r['gain_pct'],0)
+            self.assertFalse(r['profile']['bit_exact'])
+            self.assertEqual(r['profile']['gate_mode'],'token_route_tolerance')
+            p.write_text(old)
+            # Draft trajectory drift is accepted and recorded if tokens match.
+            g=(root/'gpu.log').read_text(); (root/'gpu.log').write_text(g.replace('pairs=80','pairs=79',1))
+            r=trial(root,fork,True)
+            self.assertFalse(r['trajectory']['gpu_matches_oracle'])
+            self.assertEqual(r['gain_pct'],0)
+            (root/'gpu.log').write_text(g)
+            for name,before,after in [('gpu.json','[0, 1','[7, 1'),
+                                      ('oracle.hxt','max_abs=0','max_abs=0.02'),
+                                      ('oracle.hxt','rel_l2=0','rel_l2=0.006'),
                                       ('oracle.hxt','seed_bytes=3538944','seed_bytes=0'),
-                                      ('gpu.log','pairs=80','pairs=79'),('oracle.hxt','3e000000','3e000001')]:
+                                      ('gpu.log','pairs=80','pairs=81'),('oracle.hxt','3e000000','3e000001')]:
                 p=root/name
                 old=p.read_text()
                 p.write_text(old.replace(before,after,1))

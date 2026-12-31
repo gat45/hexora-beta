@@ -15,3 +15,18 @@ Depuis la racine du harnais, utiliser un nouveau dossier par prompt et répétit
 Commencer par P4, puis exécuter les prompts variés avec ordre HTP/GPU alterné entre répétitions. Conserver les essais à chaud dans une série distincte. Passer plusieurs dossiers à compare pour obtenir la médiane des gains appariés.
 
 Tests locaux depuis la racine du harnais avec `HX59_FORK=../Mobiinfer-Fix python -B -m unittest discover -s tools/hx59`.
+
+## Gate actuel (2026-12-31) ? tokens/routes + tol?rance
+
+Le gate strict bit ? bit est remplac? par un gate explicite : routes et poids
+identiques ? la r?f?rence, tokens valid?s identiques apr?s rollback,
+couverture 40/40 couches, lot double ligne, `max_abs <= 1e-2` et
+`max_rel_l2 <= 5e-3` face au HTP ; `unequal`/`max_abs`/`max_rel_l2` restent
+consign?s et `bit_exact` indique si l'identit? stricte est atteinte.
+
+Sous ce gate, une petite diff?rence num?rique GPU peut modifier la
+segmentation des pas DFlash2 (tokens finaux identiques). Le drift est consign?
+dans `trajectory.gpu_matches_oracle` et les frames HTP/GPU/oracle ; il
+n'invalide plus la comparaison, mais la couverture par couche du run de d?bit
+n'est alors pas identique ? celle de l'oracle instrument?. Un run GPU sans
+paire ou sans lot rows=2 reste rejet?.
