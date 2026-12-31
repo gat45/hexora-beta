@@ -25,7 +25,14 @@ class Oracle(unittest.TestCase):
             self.assertEqual(audit(p)['records'],400)
             p.write_text(raw.replace('unequal=0 rank=-1 index=-1','unequal=1 rank=3 index=7',1))
             self.assertEqual(audit(p)['first']['stage'],'gate')
-            for bad in [raw.replace('HX47S','lost',1),raw.replace('q8=1','q8=0',1),
+            self.assertEqual(audit(p)['layers'][0]['exact_inputs'], 1)
+            variant = raw.replace('q8=1','q8=1 hvx_silu=1')
+            p.write_text(variant.replace('stage=silu_probe unequal=0 rank=-1 index=-1',
+                                         'stage=silu_probe unequal=1 rank=0 index=0',1))
+            self.assertEqual(audit(p)['layers'][0]['silu_after_exact_gate'], 1)
+            self.assertFalse(audit(p)['exact'])
+            for bad in [variant.replace('hvx_silu=1','hvx_silu=0',1),
+                        variant.replace('q8=1','q8=0'),raw.replace('HX47S','lost',1),raw.replace('q8=1','q8=0',1),
                         raw.replace('ulp=0','ulp=-1',1),raw[:-7]]:
                 p.write_text(bad)
                 with self.assertRaises(ValueError):

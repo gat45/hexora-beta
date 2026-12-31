@@ -12,6 +12,12 @@ PREFIX = r"""
 #include <random>
 #include <algorithm>
 using std::exp;
+using std::isfinite;
+using std::rint;
+using std::fmin;
+using std::ldexp;
+float as_float(unsigned x){float y; std::memcpy(&y,&x,4); return y;}
+unsigned as_uint(float x){unsigned y; std::memcpy(&y,&x,4); return y;}
 using std::fabs;
 using std::fmax;
 using uchar=unsigned char;
@@ -56,6 +62,20 @@ float ref(const uchar *w,int r,const float *x){
     return y;
 }
 int main(){
+#ifdef HX47_HVX_SILU
+    // Independent double evaluation of HVX's polynomial and exact reciprocal.
+    double baseline=0, candidate=0;
+    for(int j=-8192;j<=8192;++j){
+        float x=j/1024.f;
+        double z=-double(x)/std::log(2.), n=std::nearbyint(z), t=z-n;
+        double p=1+.693121016*t+.240223497*t*t+.055921976*t*t*t+.009666368*t*t*t*t;
+        double target=x/(1+std::ldexp(p,int(n)));
+        baseline+=std::abs(x/(1.f+exp(-x))-target);
+        candidate+=std::abs(x*hx_sigmoid(x)-target);
+    }
+    assert(candidate<baseline);
+    assert(hx_sigmoid(18.f)==hx_sigmoid(90.f));
+#endif
     std::mt19937 rng(42);
     alignas(4) uchar w[6*M];
     float x[K], a[8*K], y[2*K], prod[K];
@@ -74,8 +94,14 @@ int main(){
             auto *base=w+rank*3*M;
             for(int r=0;r<K;r++){
                 float g=ref(base,r,x),u=ref(base+M,r,x);
+#ifdef HX47_HVX_SILU
+                float sig=hx_sigmoid(g);
+                float s=g<=-85.f ? 0.f : g*sig;
+                prod[r]=g<=-85.f ? 0.f : (g*u)*sig;
+#else
                 float s=g/(1.f+exp(-g));
                 prod[r]=s*u;
+#endif
                 int i=rank*K+r;
                 assert(a[i+2*K]==g && a[i+4*K]==u);
                 assert(a[i+6*K]==s && a[i]==prod[r]);
@@ -88,12 +114,16 @@ int main(){
 
 class CompactTest(unittest.TestCase):
     def test_kernel(self):
+        self.run_kernel('')
+    def test_hvx_probe(self):
+        self.run_kernel('#define HX47_HVX_SILU 1\n')
+    def run_kernel(self, flags):
         src = SOURCE.read_text().split('R"hx45(', 1)[1].split(')hx45"', 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp) / 'check'
             subprocess.run(['g++', '-std=c++17', '-O2', '-ffp-contract=off',
                             '-x', 'c++', '-', '-o', exe], check=True,
-                           input=PREFIX + src + CHECK, text=True)
+                           input=PREFIX + flags + src + CHECK, text=True)
             subprocess.run([exe], check=True)
 
 if __name__ == '__main__':

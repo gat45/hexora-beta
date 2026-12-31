@@ -48,14 +48,42 @@ __kernel void hx_down(__global const uchar *w,uint down,uint hidden,
     uint r=get_global_id(0);
     y[r]=hx_dot(w+down,hidden,r,a);
 }
+#ifdef HX47_HVX_SILU
+#if !defined(HX47_Q8) || !defined(HX47_STAGES)
+#error HVX SiLU requires staged Q8 oracle
+#endif
+// hvx-sigmoid.h: hvx_vec_sigmoid_f32x4. FP32 approximates, but does
+// not emulate, Hexagon's intermediate QF32 rounding. Keep dots unchanged.
+inline float hx_sigmoid(float x) {
+#pragma OPENCL FP_CONTRACT OFF
+    if (!isfinite(x)) return x;
+    float z=fmin(fmax(x,-85.0f),18.0f)*-1.4426950408889634f;
+    float n=rint(z), f=z-n;
+    float p=0.009666368f*f+0.055921976f;
+    p=p*f+0.240223497f;
+    p=p*f+0.693121016f;
+    p=p*f+1.0f;
+    float d=1.0f+ldexp(p,(int)n);
+    float r=as_float(0x7eeeeBB3u-as_uint(d));
+    for(int it=0;it<3;++it) r=r*(2.0f-r*d);
+    return r;
+}
+#endif
 // Both GPU ranks share one dispatch per projection stage.
 __kernel void hx_gate2(__global const uchar *w,uint gate,uint up,uint k,uint hidden,
                        __global const float *x,__global float *a,uint base0,uint base1) {
     uint i=get_global_id(0), r=i%hidden, base=(i/hidden)?base1:base0;
     float g=hx_dot(w+base+gate,k,r,x);
     float u=hx_dot(w+base+up,k,r,x);
+#ifdef HX47_HVX_SILU
+    float sig=hx_sigmoid(g);
+    // unary-ops.c probes SiLU separately. glu-ops.c multiplies gate by up first.
+    float silu=g<=-85.0f ? 0.0f : g*sig;
+    a[i]=g<=-85.0f ? 0.0f : (g*u)*sig;
+#else
     float silu=g/(1.0f+exp(-g));
     a[i]=silu*u;
+#endif
 #ifdef HX47_STAGES
     a[i+2*hidden]=g;
     a[i+4*hidden]=u;

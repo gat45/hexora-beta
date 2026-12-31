@@ -78,6 +78,11 @@ inline bool q8_oracle(){
     static const bool enabled=s && !std::strcmp(s,"1");
     return all_layers() && (arm()==Arm::oracle || dynamic_route(arm())) && enabled;
 }
+// stages() excludes dynamic routes. Never feed unvalidated FP32 emulation into decode.
+inline bool hvx_silu_probe(){
+    static const char *s=std::getenv("HEXORA_HX47_HVX_SILU");
+    return stages() && q8_oracle() && s && !std::strcmp(s,"1");
+}
 // The last Qwen4 MoE can see only the selected outputs of a larger
 // prefill. Never infer decode eligibility from the local tensor alone.
 // For a full sweep reject a projected final layer before opening layer 0.

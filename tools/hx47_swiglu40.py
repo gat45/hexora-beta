@@ -14,7 +14,10 @@ def audit(path):
     check(capture['arm'] == 'oracle' and 2 in capture['widths'], 'need full oracle and rows=2')
     expected = []
     actual = []
-    q8 = set()
+    q8, variants = set(), set()
+    layers = [dict(rows=0, exact_inputs=0, silu_after_exact_gate=0,
+                   swiglu_after_exact_inputs=0, down_after_exact_inputs=0,
+                   **dict.fromkeys(STAGES, 0)) for _ in range(40)]
     first = None
     stats = {s: dict(unequal=0, ulp=0, nrel=0., max_abs=0., rel_l2=0.) for s in STAGES}
     for line in Path(path).read_text().splitlines():
@@ -30,6 +33,19 @@ def audit(path):
             actual.append(key)
             q8.add(int(d['q8']))
             unequal = int(d['unequal'])
+            variants.add(int(d.get('hvx_silu', '0')))
+            layer = layers[key[1]]
+            layer[s] += unequal
+            if s == 'gate':
+                layer['rows'] += 1
+                gate_exact = unequal == 0
+            elif s == 'up':
+                inputs_exact = gate_exact and unequal == 0
+                layer['exact_inputs'] += inputs_exact
+            elif s == 'silu_probe':
+                layer['silu_after_exact_gate'] += gate_exact and unequal > 0
+            elif inputs_exact and unequal:
+                layer[s + '_after_exact_inputs'] += 1
             rank, index = int(d['rank']), int(d['index'])
             width = 2048 if s=='down' else 512
             check(0 <= unequal <= 8*width and
@@ -43,7 +59,8 @@ def audit(path):
                 stats[s][k] = stats[s][k]+v if k=='unequal' else max(stats[s][k],v)
     check(actual==expected and len(q8)==1 and q8 <= {0,1}, 'incomplete stages or mixed Q8')
     check(stats['down']['unequal']==capture['profile']['unequal'], 'down disagrees with HX47O')
-    return dict(q8=q8.pop(), records=len(actual), stages=stats, first=first,
+    check(variants == {0} or (variants == {1} and q8 == {1}), 'invalid or mixed SiLU mode')
+    return dict(layers=layers, hvx_silu=variants.pop(), q8=q8.pop(), records=len(actual), stages=stats, first=first,
                 profile=capture['profile'], exact=first is None)
 
 

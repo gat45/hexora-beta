@@ -107,6 +107,7 @@ struct API {
         std::string options="-cl-std=CL1.2";
 #ifdef HX47_ENABLED
         if(profile && hx47::q8_oracle()) options+=" -DHX47_Q8=1";
+        if(profile && hx47::hvx_silu_probe()) options+=" -DHX47_HVX_SILU=1";
         if(profile && hx47::stages()) options+=" -DHX47_STAGES=1";
 #endif
         rc=clBuildProgram(prog,1,&dev,options.c_str(),nullptr,nullptr);
