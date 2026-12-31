@@ -267,14 +267,19 @@ async function callFetch(fetchImpl, url, init) {
 
 function parseArgs(raw) {
   try {
-    const obj = JSON.parse(raw || '{}');
+    const obj = raw && typeof raw === 'object' ? raw : JSON.parse(raw ?? '{}');
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
       return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
     }
   } catch {
-    // arguments non JSON : ignore
+    // arguments non JSON
   }
-  return {};
+  return null;
+}
+
+function nativeCall(id, name, raw) {
+  const args = parseArgs(raw);
+  return args ? { id, toolId: name, args } : { id, toolId: name, args: {}, invalidArgs: true };
 }
 
 /**
@@ -463,7 +468,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     nativeCalls = [...callsByIndex.entries()]
       .sort((a, b) => a[0] - b[0])
       .filter(([, c]) => c.name)
-      .map(([idx, c]) => ({ id: c.id || `call_${idx}`, toolId: c.name, args: parseArgs(c.arguments) }));
+      .map(([idx, c]) => nativeCall(c.id || `call_${idx}`, c.name, c.arguments));
   } else {
     const rawBody = JSON.stringify(body);
     let res = await callFetch(fetchImpl, endpointOf(provider), {
@@ -504,7 +509,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     if (Array.isArray(message.tool_calls)) {
       nativeCalls = message.tool_calls
         .filter((tc) => tc.function?.name)
-        .map((tc, i) => ({ id: tc.id || `call_${i}`, toolId: tc.function.name, args: parseArgs(tc.function.arguments) }));
+        .map((tc, i) => nativeCall(tc.id || `call_${i}`, tc.function.name, tc.function.arguments));
     }
   }
 
@@ -556,6 +561,12 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
       draft_steps: num(tm.draft_steps),
       draft_accepted: num(tm.draft_n_accepted),
       draft_rollbacks: num(tm.draft_rollback_rows),
+      draft_accounting_version: num(tm.draft_accounting_version),
+      draft_replay_rows: num(tm.draft_replay_rows),
+      draft_checkpoint_restores: num(tm.draft_checkpoint_restores),
+      draft_zero_steps: num(tm.draft_zero_steps),
+      draft_partial_steps: num(tm.draft_partial_steps),
+      draft_full_steps: num(tm.draft_full_steps),
       draft_verify_rows: num(tm.draft_verify_rows),
       draft_verify_rows_max: num(tm.draft_verify_rows_max),
       draft_step_ms: pos(tm.draft_step_ms_avg),

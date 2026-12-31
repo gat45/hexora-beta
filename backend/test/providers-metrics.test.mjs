@@ -114,3 +114,16 @@ test('HTTP /api/engines expose aussi Hexora Q40 (8081)', async () => {
     await new Promise((resolve) => harness.server.close(resolve));
   }
 });
+
+test('DFlash2 v2 conserve refus totaux, rejeux et restaurations dans le flux', async () => {
+  const timings = {draft_n:3,draft_n_accepted:0,draft_rollback_rows:3,draft_verify_rows:4,
+    draft_zero_steps:1,draft_partial_steps:0,draft_full_steps:0,draft_replay_rows:1,
+    draft_checkpoint_restores:1,draft_accounting_version:2};
+  const chunks = [`data: ${JSON.stringify({choices:[{delta:{content:'ok'}}],timings})}\n\n`, 'data: [DONE]\n\n'];
+  const r = await complete({baseUrl:'http://127.0.0.1:8080/v1',model:'test',stream:true},
+    [{role:'user',content:'test'}],[],()=>{},{fetchImpl:async()=>sseResponse(chunks)});
+  const m = r.metrics;
+  assert.deepEqual([m.draft_accounting_version,m.draft_accepted,m.draft_rollbacks,
+    m.draft_verify_rows,m.draft_zero_steps,m.draft_replay_rows,m.draft_checkpoint_restores],
+    [2,0,3,4,1,1,1]);
+});

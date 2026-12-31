@@ -618,31 +618,52 @@ object QwenEngineHost {
         }
     }
 
+    private fun <T> onNativeSerialized(timeoutMs: Long, fallback: T, block: () -> T): T {
+        return try {
+            val fut = executor.submit(java.util.concurrent.Callable<T> { block() })
+            fut.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            if (t is InterruptedException) Thread.currentThread().interrupt()
+            fallback
+        }
+    }
+
     /** Relevé structuré actualisé à la demande (sans secret) : stats MoE, perf, télémétrie API. */
     fun telemetry(): String {
-        val e = synchronized(lock) { engine }
-        val o = JSONObject()
-        o.put("engine_loaded", e != null)
-        o.put("vision_loaded", synchronized(lock) { visionLoadedGeneration == engineGeneration && engineGeneration >= 0 })
-        o.put("generation", generation)
-        o.put("debug_env_warnings", JSONArray(debugEnvWarnings))
-        o.put("stale_debug_props", JSONArray(staleDebugProps))
-        o.put("gpu", gpuStatusJson())
-        if (e == null) return o.toString()
-        o.put("moe_stats", runCatching { e.nativeMoeStats() }.getOrNull() ?: JSONObject.NULL)
-        o.put("perf_stats", runCatching { e.readPerformanceStatsNative()?.toList() }.getOrNull() ?: JSONObject.NULL)
-        o.put("api_telemetry", runCatching { e.getLocalApiTelemetryJsonNative() }.getOrNull() ?: JSONObject.NULL)
-        o.put("context_truncated", runCatching { e.wasContextTruncatedNative() }.getOrElse { JSONObject.NULL })
-        o.put("low_vmem", runCatching { e.nativeIsLowVmem() }.getOrElse { JSONObject.NULL })
-        return o.toString()
+        val fallback = JSONObject().put("engine_loaded", false).put("error", "telemetry occupée").toString()
+        return onNativeSerialized(3000L, fallback) {
+            val snap = synchronized(lock) { Triple(engine, engineGeneration, stopRequested) }
+            val e = snap.first
+            val gen = snap.second
+            val stopping = snap.third
+            val o = JSONObject()
+            o.put("engine_loaded", e != null && !stopping)
+            o.put("vision_loaded", synchronized(lock) { !stopping && visionLoadedGeneration == gen && gen >= 0 })
+            o.put("generation", gen)
+            o.put("debug_env_warnings", JSONArray(debugEnvWarnings))
+            o.put("stale_debug_props", JSONArray(staleDebugProps))
+            o.put("gpu", gpuStatusJson())
+            if (e != null && !stopping) {
+                o.put("moe_stats", runCatching { e.nativeMoeStats() }.getOrNull() ?: JSONObject.NULL)
+                o.put("perf_stats", runCatching { e.readPerformanceStatsNative()?.toList() }.getOrNull() ?: JSONObject.NULL)
+                o.put("api_telemetry", runCatching { e.getLocalApiTelemetryJsonNative() }.getOrNull() ?: JSONObject.NULL)
+                o.put("context_truncated", runCatching { e.wasContextTruncatedNative() }.getOrElse { JSONObject.NULL })
+                o.put("low_vmem", runCatching { e.nativeIsLowVmem() }.getOrElse { JSONObject.NULL })
+            }
+            o.toString()
+        }
     }
 
     fun resetTelemetry(): String {
-        val e = synchronized(lock) { engine } ?: return "moteur non chargé"
-        val errs = mutableListOf<String>()
-        try { e.resetPerformanceStatsNative() } catch (t: Throwable) { errs += "perf:${t.message}" }
-        try { e.resetLocalApiTelemetryNative() } catch (t: Throwable) { errs += "api:${t.message}" }
-        return if (errs.isEmpty()) "compteurs réinitialisés" else "erreurs: ${errs.joinToString("; ")}"
+        return onNativeSerialized(3000L, "erreur: télémétrie occupée") {
+            val e = synchronized(lock) { if (stopRequested) null else engine }
+            if (e == null) "moteur non chargé" else {
+                val errs = mutableListOf<String>()
+                try { e.resetPerformanceStatsNative() } catch (t: Throwable) { errs += "perf:${t.message}" }
+                try { e.resetLocalApiTelemetryNative() } catch (t: Throwable) { errs += "api:${t.message}" }
+                if (errs.isEmpty()) "compteurs réinitialisés" else "erreurs: ${errs.joinToString("; ")}"
+            }
+        }
     }
 
     /** Active la trace de routage MoE (JSONL par couche/expert) et/ou la sonde TOP8 (logcat HX40). */
@@ -850,20 +871,7 @@ object QwenEngineHost {
         val root = File(context.filesDir, MODEL_DIR)
         val model = File(root, "models/qwen4-les-hexagon.gguf")
         val experts = File(root, "experts-htp-tiled")
-        // Qwen4 : ne pas forcer runtime.json. Le cache prompt RAM (cache_ram_mib) et les
-        // checkpoints hybrides provoquent un blocage au 2e tour (prefill bloque, sante 503) ;
-        // le moteur officiel le desactive d'ailleurs par defaut sur Android.
-        // On supprime uniquement les fichiers crees par nos essais precedents.
-        val runtimeCfg = File(File(root, "models"), "runtime.json")
-        try {
-            val existing = if (runtimeCfg.exists()) runtimeCfg.readText() else ""
-            if (existing.contains("\"cache_slots\"") || existing.trim() == "{\"cache_ram_mib\":512}") {
-                runtimeCfg.delete()
-                Log.i(TAG, "runtime.json experimental supprime (retour aux defauts natifs)")
-            }
-        } catch (t: Throwable) {
-            Log.w(TAG, "nettoyage runtime.json impossible: ${t.message}")
-        }
+        // Configuration détenue par le lanceur. Ne jamais modifier les fichiers du modèle.
         // Comme l'app officielle : cacheDir racine pour que nativeSetCacheDir en deduise
         // <parent>/files = filesDir (config trace, q4-ops, etc.).
         val cacheDir = context.cacheDir.apply { mkdirs() }
@@ -1050,6 +1058,7 @@ object QwenEngineHost {
                     } else if (intentionalCancel && state.startsWith("prêt")) {
                         state = "arrêté"
                     }
+                    Unit
                 }
             }
         }

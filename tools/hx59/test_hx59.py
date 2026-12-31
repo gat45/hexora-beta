@@ -83,3 +83,23 @@ class Audit(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     trial(root,fork,True)
                 p.write_text(old)
+
+
+class RuntimeContract(unittest.TestCase):
+    def test_capacity_is_compiled(self):
+        from device_trial import check_slots
+        check_slots(160, 'HX47T1 7 160 1', True)
+        check_slots(80, 'HX59B arm=6 slots=80 gate_nr=1', False)
+        for text in ['', 'HX59B slots=32', 'HX59B slots=80\nHX59B slots=160']:
+            with self.assertRaises(ValueError):
+                check_slots(80, text, False)
+
+    def test_replay_accounting(self):
+        from cache_oracle import validate_accounting
+        t = dict(draft_n=4, draft_n_accepted=1, draft_rollback_rows=3,
+                 draft_verify_rows=6, draft_replay_rows=2, draft_checkpoint_restores=1,
+                 draft_steps=2, draft_zero_steps=1, draft_partial_steps=1, draft_full_steps=0)
+        validate_accounting(t)
+        for k in ('draft_verify_rows','draft_rollback_rows','draft_zero_steps'):
+            with self.assertRaises(ValueError):
+                validate_accounting({**t, k:0})
