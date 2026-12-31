@@ -140,6 +140,18 @@ Rapports historiques prioritaires à relire avant toute ligne de code :
   ne pas partager d'identifiants. Utile pour le contexte OEM/thermique/
   interfaces device (ex. `/dev/kgsl-3d0`, FastRPC/HAL) mais aucune valeur
   mesurée ne remplace une mesure CPH2747 actuelle.
+- **Outils d'observation à remettre à jour (Blood/profilers/oracles)** :
+  - Blood (`tools/blood_oracle`, Blood 0.0.28, oracle secondaire HX50) ne
+    connaît que HX47W/RT2/L/S/pager ; prévoir ses événements/invariants HX57
+    (split experts, provenance HTP/GPU/CPU, somme déterministe, garde de
+    marge, arrêts thermiques) avant toute campagne H1→H3.
+  - Profilers : réconcilier `profiler-v3` (`E:\memoirMd-main\rapports\profiler-v3-repo`,
+    `profiler_v3_complet_2026-09-19`, Inkling `RAPPORT_SOC_PROFILER`) avec les
+    traces HX54/HX53 ; garder une version auditée et non perturbante.
+  - Oracles : `d2_live_oracle.py`/`npu_full_monitor.py` et `cache_oracle.py`
+    à adapter au CPH2747 v81 (2 Prime + 6 Performance, DVFS/thermique,
+    UFS/LPDDR, sessions HTP) ; ne jamais lancer deux profilers/oracles pendant
+    une mesure P4.
 - **Règle générale** : tout code ou rapport historique **peut contenir des
   erreurs et des bugs** (exemples : builds cassés, variantes divergentes,
   benchmarks non reproductibles, buffers/src mal bornés, résultats d'un autre
