@@ -1236,7 +1236,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     common_speculative_adaptive_len_config          adapt_len_cfg;
     common_speculative_adaptive_len_stats           adapt_len_stats;
 
-    // MoE I/O-aware online adaptive speculative depth controller (LLAMA_SPEC_IO_ADAPTIVE, default ON for MoE)
+    // MoE I/O-aware online adaptive speculative depth controller (LLAMA_SPEC_IO_ADAPTIVE, default OFF; set 1 to opt in)
     common_speculative_io_adaptive_config              io_adapt_cfg;
     std::vector<common_speculative_io_adaptive_state>  io_adapt_state;
     std::vector<int64_t>                               io_step_start_us;
@@ -3780,8 +3780,8 @@ struct common_speculative_impl_draft_dspine : public common_speculative_impl {
             st.gdn_bnd_38.assign((size_t) 3 * n_embd, 0.0f);
         }
 
-        // Configure MoE I/O-aware adaptive depth controller (default ON matching draft-dflash;
-        // LLAMA_DSPINE_IO_ADAPTIVE overrides LLAMA_SPEC_IO_ADAPTIVE when explicitly set).
+        // Configure MoE I/O-aware adaptive depth controller (default OFF for deterministic width;
+        // LLAMA_SPEC_IO_ADAPTIVE=1 or LLAMA_DSPINE_IO_ADAPTIVE=1 opts in explicitly).
         adapt_cfg.enabled     = false;
         adapt_cfg.n_max_cap   = std::max<int32_t>(1, this->params.n_max);
         adapt_cfg.n_base      = adapt_cfg.n_max_cap;
@@ -5480,6 +5480,10 @@ common_speculative_adaptive_len_config common_speculative_resolve_adaptive_len_c
 
 common_speculative_io_adaptive_config common_speculative_resolve_io_adaptive_config() {
     common_speculative_io_adaptive_config cfg{};
+    // HX54: the timing-dependent io-adaptive plan is OFF by default so the
+    // speculative width (and thus the numeric batch width) is deterministic
+    // for a fixed prompt. Set LLAMA_SPEC_IO_ADAPTIVE=1 to opt in explicitly.
+    cfg.enabled = false;
     return common_speculative_io_adaptive_apply_env(cfg);
 }
 

@@ -550,12 +550,12 @@ inline common_speculative_adaptive_len_decision common_speculative_adaptive_len_
 //   - 100% mathematically lossless: only adjusts draft depth k; never prunes
 //     experts or alters target verification / sampling.
 //   - Zero heap allocations, < 1 us per step, no-op when MoE telemetry is absent.
-//   - Controlled via LLAMA_SPEC_IO_ADAPTIVE (default ON = 1; set 0 for A/B OFF).
+//   - Controlled via LLAMA_SPEC_IO_ADAPTIVE (engine resolver default OFF; set 1 to opt in).
 
 static constexpr int32_t COMMON_SPEC_IO_ADAPTIVE_MAX_K = 16;
 
 struct common_speculative_io_adaptive_config {
-    bool    enabled              = true;   // LLAMA_SPEC_IO_ADAPTIVE (default ON for MoE decode)
+    bool    enabled              = true;   // struct default for direct tests; resolver starts OFF
     bool    win_cap_enabled      = true;   // LLAMA_SPEC_IO_ADAPTIVE_WIN_CAP (hard cap <= window_max_rows-1)
     int32_t win_cap_max_window   = 112;    // only engage window-cap throttling when W < 112 (4-6 GB low-RAM guard)
     int32_t min_draft            = 1;      // LLAMA_SPEC_IO_ADAPTIVE_MIN (floor when window_max_rows >= 2)

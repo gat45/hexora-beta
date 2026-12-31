@@ -1168,7 +1168,7 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
     bool has_cfg_spec_ddtree = false;
     bool cfg_spec_ddtree = false;
     bool has_cfg_spec_io_adaptive = false;
-    bool cfg_spec_io_adaptive = true;
+    bool cfg_spec_io_adaptive = false;
     int  cfg_spec_io_adaptive_min = -1;
     int cfg_spec_ddtree_rows = -1;
     float cfg_spec_ddtree_temp = -1.0f;
