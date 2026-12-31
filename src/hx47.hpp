@@ -1,4 +1,5 @@
 #pragma once
+#include "hx52.hpp"
 #include <array>
 #include <utility>
 #include <cmath>
@@ -112,6 +113,7 @@ struct Work{
     // Experimental CPU+HTP mode: caller holds resident pointers, no file/pread.
     unsigned cpu_n=0;
     std::array<std::array<const unsigned char*,3>,2> cpu{};
+    std::vector<unsigned char> hx52_tiles;
     void validate()const{
         require(hidden&&!(hidden%32)&&x.size()%32==0&&
             uint64_t(hidden)*x.size()==1048576,"layout");
@@ -402,6 +404,7 @@ struct Flight{
 };
 // One future per graph epoch. Two consecutive GPU pairs share the same slab.
 struct BatchFlight {
+    hx52::Router router;
     std::mutex lock;
     std::shared_ptr<Device> device;
     uint64_t epoch=0;
