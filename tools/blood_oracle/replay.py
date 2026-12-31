@@ -108,7 +108,7 @@ class Replay:
         need(layers or case not in ('C3','C4','C5','C6'), 'missing shared evidence')
         return sorted(layers), sorted(exposed)
 
-    def prompt(self, base, case=None):
+    def prompt(self, base, case=None, *, no_proposals=False):
         rt, lookup, snap, hx = {}, {}, {}, {}
         for line in base.with_suffix('.txt').read_text().splitlines():
             p = line.split()
@@ -163,16 +163,21 @@ class Replay:
         need(r['generation_settings']['speculative.types']=='draft-dflash'
              and r['stop'] and not r['truncated'] and r['stop_type']=='limit'
              and all(type(x) is int and x>=0 for x in r['tokens']), 'invalid final response')
-        self.emit(f'{base.name} DFlash', 2, len(r['tokens']), r['tokens_predicted'],
-                  t['predicted_n'], *[t['draft_'+f] for f in ('n','verify_rows','n_accepted',
-                  'steps','zero_steps','partial_steps','full_steps','rollback_rows',
-                  'verify_rows_max')], *sorted(widths))
+        if no_proposals:
+            need(not widths and len(r['tokens'])==r['tokens_predicted']==t['predicted_n']==32
+                 and not any(t.get('draft_'+k,0) for k in ('n','steps','verify_rows','n_accepted',
+                 'zero_steps','partial_steps','full_steps','rollback_rows')), 'unexpected proposals')
+        else:
+            self.emit(f'{base.name} DFlash', 2, len(r['tokens']), r['tokens_predicted'],
+                      t['predicted_n'], *[t['draft_'+f] for f in ('n','verify_rows','n_accepted',
+                      'steps','zero_steps','partial_steps','full_steps','rollback_rows',
+                      'verify_rows_max')], *sorted(widths))
         ops, evictions = self.pager(base.with_suffix('.pagerlog'))
         layers, exposed = self.protection(base.parent/'qwen.log', case) if case else ([],[])
         return dict(prompt=base.name, epochs=len(epochs), windows=len(keys),
                     misses=sum(int(x['miss']) for x in hx.values()), verify=len(widths),
-                    tokens=len(r['tokens']), rollback_rows=t['draft_rollback_rows'],
-                    zero_steps=t['draft_zero_steps'], pager_ops=ops, evict_events=evictions,
+                    tokens=len(r['tokens']), rollback_rows=t.get('draft_rollback_rows',0),
+                    zero_steps=t.get('draft_zero_steps',0), pager_ops=ops, evict_events=evictions,
                     shared_layers=layers, eligible_delta_layers=exposed)
 
 
