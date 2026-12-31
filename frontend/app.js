@@ -650,6 +650,35 @@ function fileToResizedDataUrl(file, maxDim = 768, quality = 0.85) {
 }
 
 // ---------- historique ----------
+function renderPlanCard(session) {
+  const plan = session.task?.plan || [];
+  if (!plan.length) return;
+  const icons = { done: '✅', running: '⏳', failed: '❌', skipped: '⏭', pending: '○' };
+  const card = document.createElement('div');
+  card.className = 'card plan-card';
+  card.innerHTML = `
+    <div class="title-row">
+      <div class="title">Plan de la tâche</div>
+      <button type="button" class="pin-btn" data-act="edit-plan">Modifier</button>
+    </div>
+    <ol class="plan-steps">${plan.map((p) => `<li class="plan-step ${escapeHtml(p.status || 'pending')}">${icons[p.status] || '○'} ${escapeHtml(p.title)}${p.note ? ` <span class="muted">— ${escapeHtml(p.note)}</span>` : ''}</li>`).join('')}</ol>
+    ${session.task?.planNote ? `<div class="muted">Replan : ${escapeHtml(session.task.planNote)}</div>` : ''}`;
+  card.querySelector('[data-act="edit-plan"]').onclick = async () => {
+    const current = plan.map((p) => `${p.title} [${p.status || 'pending'}]`).join('\n');
+    const edited = prompt('Plan (une étape par ligne, suffixe [pending|running|done|failed] optionnel) :', current);
+    if (edited == null) return;
+    const steps = edited.split(/\r?\n/).map((line) => {
+      const m = line.match(/^(.*?)\s*\[(pending|running|done|failed|skipped)\]\s*$/i);
+      return m ? { title: m[1].trim(), status: m[2].toLowerCase() } : { title: line.trim(), status: 'pending' };
+    }).filter((s) => s.title);
+    try {
+      await api(`/api/sessions/${state.sessionId}/plan`, { method: 'POST', body: JSON.stringify({ steps, note: 'Plan modifié manuellement' }) });
+      await refreshSession();
+    } catch (e) { alert(e.message); }
+  };
+  messagesEl.appendChild(card);
+}
+
 function renderSessionMessages(session) {
   messagesEl.innerHTML = '';
   live = null;
@@ -672,6 +701,8 @@ function renderSessionMessages(session) {
     if (m.role === 'user') lastUser = i;
     if (m.role === 'assistant' && m.content) lastAssistant = i;
   });
+  const plan = session.task?.plan;
+  if (Array.isArray(plan) && plan.length) renderPlanCard(session);
   list.forEach((m, i) => {
     if (m.role === 'user') addUserBubble(messageText(m.content), i, i === lastUser, Array.isArray(m.content) && m.content.some((c) => c?.type === 'image_url'));
     else if (m.role === 'assistant' && m.content) addAssistantBubble(m.content, { canRegenerate: i === lastAssistant && !session.pending, metrics: m.metrics || null });
@@ -1492,11 +1523,12 @@ async function loadAutomations() {
     const next = a.nextRunAt ? new Date(a.nextRunAt).toLocaleString('fr-FR') : '-';
     const last = a.lastRunAt ? new Date(a.lastRunAt).toLocaleString('fr-FR') : 'jamais';
     const pending = a.pendingApproval;
+    const stateLabel = { running: 'en cours', waiting_user: 'attente toi', error: 'erreur', idle: 'prête' }[a.state] || a.state || 'idle';
     card.innerHTML = `
       <div class="grow">
-        <div class="title">${escapeHtml(a.name)} <span class="${a.enabled ? 'badge-ok' : 'muted'}">${a.enabled ? 'active' : 'en pause'}</span></div>
+        <div class="title">${escapeHtml(a.name)} <span class="${a.enabled ? 'badge-ok' : 'muted'}">${a.enabled ? 'active' : 'en pause'}</span> <span class="pill ${a.state === 'error' ? 'err' : (a.state === 'waiting_user' ? '' : 'ok')}">${escapeHtml(stateLabel)}</span></div>
         <div class="desc">${escapeHtml(a.prompt)}</div>
-        <div class="meta">toutes les ${a.intervalMinutes} min · moteur ${escapeHtml(a.provider)} · validation ${a.requireApproval !== false ? 'requise' : 'auto'} · dernier: ${last} · prochain: ${a.enabled ? next : '-'}</div>
+        <div class="meta">toutes les ${a.intervalMinutes} min · moteur ${escapeHtml(a.provider)} · validation ${a.requireApproval !== false ? 'requise' : 'auto'}${a.silent ? ' · silencieux' : ''} · dernier: ${last} · prochain: ${a.enabled ? next : '-'}</div>
         ${pending ? `<div class="summary"><b>Validation requise</b> — demandé ${new Date(pending.requestedAt).toLocaleString('fr-FR')}
           <div class="row"><button class="btn primary" data-act="approve">Valider</button><button class="btn ghost" data-act="refuse">Refuser</button></div></div>` : ''}
         ${a.lastResult ? `<div class="summary">Dernier resultat : ${escapeHtml(a.lastResult)}</div>` : ''}
@@ -2010,11 +2042,13 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
     const intervalMinutes = Number($('#auto-interval').value) || 60;
     const provider = $('#auto-provider').value || state.provider;
     const requireApproval = $('#auto-approval') ? $('#auto-approval').checked : true;
+    const silent = $('#auto-silent') ? $('#auto-silent').checked : false;
     if (!name || !prompt) return;
     try {
-      await api('/api/automations', { method: 'POST', body: JSON.stringify({ name, prompt, intervalMinutes, provider, requireApproval }) });
+      await api('/api/automations', { method: 'POST', body: JSON.stringify({ name, prompt, intervalMinutes, provider, requireApproval, silent }) });
       $('#auto-name').value = '';
       $('#auto-prompt').value = '';
+      if ($('#auto-silent')) $('#auto-silent').checked = false;
       await loadAutomations();
     } catch (e) { alert(e.message); }
   };

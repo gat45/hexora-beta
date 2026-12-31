@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { complete as defaultComplete, loadProviders } from './providers.mjs';
 import { searchMemory } from './memory.mjs';
+import { toolActionClass } from './tools.mjs';
 import { searchRag } from './rag.mjs';
 import { researchWeb } from './web.mjs';
 
@@ -12,6 +13,7 @@ const PROCESS_START = Date.now();
 const MAX_MEMORY_CHARS = 2500;
 const MAX_RAG_CHARS = 2500;
 const MAX_WEB_CHARS = 6000;
+const UI_VERIFY_IDS = new Set(['android_tap', 'android_double_tap', 'android_longpress', 'android_swipe', 'android_input', 'android_key', 'android_back', 'android_home', 'android_recents', 'android_launch', 'android_open_url', 'android_clear_text', 'android_set_text']);
 const MODES = ['LOCAL', 'INTERNET', 'AUTO'];
 // Indices du routeur hybride (assistant_hybride_op15 / ModeRouter.kt) : en AUTO, le web n'est declenche
 // que sur indice explicite ; en LOCAL aucun outil web n'est propose.
@@ -147,6 +149,7 @@ export class Agent {
         'Tu es Hexora Harness, agent Android autonome. Tu reponds en francais, concis. ' +
         'Utilise les outils disponibles pour agir sur le telephone ou la memoire. ' +
         'Pour la memoire documentaire locale, utilise rag_search (et rag_index pour mettre a jour l index) et cite les sources. ' +
+        'Pour une tache multi-etapes, cree un plan explicite avec plan_update (etapes ordonnees) puis mets a jour chaque etape; en cas d echec d outil, replanifie avec plan_update. ' +
         'Avant de taper ou saisir, lis l\'ecran avec android_ui ; apres chaque action, verifie le resultat avec android_ui. ' +
         'Consulte app_card pour le package de l\'application en cours et tool_docs pour le detail d\'un outil. ' +
         'Outils root_* : commandes uid 0 sur le telephone via su, a utiliser uniquement quand la demande l exige (confirmation requise). ' +
@@ -181,6 +184,14 @@ export class Agent {
           });
         }
       } catch { /* index illisible : ne bloque pas l agent */ }
+    }
+    const plan = Array.isArray(session.task?.plan) ? session.task.plan : [];
+    if (plan.length) {
+      messages.push({
+        role: 'system',
+        content: 'Plan explicite stocke (source de verite, a suivre et mettre a jour via plan_update) :\n' +
+          plan.map((p, i) => `${i + 1}. [${p.status || 'pending'}] ${p.title}`).join('\n'),
+      });
     }
     // Sources web collectees pour le dernier message utilisateur (mode INTERNET / AUTO) :
     // ajoutees uniquement au contexte envoye au modele, jamais au texte affiche dans l'historique.
@@ -359,11 +370,39 @@ export class Agent {
   /** Journal de tache persistant : chaque action a une cle, un statut et une preuve de resultat. */
   ensureTask(session) {
     if (!session.task || typeof session.task !== 'object') {
-      session.task = { id: `task_${session.id}`, revision: 0, status: 'active', createdAt: Date.now(), steps: [] };
+      session.task = { id: `task_${session.id}`, revision: 0, status: 'active', createdAt: Date.now(), steps: [], plan: [] };
     }
     if (!Array.isArray(session.task.steps)) session.task.steps = [];
     if (!Array.isArray(session.task.trace)) session.task.trace = [];
+    if (!Array.isArray(session.task.plan)) session.task.plan = [];
     return session.task;
+  }
+
+  /** Plan-and-execute : etapes ordonnees normalisees, stockees hors prompt dans task.plan. */
+  setPlan(session, input, note = '') {
+    const task = this.ensureTask(session);
+    let list = [];
+    if (Array.isArray(input)) list = input;
+    else {
+      const raw = String(input ?? '').trim();
+      if (!raw) list = [];
+      else if (raw.startsWith('[')) {
+        try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) list = parsed; } catch { list = raw.split(/\r?\n/); }
+      } else list = raw.split(/\r?\n/);
+    }
+    const oldByTitle = new Map((task.plan || []).map((p) => [String(p.title || ''), p]));
+    const valid = new Set(['pending', 'running', 'done', 'failed', 'skipped']);
+    task.plan = list.map((item, i) => {
+      const src = typeof item === 'string' ? { title: item } : (item && typeof item === 'object' ? item : { title: String(item ?? '') });
+      const title = String(src.title ?? src.text ?? src.step ?? '').trim().slice(0, 300);
+      const prev = oldByTitle.get(title);
+      let status = String(src.status || prev?.status || 'pending').toLowerCase();
+      if (!valid.has(status)) status = 'pending';
+      return { id: String(src.id || prev?.id || `p${i + 1}`), title, status, note: String(src.note ?? prev?.note ?? '').slice(0, 300) };
+    }).filter((p) => p.title);
+    task.planNote = String(note || '').slice(0, 300);
+    task.planUpdatedAt = Date.now();
+    return task.plan;
   }
 
   addTrace(session, event) {
@@ -504,6 +543,11 @@ export class Agent {
 
   isEffectful(call) {
     const tool = this.tools.get(call.toolId);
+    if (tool) {
+      const cls = toolActionClass(tool);
+      if (cls === 'read' || cls === 'draft') return false;
+      if (cls === 'act_consequential') return true;
+    }
     if (tool?.confirm) return true;
     if (tool?.readOnly === true) return false;
     if (tool?.readOnly === false) return true;
@@ -552,6 +596,13 @@ export class Agent {
         sessionId: session.id,
         taskId: task.id,
         idempotencyKey: key,
+        getPlan: () => this.ensureTask(session).plan || [],
+        updatePlan: async (steps, note) => {
+          const plan = this.setPlan(session, steps, note);
+          this.addTrace(session, { type: 'plan_update', steps: plan.length, note: String(note || '').slice(0, 120) });
+          this.save(session);
+          return JSON.stringify({ ok: true, plan });
+        },
         complete: async (messages) => {
           const r = await this.completeImpl(provider, messages, [], () => {}, {});
           return r.content || '';
@@ -570,6 +621,21 @@ export class Agent {
     step.text = String(result?.text ?? '').slice(0, 4000);
     step.durationMs = result?.durationMs || 0;
     step.finishedAt = Date.now();
+    // Verification post-action obligatoire pour les actions UI : relecture de l'ecran/arbre.
+    if (result?.ok && effectful && UI_VERIFY_IDS.has(call.toolId)) {
+      try {
+        const v = await this.tools.execute('android_ui', {}, { internal: true, sessionId: session.id });
+        const verification = { ok: Boolean(v.ok), at: Date.now(), summary: String(v.text || '').slice(0, 300) };
+        result.verification = verification;
+        step.verified = verification.ok;
+        step.afterUi = verification.summary;
+        this.addTrace(session, { type: 'verify', toolId: call.toolId, ok: verification.ok });
+        if (!verification.ok) result.text = `${result.text}\n[verification UI indisponible : ${verification.summary.slice(0, 160)}]`;
+      } catch (e) {
+        step.verified = false;
+        result.verification = { ok: false, error: String(e?.message || e) };
+      }
+    }
     // Empreinte de cible/arguments conservee avec la preuve (aide la verification apres reprise).
     if (!step.targetFingerprint) step.targetFingerprint = stableStringify(call.args || {}).slice(0, 300);
     if (result?.text) {
@@ -654,8 +720,38 @@ export class Agent {
 
   async processCalls(session, calls, emit, provider) {
     let anyFailed = false;
-    for (let i = 0; i < calls.length; i++) {
-      const call = calls[i];
+    const isReadCall = (c) => {
+      const t = this.tools.get(c?.toolId);
+      return Boolean(t && !t.confirm && toolActionClass(t) === 'read');
+    };
+    let i = 0;
+    while (i < calls.length) {
+      // Lectures independantes consecutives : executees en parallele (ordre des resultats conserve).
+      if (isReadCall(calls[i])) {
+        let j = i;
+        while (j < calls.length && isReadCall(calls[j])) j++;
+        const batch = calls.slice(i, j);
+        if (batch.length > 1) {
+          for (const c of batch) emit({ type: 'tool_start', id: c.id, toolId: c.toolId, args: c.args });
+          const started = Date.now();
+          const results = await Promise.all(batch.map(async (c) => {
+            try { return await this.executeWithLedger(session, c, provider); }
+            catch (e) { return { ok: false, text: String(e?.message || e), durationMs: Date.now() - started }; }
+          }));
+          for (let k = 0; k < batch.length; k++) {
+            const c = batch[k];
+            const result = results[k];
+            this.addTrace(session, { type: 'tool', toolId: c.toolId, ok: Boolean(result.ok), durationMs: result.durationMs || 0, parallel: true });
+            if (!result.ok) anyFailed = true;
+            session.messages.push({ role: 'tool', tool_call_id: c.id, content: result.ok ? result.text : `ERREUR: ${result.text}` });
+            emit({ type: 'tool_end', id: c.id, toolId: c.toolId, ok: result.ok, text: result.text, durationMs: result.durationMs, reused: Boolean(result.reused), uncertain: Boolean(result.uncertain) });
+          }
+          this.save(session);
+          i = j;
+          continue;
+        }
+      }
+      const call = calls[i++];
       const tool = this.tools.get(call.toolId);
       emit({ type: 'tool_start', id: call.id, toolId: call.toolId, args: call.args });
       if (tool?.confirm) {
@@ -680,7 +776,7 @@ export class Agent {
         step.targetFingerprint = stableStringify(call.args || {}).slice(0, 300);
         session.pending = {
           call,
-          remaining: calls.slice(i + 1),
+          remaining: calls.slice(i),
           description: this.tools.describe(call.toolId, call.args),
           expiresAt: Date.now() + PENDING_TTL_MS,
           taskId: task.id,
@@ -723,6 +819,7 @@ export class Agent {
     let lastToolRetries = 0;
     let truncationRetries = 0;
     let truncationNote = '';
+    let replanNote = '';
     let transientRetries = 0;
     const transientError = (msg) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|temporar|HTTP 503|HTTP 502|Moteur injoignable|fetch failed|socket|network/i.test(String(msg || ''));
     for (let step = 0; step < this.maxSteps; step++) {
@@ -748,6 +845,7 @@ export class Agent {
       const tools = activeMode === 'LOCAL' ? rawTools.filter((t) => !WEB_TOOL_IDS.has(t.id)) : rawTools;
       const messages = this.buildMessages(session);
       if (truncationNote) messages.push({ role: 'system', content: truncationNote });
+      if (replanNote) messages.push({ role: 'system', content: replanNote });
       let streamed = '';
       let result;
       const modelStarted = Date.now();
@@ -786,6 +884,7 @@ export class Agent {
         return;
       }
       transientRetries = 0;
+      replanNote = '';
       const truncated = result?.truncated === true || result?.finishReason === 'length' || result?.finishReason === 'max_tokens';
       if (truncated) {
         if (truncationRetries < MAX_TRUNCATED_RETRIES) {
@@ -850,6 +949,9 @@ export class Agent {
         this.save(session);
         if (pc.state === 'paused') return;
         lastToolFailed = pc.anyFailed;
+        replanNote = pc.anyFailed
+          ? 'Un outil a echoue. Mets a jour le plan explicite avec plan_update (statut failed + etapes de replanification) avant de continuer.'
+          : '';
         continue;
       }
       const text = result.content || streamed || 'Reponse vide';

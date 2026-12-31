@@ -111,6 +111,27 @@ function normalizeToolkitArgs(schema, args) {
 }
 
 /**
+ * Classification 2026 des actions : read | draft | act_reversible | act_consequential.
+ * - read : observation sans effet (lecture ecran, statut, recherche, diagnostic)
+ * - draft : brouillon/etat local reversible (note, memoire, plan, RAG)
+ * - act_reversible : action sur l'appareil reversible (tap, lancement, reglages doux)
+ * - act_consequential : confirmation utilisateur obligatoire (root, suppression, envoi, achat...)
+ */
+export function toolActionClass(tool) {
+  if (!tool) return 'act_reversible';
+  if (tool.actionClass && ['read', 'draft', 'act_reversible', 'act_consequential'].includes(tool.actionClass)) return tool.actionClass;
+  if (tool.confirm) return 'act_consequential';
+  if (tool.readOnly === true) return 'read';
+  const kindsRead = new Set(['diagnostic', 'web', 'forensics', 'device-read', 'aicore', 'aiunit', 'mcp']);
+  if (kindsRead.has(tool.kind)) return 'read';
+  const id = String(tool.id || '');
+  if (/^(list_|web_|get_|root_status|root_hardware|root_files|shared_models|models_catalog|android_ui|android_screenshot|android_apps|android_foreground|android_info|android_device_info|android_battery|android_hardware|android_logcat|thermal_probe|mem_sample|hardware_full|logs_full|oem_status|oem_security_audit|aicore_status|aicore_trials|aiunit_status|rag_search|rag_status|memory_search|memory_history|evidence_search|mission_status|note_list|plan_get|tool_docs)/.test(id)) return 'read';
+  if (['memory', 'note', 'plan', 'text', 'rag'].includes(tool.kind)) return 'draft';
+  if (/^(memory_add|note_add|plan_update|rag_index|automation_)/.test(id)) return 'draft';
+  return 'act_reversible';
+}
+
+/**
  * Registre d'outils : chaque outil declare description, parametres, confirmation requise,
  * type, disponibilite reelle et execution. Persiste l'activation et le journal.
  */
@@ -179,11 +200,20 @@ export class ToolRegistry {
   }
 
   async connectMcpServer(server) {
+    // MCP 2026-07-28 : stateless d'abord (tools/list direct, sans initialize ni session).
     server.sessionId = '';
+    try {
+      const direct = await this.mcpRpc(server, 'tools/list', {});
+      if (Array.isArray(direct?.tools)) return direct.tools;
+    } catch (e) {
+      // Serveurs plus anciens : repli sur le handshake initialize classique.
+      const retryable = !e.status || [400, 404, 405, 406].includes(e.status) || /initialize|session|protocol/i.test(e.message || '');
+      if (!retryable) throw e;
+    }
     await this.mcpRpc(server, 'initialize', {
-      protocolVersion: '2025-06-18',
+      protocolVersion: '2026-07-28',
       capabilities: {},
-      clientInfo: { name: 'hexora-harness', version: '1.0.0' },
+      clientInfo: { name: 'hexora-harness', version: '1.1.0' },
     });
     await this.mcpRpc(server, 'notifications/initialized', {}, { notification: true }).catch(() => {});
     const list = await this.mcpRpc(server, 'tools/list', {});
@@ -234,11 +264,17 @@ export class ToolRegistry {
             // apres une erreur d'outil ou un delai depasse executerait l'action deux fois.
             if (e.status !== 404 && e.status !== 400) throw e;
             const fresh = { ...cur, sessionId: '' };
-            await this.mcpRpc(fresh, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'hexora-harness', version: '1.0.0' } });
-            await this.mcpRpc(fresh, 'notifications/initialized', {}, { notification: true }).catch(() => {});
-            const all = this.mcpConfig().map((s) => (s.id === server.id ? { ...s, sessionId: fresh.sessionId } : s));
-            this.store.write('mcp_servers', all);
-            return await this.invokeMcp(fresh, t.name, args || {});
+            // Repli stateless : tools/call direct sans session ; si le serveur exige initialize, handshake puis retry.
+            try {
+              return await this.invokeMcp(fresh, t.name, args || {});
+            } catch (e2) {
+              if (e2.status !== 404 && e2.status !== 400) throw e2;
+              await this.mcpRpc(fresh, 'initialize', { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'hexora-harness', version: '1.1.0' } });
+              await this.mcpRpc(fresh, 'notifications/initialized', {}, { notification: true }).catch(() => {});
+              const all = this.mcpConfig().map((s) => (s.id === server.id ? { ...s, sessionId: fresh.sessionId } : s));
+              this.store.write('mcp_servers', all);
+              return await this.invokeMcp(fresh, t.name, args || {});
+            }
           }
         },
       });
@@ -445,6 +481,7 @@ export class ToolRegistry {
         id: tool.id,
         description: tool.description,
         kind: tool.kind,
+        actionClass: toolActionClass(tool),
         confirm: Boolean(tool.confirm),
         params: tool.params || {},
         enabled: !disabled.has(tool.id),
@@ -547,6 +584,35 @@ export class ToolRegistry {
 
   registerBuiltins() {
     const adbAvail = () => this.adb.available();
+
+    this.register({
+      id: 'plan_update',
+      description: 'Met a jour le plan explicite stocke de la tache (plan-and-execute) : liste ordonnee d etapes avec statut. Replanifie apres un echec.',
+      kind: 'plan',
+      actionClass: 'draft',
+      confirm: false,
+      params: {
+        steps: { type: 'string', required: true, description: 'JSON array [{title,status}] ou une etape par ligne (statut pending|running|done|failed)' },
+        note: { type: 'string', description: 'Note de replanification optionnelle' },
+      },
+      execute: async ({ steps, note }, ctx = {}) => {
+        if (typeof ctx.updatePlan !== 'function') throw new Error('plan indisponible hors session agent');
+        const out = await ctx.updatePlan(steps, note || '');
+        return out;
+      },
+    });
+    this.register({
+      id: 'plan_get',
+      description: 'Relit le plan explicite stocke de la tache courante.',
+      kind: 'plan',
+      actionClass: 'read',
+      confirm: false,
+      params: {},
+      execute: async (args, ctx = {}) => {
+        if (typeof ctx.getPlan !== 'function') return '{}';
+        return JSON.stringify(ctx.getPlan(), null, 2);
+      },
+    });
 
     this.register({
       id: 'memory_add',

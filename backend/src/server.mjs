@@ -126,7 +126,7 @@ export function createHarness(options = {}) {
           const supplied = auth.startsWith('Bearer ') ? auth.slice(7).trim() : (url.searchParams.get('token') || '');
           if (supplied !== token) return sendJson(res, 401, { error: 'token requis' });
         }
-        if (method === 'GET') return sendJson(res, 200, { name: 'hexora-harness', mcp: 'streamable-http', endpoint: '/mcp', protocol: 'JSON-RPC 2.0' });
+        if (method === 'GET') return sendJson(res, 200, { name: 'hexora-harness', mcp: 'streamable-http', stateless: true, endpoint: '/mcp', protocol: 'JSON-RPC 2.0', spec: '2026-07-28' });
         if (method !== 'POST') return sendJson(res, 405, { error: 'POST JSON-RPC attendu' });
         return await handleMcp(req, res, { tools });
       }
@@ -455,8 +455,19 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     const body = await readJson(req);
     return sseRun((emit, signal) => agent.confirm(body.sessionId, body.approve === true, emit, { signal }));
   }
+  // Plan-and-execute : edition/replanification du plan stocke hors prompt.
+  const planMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/plan$/);
+  if (method === 'POST' && planMatch) {
+    const body = await readJson(req);
+    const s = agent.getSession(planMatch[1]);
+    if (!s) return sendJson(res, 404, { error: 'session introuvable' });
+    const plan = agent.setPlan(s, body.steps ?? body.plan ?? body.text ?? [], body.note || '');
+    agent.addTrace(s, { type: 'plan_update', steps: plan.length, source: 'ui' });
+    agent.save(s);
+    return sendJson(res, 200, { ok: true, plan });
+  }
 
-  // --- automatisations / routines ---
+  // --- missions / automatisations / routines ---
   if (method === 'GET' && pathname === '/api/automations') {
     return sendJson(res, 200, store.read('automations', []));
   }
@@ -475,11 +486,16 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       intervalMinutes,
       enabled: body.enabled !== false,
       requireApproval: body.requireApproval !== false,
+      silent: body.silent === true,
+      notify: body.notify !== false,
+      state: 'idle',
       pendingApproval: null,
       createdAt: Date.now(),
       nextRunAt: Date.now() + intervalMinutes * 60000,
       lastRunAt: null,
       lastResult: '',
+      lastStatus: '',
+      lastError: '',
     };
     list.push(rec);
     store.write('automations', list);
@@ -523,6 +539,8 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     if (body.intervalMinutes !== undefined) a.intervalMinutes = Math.max(1, Number(body.intervalMinutes) || a.intervalMinutes);
     if (body.provider !== undefined && loadProviders(store)[body.provider]) a.provider = body.provider;
     if (body.requireApproval !== undefined) a.requireApproval = Boolean(body.requireApproval);
+    if (body.silent !== undefined) a.silent = Boolean(body.silent);
+    if (body.notify !== undefined) a.notify = Boolean(body.notify);
     if (body.runNow) {
       a.nextRunAt = 0;
     }
@@ -842,18 +860,35 @@ async function handleMcp(req, res, { tools }) {
   }
   if (method === 'initialize') {
     return ok({
-      protocolVersion: body.params?.protocolVersion || '2025-06-18',
-      capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: 'hexora-harness', version: '1.0.0' },
+      // Stateless Streamable HTTP (MCP 2026-07-28) : aucun Mcp-Session-Id requis, handshake optionnel.
+      protocolVersion: body.params?.protocolVersion || '2026-07-28',
+      capabilities: { tools: { listChanged: false }, resources: {}, prompts: {} },
+      serverInfo: { name: 'hexora-harness', version: '1.1.0' },
     });
   }
   if (method === 'ping') return ok({});
+  if (method === 'resources/list') return ok({ resources: [] });
+  if (method === 'prompts/list') {
+    return ok({ prompts: [
+      { name: 'lire_ecran', description: 'Lire l ecran Android et resumer ce qui est affiche' },
+      { name: 'resume_mission', description: 'Resumer l etat d une mission/automatisation' },
+    ] });
+  }
   if (method === 'tools/list') {
     const list = await tools.list();
+    const params = body.params && typeof body.params === 'object' ? body.params : {};
+    const q = String(params.query || '').trim().toLowerCase();
+    const rawLimit = Number(params.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(1, Math.min(200, Math.floor(rawLimit))) : null;
+    const offset = Math.max(0, Number(params.cursor) || 0);
+    const filtered = list.filter((t) => t.enabled && t.available).filter((t) => !q || `${t.id} ${t.description || ''}`.toLowerCase().includes(q));
+    const page = limit ? filtered.slice(offset, offset + limit) : filtered.slice(offset);
+    const next = limit && offset + limit < filtered.length ? String(offset + limit) : null;
     return ok({
-      tools: list.filter((t) => t.enabled && t.available).map((t) => ({
+      tools: page.map((t) => ({
         name: t.id,
         description: t.description + (t.confirm ? ' [action sensible : confirmation utilisateur requise dans l app, non executable via MCP]' : ''),
+        annotations: { readOnlyHint: t.actionClass === 'read', destructiveHint: t.confirm === true },
         inputSchema: {
           type: 'object',
           properties: Object.fromEntries(
@@ -862,6 +897,7 @@ async function handleMcp(req, res, { tools }) {
           required: Object.entries(t.params || {}).filter(([, v]) => v.required).map(([k]) => k),
         },
       })),
+      ...(next ? { nextCursor: next } : {}),
     });
   }
   if (method === 'tools/call') {
@@ -920,7 +956,28 @@ export async function runAutomationNow(harness, id) {
   }
 }
 
+async function notifyMission(a, text, isError = false) {
+  if (a.notify === false) return;
+  if (a.silent === true && !isError) return;
+  try {
+    const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+    await fetch(`${bridge}/oem/notify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {}),
+      },
+      body: JSON.stringify({
+        title: `Mission · ${String(a.name || 'Hexora').slice(0, 60)}`,
+        text: String(text || (isError ? 'Échec de la mission' : 'Mission terminée')).replace(/\s+/g, ' ').slice(0, 180),
+      }),
+      signal: AbortSignal.timeout(4000),
+    });
+  } catch { /* notification optionnelle */ }
+}
+
 async function executeAutomation({ store, agent }, a) {
+  patchAutomation(store, a.id, { state: 'running', lastStatus: 'running', lastError: '' });
   // Purge : conserve au plus 40 sessions d'automatisation (les plus anciennes supprimees).
   try {
     const autoSessions = agent.listSessions().filter((s) => String(s.title || '').startsWith('Auto · ')).sort((x, y) => x.updatedAt - y.updatedAt);
@@ -944,13 +1001,19 @@ async function executeAutomation({ store, agent }, a) {
     { provider: a.provider },
   );
   const now = Date.now();
+  const lastResult = (error || text || (pending ? 'Action en attente de confirmation' : '')).slice(0, 300);
+  const state = error ? 'error' : (pending ? 'waiting_user' : 'idle');
   patchAutomation(store, a.id, {
     lastRunAt: now,
     nextRunAt: now + (a.intervalMinutes || 60) * 60000,
-    lastResult: (error || text || (pending ? 'Action en attente de confirmation' : '')).slice(0, 300),
+    lastResult,
     lastSessionId: session.id,
     pendingApproval: null,
+    state,
+    lastStatus: error ? 'error' : (pending ? 'waiting_user' : 'ok'),
+    lastError: error ? String(error).slice(0, 200) : '',
   });
+  await notifyMission(a, lastResult, Boolean(error || pending));
   return { ok: !error, sessionId: session.id, text: text.slice(0, 1000), error, pending };
 }
 
@@ -967,7 +1030,10 @@ export async function runDueAutomations(harness) {
           pendingApproval: { requestedAt: now, prompt: a.prompt, provider: a.provider || 'qwen4' },
           nextRunAt: now + (a.intervalMinutes || 60) * 60000,
           lastResult: 'En attente de validation utilisateur',
+          lastStatus: 'waiting_user',
+          state: 'waiting_user',
         });
+        await notifyMission(a, 'En attente de validation utilisateur', true);
         continue;
       }
       await runAutomationNow(harness, a.id);
@@ -980,14 +1046,39 @@ export async function runDueAutomations(harness) {
           lastRunAt: now,
           nextRunAt: now + (a.intervalMinutes || 60) * 60000,
           lastResult: `Erreur : ${e.message}`.slice(0, 300),
+          lastStatus: 'error',
+          state: 'error',
+          lastError: String(e.message || e).slice(0, 200),
         });
+        await notifyMission(a, `Erreur : ${e.message}`, true);
       } catch { /* ignore */ }
     }
   }
   return due.length;
 }
 
+/** Reprise au boot du BotRunner : une mission restee 'running' est relancee proprement. */
+export function recoverMissions(harness) {
+  const list = harness.store.read('automations', []);
+  let changed = 0;
+  const now = Date.now();
+  for (const a of list) {
+    if (a && a.enabled && (a.state === 'running' || a.lastStatus === 'running')) {
+      a.state = 'idle';
+      a.lastStatus = 'interrupted';
+      a.lastResult = 'Mission interrompue par redemarrage : reprise planifiee';
+      a.nextRunAt = Math.min(Number(a.nextRunAt) || now, now);
+      changed++;
+    }
+  }
+  if (changed) harness.store.write('automations', list);
+  return changed;
+}
+
 export function startAutomationRunner(harness, periodMs = 30000) {
+  recoverMissions(harness);
+  // Tick immediat au boot (missions dues + reprise apres crash), puis cadence periodique.
+  runDueAutomations(harness).catch((e) => console.error(`[automation] ${e.message}`));
   const timer = setInterval(() => {
     runDueAutomations(harness).catch((e) => console.error(`[automation] ${e.message}`));
   }, periodMs);
