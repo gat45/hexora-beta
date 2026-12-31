@@ -246,7 +246,7 @@ inline void select_pair(Work &w,Route route){
     w.pos={w.all_pos[route.a],w.all_pos[route.b]};
     w.crc={w.all_crc[route.a],w.all_crc[route.b]};
 }
-inline bool plan_rows(const Cache&cache,std::vector<Work>&batch){
+inline bool plan_rows(const Cache&cache,std::vector<Work>&batch,bool allow_seed=true){
     require(batch.size()==1 || batch.size()==2,"resident rows");
     const int layer=batch.front().layer;
     unsigned slots=0;
@@ -256,7 +256,7 @@ inline bool plan_rows(const Cache&cache,std::vector<Work>&batch){
         require(w.layer==layer,"mixed resident layers");
         const Work *other=batch.size()==2?(&w==&batch[0]?&batch[1]:&batch[0]):nullptr;
         Route route=choose(cache,w,other);
-        if(!slots && seed_pairs(layer)){
+        if(!slots && allow_seed && seed_pairs(layer)){
             // One cold task per batch. For 160 slots add the second pair
             // below in the same worker, using distinct ranks of this row.
             route={0,1,true};

@@ -137,7 +137,9 @@ __kernel void hx59_quant(__global const float *x,__global char *q,
     if(d<0x1p-100f) d=0.0f;
     float inv=d==0.0f?0.0f:1.0f/d;
 #ifdef HX47_HVX_GATE
-    if(gate) inv=hx_gate_inverse(d);
+    // HTP quantize_4x32_f32_to_i8_fp32 uses hvx_vec_inverse_f32_guard for
+    // every activation block: Gate/Up input and SwiGLU input of Down alike.
+    inv=hx_gate_inverse(d);
 #endif
     ushort bits;
     vstore_half_rte(d,0,(__private half *)&bits);

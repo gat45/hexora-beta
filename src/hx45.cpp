@@ -285,6 +285,7 @@ struct Device{
     int fd=-1,previous_layer=-1;
     LayerFiles files;
     Cache resident;
+    unsigned visits[40]{};
     std::mutex worker;
     unsigned width=0,hidden=0;
     std::unique_ptr<hx45::Job> job;
@@ -340,12 +341,18 @@ std::shared_ptr<Device> create(){return std::make_shared<Device>();}
 bool plan_resident(Device&d,std::vector<Work>&batch){
     std::lock_guard<std::mutex> guard(d.worker);
     require(!d.failed && !batch.empty(),"resident device unavailable");
-    return plan_rows(d.resident,batch);
+    require(batch.front().layer>=0 && batch.front().layer<40,"resident layer");
+    // HX59 cold delay: seed on the second visit of each layer so the cached
+    // experts come from the stable decode trajectory, not the first prefill.
+    const bool allow=!hx59() || d.visits[batch.front().layer]>=2;
+    return plan_rows(d.resident,batch,allow);
 }
 bool needs_seed(Device &d,int layer){
     std::lock_guard<std::mutex> guard(d.worker);
+    require(layer>=0 && layer<40,"resident layer");
     for(const auto &e:d.resident.cells)if(e.layer==layer)return false;
-    return seed_pairs(layer)>0;
+    if(d.visits[layer]<2)++d.visits[layer];
+    return d.visits[layer]>=2 && seed_pairs(layer)>0;
 }
 
 // A batch owns both lanes until the final event. The in-order queue reuses

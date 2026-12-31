@@ -63,11 +63,16 @@ def audit(path):
                     copy, q, tr = (int(d[k]) for k in ('seed_bytes','quant_ns','transfer_ns'))
                     pairs = min(80,slots//2)
                     count = ((layer+1)*pairs)//40-(layer*pairs)//40
-                    should_seed = bool(count and row==0 and layer not in seeded)
-                    check(bool(seed)==should_seed and copy==(count*2*1769472 if seed else 0),
-                          'HX59 seed coverage')
                     if seed:
+                        # Cold delay: seed may happen on a later visit, but
+                        # exactly once per layer, on row 0, before any hit.
+                        check(count and row==0 and layer not in seeded and
+                              copy==count*2*1769472, 'HX59 seed coverage')
                         seeded.add(layer)
+                    else:
+                        check(copy==0, 'HX59 unexpected seed copy')
+                    if hit:
+                        check(layer in seeded, 'HX59 hit before seed')
                     check(q>=0 and tr>=0 and ((hit and arm=='7') or q==tr==0),'HX59 event owner')
                     copied += copy
                     quant += q

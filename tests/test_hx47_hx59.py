@@ -29,7 +29,16 @@ int main(){
             unsigned b0=r?2*R:3*R,b1=r?0:R;
             for(gid=0;gid<2*H;gid++)hx_gate2(w,0,M,K,H,x+r*K,ref,b0,b1);
             assert(!std::memcmp(ref,a+2*r*H,2*H*sizeof(float)));
+#ifdef HX47_HVX_GATE
+            // HTP uses the Newton reciprocal for Down input quantization too.
+            for(unsigned i=0;i<2*K;i++){
+                unsigned rank=i/K, c=i%K;
+                const uchar *base=w+(rank?b1:b0);
+                z[i]=hx_dot_impl(base+2*M,H,c,ref+rank*H,1);
+            }
+#else
             for(gid=0;gid<2*K;gid++)hx_down2(w,2*M,H,K,ref,z,b0,b1);
+#endif
             assert(!std::memcmp(z,y+2*r*K,2*K*sizeof(float)));
         }
     }
