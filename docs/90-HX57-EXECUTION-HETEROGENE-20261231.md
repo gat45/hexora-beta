@@ -118,6 +118,28 @@ Rapports historiques prioritaires à relire avant toute ligne de code :
   working set non résident (`majflt/token`), empreinte NVFP4 18,18 GiB,
   réconciliation profiler-v3 (13 variantes divergentes) et validation
   MEMOIRMD. Code/tests sont des indices à re-vérifier sur CPH2747.
+- **`E:\memoirMd-main` (corpus complet)** : index `rapports/INDEX_RAPPORTS_COMPLET.md`,
+  `INDEX_RAPPORTS.md`, `fiche.json`, `MANIFESTE_PUBLICATION.json` ; dossiers
+  `geniex_harness/` (docs `FONCTIONNEMENT_RUNTIMES_20260826`,
+  `LEVIERS_OPTIMISATION_MTP_GRAPHE_20260829`, `GUIDE_REPRODUCTION_NPU_HTP_20260829`,
+  `CHECKLIST_NPU_QUALCOMM_20260830`, `INCIDENT_BINAIRE_JZ_20260825`),
+  `reports-op15-hexagon/`, `jarvis_v81_port/`, `kan-ggml-hexagon/`,
+  `tandem-scratch/`, `snapdragon_profiling/`, `soc-pathfinder/`,
+  `reverse_npu/`, `oracle-skill-lab/`, `archive_16tps_20260902/` ; préférer
+  l'index/STAIR pour cibler, vérifier versions/hash, ne pas reprendre les
+  binaires ou secrets non publiés.
+- **`E:\coloros` (ColorOS/OOS + audits REA CPH2747)** : dossier device/OEM —
+  dumps EU/CN, `REA_CPH2747_INTERCONNECTION_AUDIT_20261101_202350` (identité
+  OOS16/Android16/sdk36, kernel, SELinux, Binder/HAL/packages, nodes),
+  `REA_EFFECTS_20261101_202620` (snapshots idle/workload/post read-only),
+  `REA_LIVE_AUDIT_20261101_202820` (audit runtime read-only),
+  `policy_cph2747.bin`, scripts `rea_cph2747_*.py`. Règles : lecture seule,
+  pas de flash/modif partition, pas de conclusion d'exploitabilité depuis une
+  simple présence de service/node, observations liées au firmware booté, ne
+  pas mélanger EU/CN/OOS16, ne jamais appeler `IKeymintExt` provisioning/lock,
+  ne pas partager d'identifiants. Utile pour le contexte OEM/thermique/
+  interfaces device (ex. `/dev/kgsl-3d0`, FastRPC/HAL) mais aucune valeur
+  mesurée ne remplace une mesure CPH2747 actuelle.
 - **Règle générale** : tout code ou rapport historique **peut contenir des
   erreurs et des bugs** (exemples : builds cassés, variantes divergentes,
   benchmarks non reproductibles, buffers/src mal bornés, résultats d'un autre
