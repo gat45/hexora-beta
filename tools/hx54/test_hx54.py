@@ -27,6 +27,7 @@ class Tests(unittest.TestCase):
             self.assertEqual(len(result['restores']),int(case not in h.OFF))
             self.assertEqual(h.config(case)['HEXORA_NO_PROPOSALS'],str(int(case in h.OFF)))
             self.assertEqual(h.config(case)['HEXORA_HX47_BENCH']=='htp',case in h.GRAPH)
+            self.assertEqual(h.config(case)['LLAMA_SPEC_IO_ADAPTIVE'],'0')
 
     def test_divergence(self):
         a=h.parse(fixture('T0'),'T0',list(range(32)))[0]
