@@ -1,0 +1,36 @@
+namespace hx52
+
+// 0..9: cost below HTP in deciles, 10: no gain, 11: quarantined,
+// 12: no observation for this particular layer and row count.
+fn route(cpu: i64, gpu: i64) -> i64 {
+    if cpu == 12 { return 1 }
+    if gpu == 12 { return 2 }
+    if cpu >= 10 && gpu >= 10 { return 0 }
+    if cpu <= gpu { 1 } else { 2 }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let table = ""
+    for i in 0..13 {
+        for j in 0..13 {
+            table.push("${route(i.to_i64(),j.to_i64())}")
+        }
+    }
+    std.sys.Stdio.write_out("$table\n")?
+}
+
+test "all 169 scheduler states" {
+    for i in 0..13 {
+        for j in 0..13 {
+            let r = route(i.to_i64(),j.to_i64())
+            assert r >= 0 && r <= 2
+            assert !(r == 1 && i == 11)
+            assert !(r == 2 && j == 11)
+        }
+    }
+    assert route(12,12) == 1
+    assert route(11,12) == 2
+    assert route(9,8) == 2
+    assert route(11,11) == 0
+    assert route(10,10) == 0
+}

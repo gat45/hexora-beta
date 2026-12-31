@@ -1,0 +1,199 @@
+{
+  "prompts": {
+    "0": {
+      "native_miss": 705,
+      "native_unique": 7939,
+      "native_pct": 8.88,
+      "bytes": 1247477760,
+      "snap_miss": 701,
+      "snap_unique": 7939,
+      "snap_pct": 8.83,
+      "snap_bad": 1,
+      "evicted": 489,
+      "loaded": 701,
+      "first_backed": {
+        "120": 11,
+        "160": 1,
+        "80": 28
+      },
+      "sum_backed": 3720
+    },
+    "1": {
+      "native_miss": 1272,
+      "native_unique": 10112,
+      "native_pct": 12.579,
+      "bytes": 2250768384,
+      "snap_miss": 1261,
+      "snap_unique": 10112,
+      "snap_pct": 12.47,
+      "snap_bad": 6,
+      "evicted": 1357,
+      "loaded": 1311,
+      "first_backed": {
+        "120": 7,
+        "160": 1,
+        "80": 32
+      },
+      "sum_backed": 3560
+    },
+    "2": {
+      "native_miss": 1352,
+      "native_unique": 9321,
+      "native_pct": 14.505,
+      "bytes": 2392326144,
+      "snap_miss": 1354,
+      "snap_unique": 9321,
+      "snap_pct": 14.526,
+      "snap_bad": 2,
+      "evicted": 1388,
+      "loaded": 1436,
+      "first_backed": {
+        "160": 1,
+        "120": 5,
+        "80": 34
+      },
+      "sum_backed": 3480
+    },
+    "3": {
+      "native_miss": 1616,
+      "native_unique": 11562,
+      "native_pct": 13.977,
+      "bytes": 2859466752,
+      "snap_miss": 1622,
+      "snap_unique": 11562,
+      "snap_pct": 14.029,
+      "snap_bad": 2,
+      "evicted": 1630,
+      "loaded": 1724,
+      "first_backed": {
+        "160": 1,
+        "120": 3,
+        "80": 36
+      },
+      "sum_backed": 3400
+    },
+    "4": {
+      "native_miss": 1210,
+      "native_unique": 10799,
+      "native_pct": 11.205,
+      "bytes": 2141061120,
+      "snap_miss": 1217,
+      "snap_unique": 10799,
+      "snap_pct": 11.27,
+      "snap_bad": 1,
+      "evicted": 1206,
+      "loaded": 1345,
+      "first_backed": {
+        "160": 1,
+        "120": 3,
+        "80": 36
+      },
+      "sum_backed": 3400
+    },
+    "5": {
+      "native_miss": 1230,
+      "native_unique": 10225,
+      "native_pct": 12.029,
+      "bytes": 2176450560,
+      "snap_miss": 1237,
+      "snap_unique": 10225,
+      "snap_pct": 12.098,
+      "snap_bad": 1,
+      "evicted": 1221,
+      "loaded": 1369,
+      "first_backed": {
+        "160": 1,
+        "120": 3,
+        "80": 36
+      },
+      "sum_backed": 3400
+    },
+    "6": {
+      "native_miss": 1080,
+      "native_unique": 8497,
+      "native_pct": 12.71,
+      "bytes": 1911029760,
+      "snap_miss": 1088,
+      "snap_unique": 8497,
+      "snap_pct": 12.805,
+      "snap_bad": 1,
+      "evicted": 1075,
+      "loaded": 1228,
+      "first_backed": {
+        "160": 1,
+        "120": 3,
+        "80": 36
+      },
+      "sum_backed": 3400
+    },
+    "7": {
+      "native_miss": 1650,
+      "native_unique": 8069,
+      "native_pct": 20.449,
+      "bytes": 2919628800,
+      "snap_miss": 1658,
+      "snap_unique": 8069,
+      "snap_pct": 20.548,
+      "snap_bad": 1,
+      "evicted": 1643,
+      "loaded": 1803,
+      "first_backed": {
+        "160": 1,
+        "120": 3,
+        "80": 36
+      },
+      "sum_backed": 3400
+    },
+    "8": {
+      "native_miss": 1709,
+      "native_unique": 11093,
+      "native_pct": 15.406,
+      "bytes": 3024027648,
+      "snap_miss": 1716,
+      "snap_unique": 11093,
+      "snap_pct": 15.469,
+      "snap_bad": 2,
+      "evicted": 1708,
+      "loaded": 1868,
+      "first_backed": {
+        "160": 1,
+        "120": 3,
+        "80": 36
+      },
+      "sum_backed": 3400
+    },
+    "9": {
+      "native_miss": 1299,
+      "native_unique": 10099,
+      "native_pct": 12.863,
+      "bytes": 2298544128,
+      "snap_miss": 1307,
+      "snap_unique": 10099,
+      "snap_pct": 12.942,
+      "snap_bad": 1,
+      "evicted": 1299,
+      "loaded": 1459,
+      "first_backed": {
+        "160": 1,
+        "120": 3,
+        "80": 36
+      },
+      "sum_backed": 3400
+    }
+  },
+  "totals": {
+    "native_miss": 13123,
+    "native_unique": 97716,
+    "native_pct": 13.43,
+    "snap_miss": 13161,
+    "snap_pct": 13.469,
+    "evicted": 13016,
+    "loaded": 14244,
+    "native_bytes": 23220781056,
+    "backed_all": {
+      "120": 797,
+      "160": 206,
+      "80": 6848
+    }
+  }
+}

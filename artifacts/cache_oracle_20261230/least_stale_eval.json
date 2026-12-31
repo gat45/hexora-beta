@@ -1,0 +1,47 @@
+{
+  "note": "Least-Stale per-layer and exploratory global-shared-cache on persistent routes; no native engine change",
+  "per_layer_persistent_pct": {
+    "80": {
+      "lru": 12.945,
+      "least_stale": 13.145,
+      "belady": 7.163
+    },
+    "92": {
+      "lru": 10.815,
+      "least_stale": 10.959,
+      "belady": 5.986
+    },
+    "120": {
+      "lru": 7.436,
+      "least_stale": 7.49,
+      "belady": 4.146
+    },
+    "132": {
+      "lru": 6.331,
+      "least_stale": 6.381,
+      "belady": 3.675
+    },
+    "160": {
+      "lru": 4.299,
+      "least_stale": 4.316,
+      "belady": 3.189
+    }
+  },
+  "global_shared_cache_persistent_pct": {
+    "3680_slots": {
+      "lru": 10.106,
+      "least_stale": 23.558,
+      "belady": null
+    },
+    "5280_slots": {
+      "lru": 5.981,
+      "least_stale": 13.35,
+      "belady": null
+    },
+    "6400_slots": {
+      "lru": 4.062,
+      "least_stale": 7.675,
+      "belady": null
+    }
+  }
+}

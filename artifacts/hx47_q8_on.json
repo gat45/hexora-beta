@@ -1,0 +1,262 @@
+{
+  "description": "Q8=1 oracle runs on CPH2747, DFlash2, 40 layers, rows=2/1, seed=42 temp=0 n_predict=32",
+  "C_q8_on_stages1": {
+    "ok": true,
+    "config": {
+      "arm": "oracle",
+      "q8": 1,
+      "stages": 1
+    },
+    "env": [
+      "HEXORA_HX47_CACHE=multi",
+      "HEXORA_HX47_BENCH=oracle",
+      "HEXORA_HX47_Q8=1",
+      "HEXORA_HX47_STAGES=1",
+      "HEXORA_HX47_TOP8=/data/user/0/com.hexora.harness/files/C_oracle_q8on_stages.hxt",
+      "HEXORA_HX47_TRACE_FILE=/data/user/0/com.hexora.harness/files/C_oracle_q8on_stages.trace"
+    ],
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821,
+      11,
+      178687,
+      11,
+      4590,
+      11,
+      33190,
+      11,
+      206991,
+      11,
+      183044,
+      11,
+      184853,
+      11,
+      53934,
+      11,
+      23800,
+      2891,
+      11,
+      4118,
+      537,
+      11,
+      893,
+      824,
+      2891
+    ],
+    "predicted_n": 32,
+    "predicted_ms": 23445.556,
+    "native_tps_N_over_t": 1.3648641985713625,
+    "validated_tps_Nminus1_over_t": 1.3222121923660075,
+    "draft_n": 24,
+    "draft_accepted": 16,
+    "draft_rollback_rows": 4,
+    "markers": {
+      "HX47P": 400,
+      "HX47S": 3800,
+      "HX47O": 760,
+      "HX47M": 0,
+      "HX47D": 0,
+      "HX47R": 0,
+      "HX47 graph": 280,
+      "HX47 launch": 0,
+      "HX47 joined": 0,
+      "step-error": 0
+    },
+    "capture": {
+      "lines": 5741,
+      "profiler": {
+        "window_us": 269603,
+        "wait_us": 19291035,
+        "gpu_us": 19449884,
+        "bytes": 8075870208,
+        "kernel_ns": 3766702400,
+        "hits": 1516,
+        "cross": 19,
+        "evictions": 4532,
+        "slots": [
+          32
+        ],
+        "cache": [
+          1
+        ],
+        "events": 400
+      },
+      "oracle_rows": {
+        "rows": 760,
+        "rows_unequal": 188,
+        "unequal_values": 427242,
+        "max_abs": 0.00213955343,
+        "max_rel_l2": 0.00275697434
+      },
+      "stages": {
+        "gate": {
+          "records": 760,
+          "records_unequal": 1,
+          "unequal_values": 3655,
+          "max_abs": 0.000669181347,
+          "max_rel_l2": 0.00031303245,
+          "max_ulp": 1910762112,
+          "max_nrel": 0.00031595373
+        },
+        "up": {
+          "records": 760,
+          "records_unequal": 1,
+          "unequal_values": 3637,
+          "max_abs": 0.000647008419,
+          "max_rel_l2": 0.000410926937,
+          "max_ulp": 5488480,
+          "max_nrel": 0.000336537889
+        },
+        "silu_probe": {
+          "records": 760,
+          "records_unequal": 760,
+          "unequal_values": 3032642,
+          "max_abs": 0.000503778458,
+          "max_rel_l2": 0.000335315358,
+          "max_ulp": 1893984492,
+          "max_nrel": 0.000266467348
+        },
+        "swiglu": {
+          "records": 760,
+          "records_unequal": 760,
+          "unequal_values": 3045301,
+          "max_abs": 0.000580012798,
+          "max_rel_l2": 0.000458595457,
+          "max_ulp": 1841925979,
+          "max_nrel": 0.000213513409
+        },
+        "down": {
+          "records": 760,
+          "records_unequal": 188,
+          "unequal_values": 427242,
+          "max_abs": 0.00213955343,
+          "max_rel_l2": 0.00275697434,
+          "max_ulp": 1942316384,
+          "max_nrel": 0.00146028772
+        }
+      },
+      "first_stage_diff": {
+        "epoch": "3",
+        "layer": "0",
+        "row": "0",
+        "q8": "1",
+        "stage": "silu_probe",
+        "unequal": "3985",
+        "rank": "0",
+        "index": "0",
+        "ref": "0.338052034",
+        "gpu": "0.338051826",
+        "max_abs": "7.4505806e-07",
+        "rel_l2": "1.04421743e-06",
+        "ulp": "34",
+        "nrel": "4.32608791e-07"
+      },
+      "sha256": "b97bf86503410196bbd9c15c65dbb4a443b1c432f08cf4c6c449c21b2d52c2d2"
+    }
+  },
+  "E_q8_on_stages0": {
+    "ok": true,
+    "config": {
+      "arm": "oracle",
+      "q8": 1,
+      "stages": 0
+    },
+    "env": [
+      "HEXORA_HX47_CACHE=multi",
+      "HEXORA_HX47_BENCH=oracle",
+      "HEXORA_HX47_Q8=1",
+      "HEXORA_HX47_STAGES=0",
+      "HEXORA_HX47_TOP8=/data/user/0/com.hexora.harness/files/E_oracle_q8on_nostages.hxt",
+      "HEXORA_HX47_TRACE_FILE=/data/user/0/com.hexora.harness/files/E_oracle_q8on_nostages.trace"
+    ],
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821,
+      11,
+      178687,
+      11,
+      4590,
+      11,
+      33190,
+      11,
+      206991,
+      11,
+      183044,
+      11,
+      184853,
+      11,
+      53934,
+      11,
+      23800,
+      2891,
+      11,
+      4118,
+      537,
+      11,
+      893,
+      824,
+      2891
+    ],
+    "predicted_n": 32,
+    "predicted_ms": 24211.584,
+    "native_tps_N_over_t": 1.3216813901973534,
+    "validated_tps_Nminus1_over_t": 1.2803788467536863,
+    "draft_n": 25,
+    "draft_accepted": 16,
+    "draft_rollback_rows": 5,
+    "markers": {
+      "HX47P": 400,
+      "HX47S": 0,
+      "HX47O": 760,
+      "HX47M": 0,
+      "HX47D": 0,
+      "HX47R": 0,
+      "HX47 graph": 280,
+      "HX47 launch": 0,
+      "HX47 joined": 0,
+      "step-error": 0
+    },
+    "capture": {
+      "lines": 1941,
+      "profiler": {
+        "window_us": 250909,
+        "wait_us": 20482742,
+        "gpu_us": 20625654,
+        "bytes": 8123645952,
+        "kernel_ns": 3778014900,
+        "hits": 1489,
+        "cross": 18,
+        "evictions": 4559,
+        "slots": [
+          32
+        ],
+        "cache": [
+          1
+        ],
+        "events": 400
+      },
+      "oracle_rows": {
+        "rows": 760,
+        "rows_unequal": 170,
+        "unequal_values": 381229,
+        "max_abs": 0.00773310661,
+        "max_rel_l2": 0.00247428567
+      },
+      "stages": {},
+      "first_stage_diff": null,
+      "sha256": "36dc126422dcd9d4fd6fc3015040a3e15649e214cb0a6eba4bf308e8a77a6e5d"
+    }
+  }
+}

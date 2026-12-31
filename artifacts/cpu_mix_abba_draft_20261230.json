@@ -1,0 +1,266 @@
+{
+  "date": "2026-12-30",
+  "note": "DFlash2 ON (rows=2), commit 7d00bb19; 3 requests per session; ABBA ordering; runtime.json prefetch0 cache_slots132; restrictions HX47; no decay per-session restart",
+  "summary": {
+    "serial62": {
+      "n": 4,
+      "median": 23.32,
+      "values": [
+        24.48,
+        23.07,
+        22.51,
+        23.57
+      ]
+    },
+    "mix71": {
+      "n": 4,
+      "median": 23.22,
+      "values": [
+        22.56,
+        23.19,
+        23.25,
+        23.54
+      ]
+    },
+    "mix62": {
+      "n": 4,
+      "median": 21.71,
+      "values": [
+        22.2,
+        21.58,
+        21.84,
+        20.98
+      ]
+    }
+  },
+  "sessions": [
+    {
+      "i": 0,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        16.08,
+        24.48,
+        26.87
+      ],
+      "median": 24.48,
+      "counts": {
+        "HX47 launch enter": 56,
+        "HX47 collect enter": 56,
+        "HX47 joined_n": 0,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 1,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        15.36,
+        22.56,
+        25.96
+      ],
+      "median": 22.56,
+      "counts": {
+        "HX47 launch enter": 58,
+        "HX47 collect enter": 58,
+        "HX47 joined_n": 115,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 2,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        15.35,
+        22.2,
+        23.93
+      ],
+      "median": 22.2,
+      "counts": {
+        "HX47 launch enter": 56,
+        "HX47 collect enter": 56,
+        "HX47 joined_n": 112,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 3,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        15.49,
+        21.58,
+        23.14
+      ],
+      "median": 21.58,
+      "counts": {
+        "HX47 launch enter": 56,
+        "HX47 collect enter": 56,
+        "HX47 joined_n": 112,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 4,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        15.61,
+        23.19,
+        25.14
+      ],
+      "median": 23.19,
+      "counts": {
+        "HX47 launch enter": 58,
+        "HX47 collect enter": 58,
+        "HX47 joined_n": 115,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 5,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        15.29,
+        23.07,
+        25.26
+      ],
+      "median": 23.07,
+      "counts": {
+        "HX47 launch enter": 55,
+        "HX47 collect enter": 55,
+        "HX47 joined_n": 0,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 6,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        15.25,
+        22.51,
+        25.45
+      ],
+      "median": 22.51,
+      "counts": {
+        "HX47 launch enter": 56,
+        "HX47 collect enter": 56,
+        "HX47 joined_n": 0,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 7,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        15.33,
+        23.25,
+        25.19
+      ],
+      "median": 23.25,
+      "counts": {
+        "HX47 launch enter": 55,
+        "HX47 collect enter": 55,
+        "HX47 joined_n": 110,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 8,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        15.07,
+        21.84,
+        22.56
+      ],
+      "median": 21.84,
+      "counts": {
+        "HX47 launch enter": 56,
+        "HX47 collect enter": 56,
+        "HX47 joined_n": 112,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 9,
+      "mode": "C",
+      "ready": true,
+      "tps": [
+        14.58,
+        20.98,
+        21.85
+      ],
+      "median": 20.98,
+      "counts": {
+        "HX47 launch enter": 56,
+        "HX47 collect enter": 56,
+        "HX47 joined_n": 112,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 10,
+      "mode": "B",
+      "ready": true,
+      "tps": [
+        14.97,
+        23.54,
+        25.26
+      ],
+      "median": 23.54,
+      "counts": {
+        "HX47 launch enter": 55,
+        "HX47 collect enter": 55,
+        "HX47 joined_n": 110,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    },
+    {
+      "i": 11,
+      "mode": "A",
+      "ready": true,
+      "tps": [
+        14.47,
+        23.57,
+        26.68
+      ],
+      "median": 23.57,
+      "counts": {
+        "HX47 launch enter": 56,
+        "HX47 collect enter": 56,
+        "HX47 joined_n": 0,
+        "step-error": 0,
+        "HXCPU": 0
+      },
+      "errors": []
+    }
+  ]
+}

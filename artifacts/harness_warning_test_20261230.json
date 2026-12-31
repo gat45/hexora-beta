@@ -1,0 +1,20 @@
+{
+  "test": "QwenEngineHost warning path: HEXORA_OPENCL=1 sans HEXORA_HX45",
+  "device": "CPH2747 (3B15BK0067A00000)",
+  "date": "2026-12-30",
+  "steps": [
+    "ecriture temporaire files/debug_env.properties: HEXORA_OPENCL=1",
+    "force-stop + demarrage com.hexora.harness",
+    "attente /qwen/status = pret",
+    "lecture /qwen/telemetry: debug_env_warnings + stale_debug_props",
+    "suppression debug_env.properties + arret app"
+  ],
+  "debug_env_warnings": [
+    "HEXORA_OPENCL=1 sans HEXORA_HX45 : HX39 enumere OpenCL seulement, aucun calcul GPU"
+  ],
+  "stale_debug_props": [],
+  "cleanup": {
+    "debug_env_properties_removed": true,
+    "app_stopped": true
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "status": "partial_not_production_benchmark",
+  "note": "Only single cold oracle/HTP runs from the Q8 matrix (n=1); no 6-rep paired benchmark, no caches 80/160, no resident dynamic validation yet.",
+  "runs": {
+    "A": {
+      "predicted_n": 32,
+      "predicted_ms": 2215.261,
+      "native_tps": 14.445250469357786,
+      "decode_us": 2215261.0
+    },
+    "B": {
+      "predicted_n": 32,
+      "predicted_ms": 22633.112,
+      "native_tps": 1.413857714308134,
+      "decode_us": 22633112.0
+    },
+    "C": {
+      "predicted_n": 32,
+      "predicted_ms": 23445.556,
+      "native_tps": 1.3648641985713625,
+      "decode_us": 23445556.0
+    },
+    "D": {
+      "predicted_n": 32,
+      "predicted_ms": 22043.866,
+      "native_tps": 1.4516509944308316,
+      "decode_us": 22043866.0
+    },
+    "E": {
+      "predicted_n": 32,
+      "predicted_ms": 24211.584,
+      "native_tps": 1.3216813901973534,
+      "decode_us": 24211584.0
+    }
+  },
+  "tokens_identical_all_runs": true
+}

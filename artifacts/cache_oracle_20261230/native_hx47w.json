@@ -1,0 +1,122 @@
+{
+  "0": {
+    "lines": 602,
+    "epochs": 17,
+    "unique": 7939,
+    "miss": 762,
+    "pending": 762,
+    "bytes": 1348337664,
+    "wall_ns": 860472087,
+    "pread_ns": 3693618866,
+    "miss_pct": 9.598,
+    "mb": 1348.3
+  },
+  "1": {
+    "lines": 842,
+    "epochs": 23,
+    "unique": 10120,
+    "miss": 1247,
+    "pending": 1247,
+    "bytes": 2206531584,
+    "wall_ns": 1430925717,
+    "pread_ns": 5982810628,
+    "miss_pct": 12.322,
+    "mb": 2206.5
+  },
+  "2": {
+    "lines": 802,
+    "epochs": 22,
+    "unique": 9509,
+    "miss": 1262,
+    "pending": 1262,
+    "bytes": 2233073664,
+    "wall_ns": 1417881674,
+    "pread_ns": 5961784935,
+    "miss_pct": 13.272,
+    "mb": 2233.1
+  },
+  "3": {
+    "lines": 1202,
+    "epochs": 32,
+    "unique": 10627,
+    "miss": 1346,
+    "pending": 1346,
+    "bytes": 2381709312,
+    "wall_ns": 1619227614,
+    "pread_ns": 6239809340,
+    "miss_pct": 12.666,
+    "mb": 2381.7
+  },
+  "4": {
+    "lines": 922,
+    "epochs": 25,
+    "unique": 10807,
+    "miss": 1450,
+    "pending": 1450,
+    "bytes": 2565734400,
+    "wall_ns": 1587756928,
+    "pread_ns": 6965404758,
+    "miss_pct": 13.417,
+    "mb": 2565.7
+  },
+  "5": {
+    "lines": 842,
+    "epochs": 23,
+    "unique": 10050,
+    "miss": 1288,
+    "pending": 1288,
+    "bytes": 2279079936,
+    "wall_ns": 1423662178,
+    "pread_ns": 6132565497,
+    "miss_pct": 12.816,
+    "mb": 2279.1
+  },
+  "6": {
+    "lines": 642,
+    "epochs": 18,
+    "unique": 8510,
+    "miss": 1140,
+    "pending": 1140,
+    "bytes": 2017198080,
+    "wall_ns": 1212654633,
+    "pread_ns": 5618895055,
+    "miss_pct": 13.396,
+    "mb": 2017.2
+  },
+  "7": {
+    "lines": 602,
+    "epochs": 17,
+    "unique": 8630,
+    "miss": 1276,
+    "pending": 1276,
+    "bytes": 2257846272,
+    "wall_ns": 1332075108,
+    "pread_ns": 6466362310,
+    "miss_pct": 14.786,
+    "mb": 2257.8
+  },
+  "8": {
+    "lines": 882,
+    "epochs": 24,
+    "unique": 11101,
+    "miss": 1611,
+    "pending": 1611,
+    "bytes": 2850619392,
+    "wall_ns": 1748226114,
+    "pread_ns": 8109528840,
+    "miss_pct": 14.512,
+    "mb": 2850.6
+  },
+  "9": {
+    "lines": 762,
+    "epochs": 21,
+    "unique": 10107,
+    "miss": 1561,
+    "pending": 1561,
+    "bytes": 2762145792,
+    "wall_ns": 1614559386,
+    "pread_ns": 7906920964,
+    "miss_pct": 15.445,
+    "mb": 2762.1
+  }
+}

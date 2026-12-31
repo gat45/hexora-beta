@@ -1,0 +1,52 @@
+{
+  "exact": false,
+  "profiles": [
+    {
+      "rows": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        1
+      ],
+      "unequal": 1556477,
+      "max_abs": 0.265739202,
+      "max_rel_l2": 0.0242351378,
+      "upload": 76185600,
+      "setup_us": 608682,
+      "window_us": 866058,
+      "wait_us": 1864532,
+      "kernel_ns": 2533173100
+    },
+    {
+      "rows": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        1
+      ],
+      "unequal": 0,
+      "max_abs": null,
+      "max_rel_l2": null,
+      "upload": 76185600,
+      "setup_us": 579341,
+      "window_us": 867717,
+      "wait_us": 1856723,
+      "kernel_ns": 2535393400
+    }
+  ],
+  "htp_tps": 14.34339190681052,
+  "parallel_tps": 6.062524971247008,
+  "paired_pct": -57.73297550094547
+}

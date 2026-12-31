@@ -1,0 +1,14 @@
+{
+  "name": "Hexora Harness",
+  "short_name": "Hexora",
+  "description": "Harnais Android autonome — MobiInfer Qwen4, OP15, outils Android, mémoire, automatisations",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#080d17",
+  "theme_color": "#080d17",
+  "icons": [
+    { "src": "/icon.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/logo.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

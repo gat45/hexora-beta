@@ -1,0 +1,48 @@
+{
+  "01": {
+    "htp": {
+      "ok": true,
+      "wall_s": 3.4,
+      "env": [
+        "HEXORA_OPENCL=1"
+      ],
+      "log_errors": [],
+      "tps": 14.806081968320537,
+      "n": 32,
+      "rollback": 5,
+      "tokens_len": 32
+    },
+    "oracle": {
+      "ok": true,
+      "wall_s": 6.42,
+      "env": [
+        "HEXORA_OPENCL=1",
+        "HEXORA_HX48=oracle"
+      ],
+      "HX48P": 400,
+      "HX48O": 760,
+      "log_bytes": 120773,
+      "log_errors": [],
+      "tps": 6.214545532227274,
+      "n": 32,
+      "rollback": 5,
+      "tokens_len": 32
+    },
+    "parallel": {
+      "ok": true,
+      "wall_s": 6.43,
+      "env": [
+        "HEXORA_OPENCL=1",
+        "HEXORA_HX48=parallel"
+      ],
+      "HX48P": 400,
+      "HX48O": 0,
+      "log_bytes": 44033,
+      "log_errors": [],
+      "tps": 6.258090292900137,
+      "n": 32,
+      "rollback": 4,
+      "tokens_len": 32
+    }
+  }
+}

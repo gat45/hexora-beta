@@ -1,0 +1,31 @@
+{
+  "date": "2026-12-30",
+  "device": "CPH2747",
+  "test": "HTP Qwen4 P2 64 tokens, warm in-process ABBA N/V, Vulkan load = official 0.5.16 test-backend-ops perf MUL_MAT q4_0 loop",
+  "warmup": {
+    "ttft_ms": 1626,
+    "total_ms": 5256,
+    "decode_tps_natif": 17.64,
+    "end_to_end_tps": 12.18
+  },
+  "runs": [
+    {"idx": 0, "mode": "N", "ttft_ms": 828, "total_ms": 3369, "decode_tps_natif": 25.19, "end_to_end_tps": 19.0},
+    {"idx": 1, "mode": "V", "ttft_ms": 846, "total_ms": 3775, "decode_tps_natif": 21.85, "end_to_end_tps": 16.95},
+    {"idx": 2, "mode": "V", "ttft_ms": 861, "total_ms": 3800, "decode_tps_natif": 21.76, "end_to_end_tps": 16.84},
+    {"idx": 3, "mode": "N", "ttft_ms": 938, "total_ms": 3294, "decode_tps_natif": 27.17, "end_to_end_tps": 19.43},
+    {"idx": 4, "mode": "N", "ttft_ms": 849, "total_ms": 3172, "decode_tps_natif": 27.56, "end_to_end_tps": 20.18},
+    {"idx": 5, "mode": "V", "ttft_ms": 894, "total_ms": 3813, "decode_tps_natif": 21.93, "end_to_end_tps": 16.78},
+    {"idx": 6, "mode": "V", "ttft_ms": 1044, "total_ms": 3998, "decode_tps_natif": 21.67, "end_to_end_tps": 16.01},
+    {"idx": 7, "mode": "N", "ttft_ms": 1159, "total_ms": 3758, "decode_tps_natif": 24.62, "end_to_end_tps": 17.03}
+  ],
+  "summary": {
+    "N_mean_decode_tps_natif": 26.14,
+    "V_mean_decode_tps_natif": 21.80,
+    "V_vs_N_percent": -16.6,
+    "initial_cold_vs_second_concurrent": {
+      "baseline_cold": 17.57,
+      "concurrent_second": 20.53,
+      "note": "gain apparent du a l'echauffement/cache entre 1er et 2e P2, pas au GPU; en etat chaud la charge Vulkan ralentit HTP"
+    }
+  }
+}

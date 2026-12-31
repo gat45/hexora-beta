@@ -1,0 +1,191 @@
+[
+  {
+    "pmin": "",
+    "rep": 1,
+    "time": "2026-12-30 10:32:43",
+    "ready": false,
+    "status_first": "\u00c3\u00a9chec g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "",
+    "rep": 2,
+    "time": "2026-12-30 10:33:29",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "",
+    "rep": 3,
+    "time": "2026-12-30 10:34:16",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.30",
+    "rep": 1,
+    "time": "2026-12-30 10:35:03",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.30",
+    "rep": 2,
+    "time": "2026-12-30 10:35:50",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.30",
+    "rep": 3,
+    "time": "2026-12-30 10:36:36",
+    "ready": false,
+    "status_first": "\u00c3\u00a9chec g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.50",
+    "rep": 1,
+    "time": "2026-12-30 10:37:23",
+    "ready": false,
+    "status_first": "\u00c3\u00a9chec g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.50",
+    "rep": 2,
+    "time": "2026-12-30 10:38:10",
+    "ready": false,
+    "status_first": "\u00c3\u00a9chec g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.50",
+    "rep": 3,
+    "time": "2026-12-30 10:38:56",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.60",
+    "rep": 1,
+    "time": "2026-12-30 10:39:43",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.60",
+    "rep": 2,
+    "time": "2026-12-30 10:40:30",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.60",
+    "rep": 3,
+    "time": "2026-12-30 10:41:17",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.65",
+    "rep": 1,
+    "time": "2026-12-30 10:42:04",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.65",
+    "rep": 2,
+    "time": "2026-12-30 10:42:50",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.65",
+    "rep": 3,
+    "time": "2026-12-30 10:43:37",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.70",
+    "rep": 1,
+    "time": "2026-12-30 10:44:24",
+    "ready": false,
+    "status_first": "\u00c3\u00a9chec g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.70",
+    "rep": 2,
+    "time": "2026-12-30 10:45:11",
+    "ready": false,
+    "status_first": "\u00c3\u00a9chec g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.70",
+    "rep": 3,
+    "time": "2026-12-30 10:45:57",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.75",
+    "rep": 1,
+    "time": "2026-12-30 10:46:44",
+    "ready": false,
+    "status_first": "\u00c3\u00a9chec g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le: SocketTimeoutException: Read timed out"
+  },
+  {
+    "pmin": "0.75",
+    "rep": 2,
+    "time": "2026-12-30 10:47:31",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.75",
+    "rep": 3,
+    "time": "2026-12-30 10:48:17",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.80",
+    "rep": 1,
+    "time": "2026-12-30 10:49:04",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.80",
+    "rep": 2,
+    "time": "2026-12-30 10:49:51",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.80",
+    "rep": 3,
+    "time": "2026-12-30 10:50:38",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.85",
+    "rep": 1,
+    "time": "2026-12-30 10:51:24",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.85",
+    "rep": 2,
+    "time": "2026-12-30 10:52:11",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  },
+  {
+    "pmin": "0.85",
+    "rep": 3,
+    "time": "2026-12-30 10:52:58",
+    "ready": false,
+    "status_first": "pr\u00c3\u00aat (port 8080, g\u00c3\u00a9n\u00c3\u00a9ration de contr\u00c3\u00b4le OK)"
+  }
+]

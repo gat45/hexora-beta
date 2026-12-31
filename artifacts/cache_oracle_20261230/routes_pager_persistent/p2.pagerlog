@@ -1,0 +1,5 @@
+P kind=op epoch=39 tick=39 op=free layer=12 chunk=2 bytes=70778880 cls=warm age=51 last_age=0 live=0 resident_layer=2 absent=2 pending=21 reason=- memavail_kb=-1 floor_kb=0 resident=84 budget=85 elapsed_us=-1
+P kind=decide epoch=51 tick=51 op=free layer=2 chunk=2 reason_int=7 memavail_kb=-1 floor_kb=0 resident=84 budget=84 tick_ops=0
+P kind=op epoch=51 tick=51 op=free layer=2 chunk=2 bytes=70778880 cls=warm age=63 last_age=0 live=0 resident_layer=2 absent=2 pending=34 reason=- memavail_kb=-1 floor_kb=0 resident=83 budget=84 elapsed_us=-1
+P kind=decide epoch=51 tick=51 op=alloc layer=14 chunk=2 reason_int=8 memavail_kb=-1 floor_kb=0 resident=83 budget=84 tick_ops=1
+P kind=op epoch=51 tick=51 op=alloc layer=14 chunk=2 bytes=70778880 cls=warm age=63 last_age=63 live=0 resident_layer=3 absent=1 pending=69 reason=rebalance memavail_kb=-1 floor_kb=0 resident=84 budget=84 elapsed_us=15817

@@ -1,0 +1,5 @@
+Package {
+    name: "hx51"
+    version: "0.1.0"
+    entry: "hx51.main"
+}

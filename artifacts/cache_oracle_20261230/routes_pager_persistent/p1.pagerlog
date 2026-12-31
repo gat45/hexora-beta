@@ -1,0 +1,13 @@
+P kind=op epoch=18 tick=18 op=free layer=39 chunk=2 bytes=70778880 cls=warm age=29 last_age=0 live=0 resident_layer=2 absent=2 pending=0 reason=- memavail_kb=-1 floor_kb=0 resident=85 budget=86 elapsed_us=-1
+P kind=decide epoch=19 tick=19 op=free layer=1 chunk=2 reason_int=7 memavail_kb=-1 floor_kb=0 resident=85 budget=85 tick_ops=0
+P kind=op epoch=19 tick=19 op=free layer=1 chunk=2 bytes=70778880 cls=warm age=30 last_age=0 live=0 resident_layer=2 absent=2 pending=2 reason=- memavail_kb=-1 floor_kb=0 resident=84 budget=85 elapsed_us=-1
+P kind=decide epoch=19 tick=19 op=alloc layer=39 chunk=2 reason_int=8 memavail_kb=-1 floor_kb=0 resident=84 budget=85 tick_ops=1
+P kind=op epoch=19 tick=19 op=alloc layer=39 chunk=2 bytes=70778880 cls=warm age=30 last_age=30 live=0 resident_layer=3 absent=1 pending=0 reason=rebalance memavail_kb=-1 floor_kb=0 resident=85 budget=85 elapsed_us=6848
+P kind=decide epoch=21 tick=21 op=free layer=0 chunk=3 reason_int=7 memavail_kb=-1 floor_kb=0 resident=85 budget=85 tick_ops=0
+P kind=op epoch=21 tick=21 op=free layer=0 chunk=3 bytes=70778880 cls=warm age=32 last_age=0 live=0 resident_layer=3 absent=1 pending=0 reason=- memavail_kb=-1 floor_kb=0 resident=84 budget=85 elapsed_us=-1
+P kind=decide epoch=21 tick=21 op=alloc layer=12 chunk=2 reason_int=8 memavail_kb=-1 floor_kb=0 resident=84 budget=85 tick_ops=1
+P kind=op epoch=21 tick=21 op=alloc layer=12 chunk=2 bytes=70778880 cls=warm age=32 last_age=32 live=0 resident_layer=3 absent=1 pending=21 reason=rebalance memavail_kb=-1 floor_kb=0 resident=85 budget=85 elapsed_us=6374
+P kind=decide epoch=24 tick=24 op=free layer=2 chunk=3 reason_int=7 memavail_kb=-1 floor_kb=0 resident=85 budget=85 tick_ops=0
+P kind=op epoch=24 tick=24 op=free layer=2 chunk=3 bytes=70778880 cls=warm age=35 last_age=0 live=0 resident_layer=3 absent=1 pending=0 reason=- memavail_kb=-1 floor_kb=0 resident=84 budget=85 elapsed_us=-1
+P kind=decide epoch=24 tick=24 op=alloc layer=13 chunk=2 reason_int=8 memavail_kb=-1 floor_kb=0 resident=84 budget=85 tick_ops=1
+P kind=op epoch=24 tick=24 op=alloc layer=13 chunk=2 bytes=70778880 cls=warm age=35 last_age=35 live=0 resident_layer=3 absent=1 pending=29 reason=rebalance memavail_kb=-1 floor_kb=0 resident=85 budget=85 elapsed_us=13052
