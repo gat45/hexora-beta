@@ -32,11 +32,28 @@ pas le calcul HTP de vérification dont il dépend. Toute revendication de
 recouvrement GPU/HTP doit être prouvée par timestamps corrélés (soumission,
 exécution GPU, attente HTP, vérification).
 
-## 3. Mesure propre préalable (à faire après HX54)
+## 3. Base de connaissances déjà établie (pas de ré-étalonnage inutile)
 
-But : débit sans aucune instrumentation HX54/HX47 lourde, et part réelle du
-draft. Utiliser `tools/cache_oracle.py capture` sans `case` (pas d'audit de
-traces, pas de validation HX54) et désactiver les traces :
+- **RAM/UFS = goulot dominant** : `docs/78` — 1,3–3,6 Go lus et 3,5–10,7 s de
+  `pread` par requête variable, défauts HX47W 7–23 % ; 33–34 tok/s seulement
+  sur P0 répété à chaud (0,1 % de défauts, 10,6 Mo), 10–14 tok/s sur prompts
+  variés. `docs/79`–`84` : oracle cache, chunk budget 84–86, PAGER_DECISION,
+  Least-Stale (négatif).
+- **GPU Adreno = contrainte connue** : HX45/HX47/HX48 (contention LPDDR,
+  thermique, Q8 non bit-exact `max_rel_l2 ≈ 2,42 %`, ~6,2 tok/s GPU/Q8 vs
+  14,8 tok/s CPU froid, coût init OpenCL/DMA).
+- **Part du draft DFlash2 déjà bornée** : `docs/62` — `t_draft ≈ 6–8 ms`
+  contre `t_base ≈ 70 ms` (≈ 5–10 % du pas), hors coût de vérification.
+  `draft_step_ms_avg` des captures HX54 mesure en réalité tout le pas
+  spéculatif (draft + verify + sampling), pas le draft seul : ne pas
+  l'utiliser comme part draft.
+- Conclusion : refaire un étalonnage complet n'apporterait rien. HX56 reste
+  **archivé** ; priorité à la clôture HX54 puis HX53 (recouvrement UFS/HTP,
+  défauts d'experts), qui attaque le goulot dominant.
+
+Si un doute subsiste sur la part draft après correctifs HX54, une seule
+mesure ciblée `t_dft`/`t_base` via `runtime.log` suffit (pas de campagne
+débit complète). Outil préparé pour ce cas (sans instrumentation HX54) :
 
 ```powershell
 # Processus froid, P4, 64 jetons, profil C0 (DFlash2 actif, p_min 0.65 par défaut)
