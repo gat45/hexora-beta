@@ -36,6 +36,19 @@ Date : 2026-12-31. Périmètre : `tools/cache_oracle.py`,
 8. **Tri des sauvegardes / backup préexistant** : `configuration()` exige
    `test ! -e backup` (uid neuf) ; un backup stale laissé par un run tué n'est
    jamais récupéré.
+9. **`efficiency_ab.py` : `adb shell -n` utilisé aussi pour les écritures de
+   config** (`cat > fichier` avec stdin) → fichier vide/readback mismatch
+   (observé au 1er lancement 1000 tokens). Corrigé : `shell -T` sans `-n` si
+   données, `shell -T -n` sinon.
+
+## Test 1000 tokens (P0, sans warmup, 1er passage)
+
+- `t0_nodraft` : 1000 tokens, 78 884 ms → **12,68 tok/s**.
+- `fixed1` : 1000 tokens, 66 211 ms → **15,10 tok/s** (**+19 %** vs T0).
+- `n6_p030` et `io_adapt_p065` relancés en fond (2 cellules, ~4 min).
+- Conclusion provisoire : à 64 tokens le démarrage/warmup masquait le gain du
+  draft ; à 1000 tokens le draft fixed1 rend ~15 tok/s comme « avant ». Le
+  débit court (P0 64 tokens 14–14,5) sous-estimait la config.
 
 ## Correctifs appliqués
 

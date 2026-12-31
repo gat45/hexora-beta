@@ -74,7 +74,11 @@ def main():
         return b''
 
     def app(cmd, data=None):
-        return raw(["shell", "-n", "run-as " + PKG + " sh -c " + shlex.quote(cmd)], data=data)
+        args2 = ["shell", "-T"]
+        if data is None:
+            args2.append("-n")
+        args2.append("run-as " + PKG + " sh -c " + shlex.quote(cmd))
+        return raw(args2, data=data)
 
     saved = []
     def recover_stale(rel):
