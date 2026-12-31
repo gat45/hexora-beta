@@ -1,4 +1,4 @@
-import dns from 'node:dns/promises';
+import { resolveHostIps } from './netfix.mjs';
 import net from 'node:net';
 
 /** Garde-fou anti-SSRF (port de UrlSafety.kt) : http/https uniquement, hotes et IP privees bloques. */
@@ -52,7 +52,7 @@ export async function checkUrl(rawUrl) {
   }
   let addrs;
   try {
-    addrs = await dns.lookup(host, { all: true, verbatim: true });
+    addrs = await resolveHostIps(host);
   } catch (e) {
     return { ok: false, reason: `resolution DNS impossible (${e.code || e.message})` };
   }

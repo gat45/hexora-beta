@@ -36,8 +36,10 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.InetAddress
+import java.net.HttpURLConnection
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ArrayBlockingQueue
@@ -231,7 +233,7 @@ class BridgeService : Service() {
 
     private fun isLongRequest(method: String, path: String): Boolean = when (path) {
         "/qwen/complete", "/qwen/stop", "/qwen/start", "/qwen/vision/ensure",
-        "/root/status", "/root/exec", "/root/write",
+        "/root/status", "/root/exec", "/root/write", "/net/fetch", "/net/dns",
         "/ui/act", "/screen/frame", "/ocr", "/diag/sample",
         "/oem/listen", "/oem/speak", "/oem/boost", "/oem/overlay", "/oem/open_app",
         "/aicore/generate", "/aicore/summarize", "/aicore/proofread", "/aicore/rewrite",
@@ -485,6 +487,8 @@ class BridgeService : Service() {
                 method == "POST" && path == "/aicore/rewrite" -> text = aiCoreGenerate("Reformule ce texte français sans changer le sens ni les faits. Réponds uniquement par le texte reformulé :\n\n" + requiredString(args, "text"))
                 method == "GET" && path == "/root/status" -> text = rootExec("id; getenforce; (magisk -v 2>/dev/null || true)", 8000)
                 method == "POST" && path == "/root/exec" -> text = rootExec(requiredString(args, "cmd"), 20000)
+                method == "POST" && path == "/net/fetch" -> { type = "application/json"; text = netFetch(args) }
+                method == "POST" && path == "/net/dns" -> { type = "application/json"; text = netDns(args) }
                 method == "POST" && path == "/root/write" -> text = rootWrite(requiredString(args, "path"), args.optString("contentBase64", ""))
                 method == "POST" && path == "/oem/speak" -> text = oemSpeak(requiredString(args, "text"))
                 method == "POST" && path == "/oem/speak/stop" -> { tts?.stop(); text = "Arrêt TTS demandé." }
@@ -510,6 +514,77 @@ class BridgeService : Service() {
             out.write(resp.toByteArray(Charsets.US_ASCII))
             out.write(bytes)
             out.flush()
+    }
+
+    /** Resolution DNS via le resolver Android (netd), comme le navigateur. */
+    private fun netDns(args: JSONObject): String {
+        return try {
+            val host = requiredString(args, "host")
+            if (!Regex("^[A-Za-z0-9._-]+$").matches(host)) throw IllegalArgumentException("hote invalide")
+            val addrs = InetAddress.getAllByName(host).mapNotNull { it.hostAddress }.filter { it.isNotEmpty() }
+            JSONObject().put("addresses", JSONArray(addrs)).toString()
+        } catch (t: Throwable) {
+            JSONObject().put("error", "${t.javaClass.simpleName}: ${t.message}").toString()
+        }
+    }
+
+    /** Fetch HTTP(S) via le stack reseau Android (meme DNS/route que le navigateur), pour le backend Node. */
+    private fun netFetch(args: JSONObject): String {
+        return try {
+            val url = URL(requiredString(args, "url"))
+            if (url.protocol != "http" && url.protocol != "https") throw IllegalArgumentException("http(s) requis")
+            val method = args.optString("method", "GET").uppercase(Locale.ROOT)
+            val follow = args.optBoolean("followRedirects", true)
+            val timeout = args.optLong("timeoutMs", 15000L).coerceIn(1000L, 30000L).toInt()
+            val headers = args.optJSONObject("headers") ?: JSONObject()
+            val bodyB64 = args.optString("bodyBase64", "")
+            val conn = url.openConnection() as HttpURLConnection
+            conn.requestMethod = method
+            conn.instanceFollowRedirects = follow
+            conn.connectTimeout = timeout
+            conn.readTimeout = timeout
+            conn.useCaches = false
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Mobile Safari/537.36 HexoraHarness/1.0")
+            val it = headers.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (!k.equals("authorization", true) || headers.optString(k).isNotEmpty()) {
+                    conn.setRequestProperty(k, headers.optString(k))
+                }
+            }
+            if (bodyB64.isNotEmpty()) {
+                val bytes = android.util.Base64.decode(bodyB64, android.util.Base64.DEFAULT)
+                conn.doOutput = true
+                conn.outputStream.use { it.write(bytes) }
+            }
+            val status = conn.responseCode
+            val stream = if (status >= 400) conn.errorStream else conn.inputStream
+            val out = ByteArrayOutputStream()
+            var total = 0
+            if (stream != null) {
+                stream.use { inp ->
+                    val buf = ByteArray(16384)
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n <= 0) break
+                        val take = minOf(n, 2 * 1024 * 1024 - total)
+                        if (take > 0) { out.write(buf, 0, take); total += take }
+                        if (total >= 2 * 1024 * 1024) break
+                    }
+                }
+            }
+            val hdrOut = JSONObject()
+            for ((k, values) in conn.headerFields) {
+                if (k != null && !values.isNullOrEmpty()) hdrOut.put(k.lowercase(Locale.ROOT), values.joinToString(", "))
+            }
+            JSONObject()
+                .put("status", status)
+                .put("headers", hdrOut)
+                .put("bodyBase64", android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP))
+                .toString()
+        } catch (t: Throwable) {
+            JSONObject().put("error", "${t.javaClass.simpleName}: ${t.message}").toString()
+        }
     }
 
     private fun requiredString(args: JSONObject, key: String, allowBlank: Boolean = false): String {

@@ -850,6 +850,20 @@ object QwenEngineHost {
         val root = File(context.filesDir, MODEL_DIR)
         val model = File(root, "models/qwen4-les-hexagon.gguf")
         val experts = File(root, "experts-htp-tiled")
+        // Qwen4 : ne pas forcer runtime.json. Le cache prompt RAM (cache_ram_mib) et les
+        // checkpoints hybrides provoquent un blocage au 2e tour (prefill bloque, sante 503) ;
+        // le moteur officiel le desactive d'ailleurs par defaut sur Android.
+        // On supprime uniquement les fichiers crees par nos essais precedents.
+        val runtimeCfg = File(File(root, "models"), "runtime.json")
+        try {
+            val existing = if (runtimeCfg.exists()) runtimeCfg.readText() else ""
+            if (existing.contains("\"cache_slots\"") || existing.trim() == "{\"cache_ram_mib\":512}") {
+                runtimeCfg.delete()
+                Log.i(TAG, "runtime.json experimental supprime (retour aux defauts natifs)")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "nettoyage runtime.json impossible: ${t.message}")
+        }
         // Comme l'app officielle : cacheDir racine pour que nativeSetCacheDir en deduise
         // <parent>/files = filesDir (config trace, q4-ops, etc.).
         val cacheDir = context.cacheDir.apply { mkdirs() }
@@ -920,9 +934,8 @@ object QwenEngineHost {
             // HEXORA_NO_DRAFT=1 permet de desactiver le draft/speculatif (experimental ;
             // le chemin sans draft du runtime peut bloquer le prefill, donc desactive par defaut).
             val noDraft = System.getenv("HEXORA_NO_DRAFT") ?: "0"
-            // Seuil de confiance du draft : 0.65 par defaut sur CPH2747 (meme debit que 0.90
-            // mais 3/3 demarrages observes, cf. docs/60). "auto" laisse le seuil natif
-            // MobiInfer (0.20/0.30 Q4_0) ; surcharge possible via HEXORA_DRAFT_P_MIN.
+            // Seuil de confiance du draft : 0.65 par defaut sur CPH2747 (profil stable observe,
+            // 3/3 demarrages). Surcharge possible via HEXORA_DRAFT_P_MIN (ex: "auto").
             val draftPMinRaw = System.getenv("HEXORA_DRAFT_P_MIN")
             val draftPMin = if (draftPMinRaw.isNullOrEmpty()) "0.65" else draftPMinRaw
             val draftPMinEffective = if (draftPMin.equals("auto", ignoreCase = true)) null else draftPMin

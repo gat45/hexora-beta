@@ -96,8 +96,152 @@ function parseHeaderFile(file) {
   return headers;
 }
 
-/** Fetch via /system/bin/curl pour les URLs externes (Android n'a pas de resolv.conf pour Node). */
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+function parseHeaderText(raw) {
+  const blocks = String(raw || '').split(/\r?\n\r?\n/).filter((b) => /^HTTP\//m.test(b));
+  const block = blocks.length ? blocks[blocks.length - 1] : String(raw || '');
+  const headers = {};
+  for (const line of block.split(/\r?\n/)) {
+    const idx = line.indexOf(':');
+    if (idx <= 0) continue;
+    headers[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
+  }
+  return headers;
+}
+
+function makeCurlResponse(text, headers) {
+  const status = Number((headers && headers.__status) || 0) || 0;
+  const hdrs = { ...headers };
+  delete hdrs.__status;
+  const ok = status >= 200 && status < 300;
+  const bytes = Buffer.from(text, 'utf8');
+  const headersObj = {
+    get: (name) => {
+      const v = hdrs[String(name).toLowerCase()];
+      return v === undefined ? null : v;
+    },
+    has: (name) => Object.prototype.hasOwnProperty.call(hdrs, String(name).toLowerCase()),
+  };
+  return {
+    ok, status, statusText: '', headers: headersObj,
+    body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }),
+    text: async () => text,
+    json: async () => JSON.parse(text),
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  };
+}
+
+/** Fetch externe via curl root a travers le pont natif (le curl du backend uid app n'a pas de DNS). */
+async function bridgeCurlFetch(url, init = {}) {
+  const method = String(init.method || 'GET').toUpperCase();
+  const headers = init.headers || {};
+  const body = init.body;
+  const base = String(process.env.NATIVE_BRIDGE_URL || '').replace(/\/+$/, '');
+  const token = process.env.NATIVE_BRIDGE_TOKEN || '';
+  const hdrFile = `/data/local/tmp/hexora_curl_${Date.now()}_${Math.random().toString(36).slice(2)}.hdr`;
+  const parts = ['/system/bin/curl', '-sS', '--compressed', '--max-time', '15',
+    '-X', shq(method), '-D', shq(hdrFile), '-w', shq('\n__HEXORA_HTTP__%{http_code}')];
+  if (init.redirect === 'manual') parts.push('--max-redirs', '0');
+  else parts.push('-L', '--max-redirs', '5');
+  for (const [k, v] of Object.entries(headers)) {
+    if (v !== undefined && v !== null) parts.push('-H', shq(`${k}: ${v}`));
+  }
+  const hasBody = body !== undefined && body !== null && method !== 'GET' && method !== 'HEAD';
+  let cmd;
+  if (hasBody) {
+    const b64 = Buffer.from(typeof body === 'string' ? body : Buffer.isBuffer(body) ? body : String(body)).toString('base64');
+    parts.push('--data-binary', '@-');
+    cmd = `printf %s ${shq(b64)} | base64 -d | ${parts.join(' ')}`;
+  } else {
+    cmd = parts.join(' ');
+  }
+  cmd += `; echo; echo __HDR_BEGIN__; cat ${shq(hdrFile)} 2>/dev/null; echo __HDR_END__; rm -f ${shq(hdrFile)}`;
+  const r = await globalThis.fetch(`${base}/root/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Hexora-Token': token },
+    body: JSON.stringify({ cmd }),
+    signal: AbortSignal.timeout(25000),
+  });
+  const raw = await r.text();
+  if (!r.ok) throw new TypeError(`fetch failed: bridge HTTP ${r.status}`);
+  if (/^(Erreur su :|Commande interrompue)/.test(raw)) throw new TypeError(`fetch failed: ${raw.slice(0, 120)}`);
+  const hbegin = raw.lastIndexOf('__HDR_BEGIN__');
+  const hend = raw.lastIndexOf('__HDR_END__');
+  let before = raw;
+  let hdrRaw = '';
+  if (hbegin >= 0) {
+    before = raw.slice(0, hbegin).replace(/\r?\n$/, '');
+    hdrRaw = hend > hbegin ? raw.slice(hbegin + '__HDR_BEGIN__'.length, hend) : '';
+  }
+  const m = before.match(/\n?__HEXORA_HTTP__(\d{3})\s*$/);
+  let status = 0;
+  let text = before;
+  if (m) {
+    status = Number(m[1]);
+    text = before.slice(0, before.length - m[0].length);
+  }
+  const hdrs = parseHeaderText(hdrRaw);
+  hdrs.__status = status;
+  const parsed = makeCurlResponse(text, hdrs);
+  if (method === 'HEAD') parsed.body = null;
+  return parsed;
+}
+
+/** Fetch via le stack reseau Android (BridgeService /net/fetch), comme le navigateur Android. */
+async function bridgeNetFetch(url, init = {}) {
+  const method = String(init.method || 'GET').toUpperCase();
+  const headers = { ...(init.headers || {}) };
+  const body = init.body;
+  const base = String(process.env.NATIVE_BRIDGE_URL || '').replace(/\/+$/, '');
+  const token = process.env.NATIVE_BRIDGE_TOKEN || '';
+  const payload = {
+    url: String(url), method, headers,
+    followRedirects: init.redirect !== 'manual',
+    timeoutMs: 15000,
+  };
+  if (body !== undefined && body !== null) {
+    payload.bodyBase64 = Buffer.from(typeof body === 'string' ? body : Buffer.isBuffer(body) ? body : String(body)).toString('base64');
+  }
+  const r = await globalThis.fetch(`${base}/net/fetch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Hexora-Token': token },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(25000),
+  });
+  const raw = await r.text();
+  if (!r.ok) throw new TypeError(`fetch failed: bridge net HTTP ${r.status}`);
+  let data;
+  try { data = JSON.parse(raw); } catch { throw new TypeError('fetch failed: reponse bridge invalide'); }
+  if (data.error) throw new TypeError(`fetch failed: ${data.error}`);
+  const bytes = Buffer.from(String(data.bodyBase64 || ''), 'base64');
+  const text = bytes.toString('utf8');
+  const status = Number(data.status) || 0;
+  const hdrs = data.headers && typeof data.headers === 'object' ? data.headers : {};
+  const headersObj = {
+    get: (name) => {
+      const v = hdrs[String(name).toLowerCase()];
+      return v === undefined ? null : v;
+    },
+    has: (name) => Object.prototype.hasOwnProperty.call(hdrs, String(name).toLowerCase()),
+  };
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: '',
+    headers: headersObj,
+    body: new ReadableStream({ start(c) { c.enqueue(bytes); c.close(); } }),
+    text: async () => text,
+    json: async () => JSON.parse(text),
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  };
+}
+
+/** Fetch via le navigateur/stack Android ou /system/bin/curl pour les URLs externes. */
 export function curlFetch(url, init = {}) {
+  if (process.env.HEXORA_DEVICE_BRIDGE === '1' && process.env.NATIVE_BRIDGE_URL && process.env.NATIVE_BRIDGE_TOKEN) {
+    return bridgeNetFetch(url, init);
+  }
   const method = String(init.method || 'GET').toUpperCase();
   const headers = init.headers || {};
   const body = init.body;
@@ -158,6 +302,25 @@ export function curlFetch(url, init = {}) {
       cp.stdin.end(buf);
     } else cp.stdin.end();
   });
+}
+
+/** Resolution DNS via le resolver Android (pont /net/dns) ou dns natif hors appareil. */
+export async function resolveHostIps(host) {
+  const base = String(process.env.NATIVE_BRIDGE_URL || '').replace(/\/+$/, '');
+  const token = process.env.NATIVE_BRIDGE_TOKEN || '';
+  if (process.env.HEXORA_DEVICE_BRIDGE === '1' && base && token) {
+    const r = await globalThis.fetch(`${base}/net/dns`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Hexora-Token': token },
+      body: JSON.stringify({ host: String(host) }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) { const e = new Error(`bridge dns HTTP ${r.status}`); e.code = 'ENOTFOUND'; throw e; }
+    const data = await r.json().catch(() => ({}));
+    if (data.error) { const e = new Error(data.error); e.code = 'ENOTFOUND'; throw e; }
+    return (data.addresses || []).filter(Boolean).map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
+  }
+  return dns.promises.lookup(String(host), { all: true, verbatim: true });
 }
 
 /** Fetch externe : curl sur Android embarque, fetch natif ailleurs ou pour localhost. */
