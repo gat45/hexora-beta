@@ -1032,6 +1032,35 @@ function startOp15() {
   }, 8000);
 }
 
+async function loadPlatformCard() {
+  const el = $('#platform-card');
+  if (!el) return;
+  try {
+    const p = await api('/api/platform/state');
+    const thermal = p.thermal?.maxTempC != null ? `${Number(p.thermal.maxTempC).toFixed(1)} °C` : '—';
+    const mem = p.memory?.availableMb != null ? `${p.memory.availableMb} Mo libres` : '—';
+    const policy = p.policy || {};
+    el.innerHTML = `
+      <div class="dash-top"><span class="dash-label">Plateforme · DeviceModel</span>
+        <button type="button" class="btn ghost sm" id="platform-tick-btn">Soin plateforme</button></div>
+      <div class="dash-value">${escapeHtml(p.states?.platform || 'inconnu')} <span class="dash-unit">${escapeHtml(p.states?.thermal || '')} · ${escapeHtml(p.states?.memory || '')}</span></div>
+      <div class="dash-sub">Qwen4 : ${escapeHtml(p.states?.qwen || '?')} · bridge : ${escapeHtml(p.states?.bridge || '?')} · thermique max : ${escapeHtml(thermal)} · ${escapeHtml(mem)}<br>
+      Politique : génération ${policy.allowGeneration === false ? 'refusée' : 'autorisée'}${policy.maxTokens ? ` (max ${policy.maxTokens} tokens)` : ''}${policy.allowVision === false ? ' · vision coupée' : ''}${policy.reasons?.length ? ` · ${escapeHtml(policy.reasons.join(', '))}` : ''}</div>`;
+    const btn = $('#platform-tick-btn');
+    if (btn) btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        const r = await api('/api/platform/tick', { method: 'POST' });
+        el.querySelector('.dash-sub').textContent = `Tick : ${(r.actions || []).map((a) => `${a.action}${a.ok ? ' ok' : ''}`).join(', ') || 'aucune action'}`;
+        setTimeout(() => loadPlatformCard().catch(() => {}), 1500);
+      } catch (e) { el.querySelector('.dash-sub').textContent = `Erreur tick : ${e.message}`; }
+      finally { btn.disabled = false; }
+    };
+  } catch (e) {
+    el.textContent = `Plateforme indisponible : ${e.message}`;
+  }
+}
+
 async function loadOp15() {
   if (op15Busy) return;
   op15Busy = true;
@@ -1040,6 +1069,7 @@ async function loadOp15() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     renderOp15(data);
+    await loadPlatformCard().catch(() => {});
     const err = $('#op15-error');
     if (err) err.hidden = true;
   } catch (e) {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { complete as defaultComplete, loadProviders } from './providers.mjs';
 import { searchMemory } from './memory.mjs';
 import { toolActionClass } from './tools.mjs';
+import { samplePlatform } from './platform.mjs';
 import { searchRag } from './rag.mjs';
 import { researchWeb } from './web.mjs';
 
@@ -216,8 +217,18 @@ export class Agent {
       return m;
     });
     const recent = this.trimContext(expanded);
-    for (const m of recent) {
-      const clean = { role: m.role, content: m.content ?? '' };
+    const hasImage = (m) => Array.isArray(m.content) && m.content.some((c) => c && c.type === 'image_url');
+    let lastImage = -1;
+    for (let i = 0; i < recent.length; i++) if (hasImage(recent[i])) lastImage = i;
+    for (let i = 0; i < recent.length; i++) {
+      const m = recent[i];
+      let content = m.content ?? '';
+      if (m.role === 'tool' && typeof content === 'string') content = content.slice(0, 6000);
+      if (Array.isArray(content) && i !== lastImage) {
+        // Une seule image (la plus recente) est transportee dans le contexte ; les anciennes sont omises.
+        content = content.map((c) => (c && c.type === 'image_url' ? { type: 'text', text: '[image antérieure omise]' } : c));
+      }
+      const clean = { role: m.role, content };
       if (m.tool_calls) clean.tool_calls = m.tool_calls;
       if (m.tool_call_id) clean.tool_call_id = m.tool_call_id;
       messages.push(clean);
@@ -431,7 +442,8 @@ export class Agent {
   recordProcedure(session) {
     try {
       const task = this.ensureTask(session);
-      const okSteps = (task.steps || []).filter((s) => s && s.ok && s.status === 'done');
+      // Une macro ne rejoue que les actions non sensibles (jamais de contournement de confirmation).
+      const okSteps = (task.steps || []).filter((s) => s && s.ok && s.status === 'done' && !this.tools.get(s.toolId)?.confirm);
       if (okSteps.length < 2) return;
       const seq = okSteps.map((s) => ({ toolId: s.toolId, args: s.args || {} }));
       const sig = stableStringify(seq.map((s) => s.toolId));
@@ -591,6 +603,13 @@ export class Agent {
     task.updatedAt = Date.now();
     this.save(session); // intention persistee AVANT l'effet
     let result;
+    let beforeUi = '';
+    if (effectful && UI_VERIFY_IDS.has(call.toolId)) {
+      try {
+        const b = await this.tools.execute('android_ui', {}, { internal: true, sessionId: session.id });
+        beforeUi = b.ok ? String(b.text || '') : '';
+      } catch { /* observation avant optionnelle */ }
+    }
     try {
       result = await this.tools.execute(call.toolId, call.args, {
         sessionId: session.id,
@@ -625,12 +644,21 @@ export class Agent {
     if (result?.ok && effectful && UI_VERIFY_IDS.has(call.toolId)) {
       try {
         const v = await this.tools.execute('android_ui', {}, { internal: true, sessionId: session.id });
-        const verification = { ok: Boolean(v.ok), at: Date.now(), summary: String(v.text || '').slice(0, 300) };
+        const afterUi = String(v.text || '');
+        const changed = beforeUi ? beforeUi !== afterUi : null;
+        const verification = {
+          ok: Boolean(v.ok) && changed !== false,
+          uiObservable: Boolean(v.ok),
+          changed,
+          at: Date.now(),
+          summary: afterUi.slice(0, 300),
+        };
         result.verification = verification;
         step.verified = verification.ok;
         step.afterUi = verification.summary;
-        this.addTrace(session, { type: 'verify', toolId: call.toolId, ok: verification.ok });
-        if (!verification.ok) result.text = `${result.text}\n[verification UI indisponible : ${verification.summary.slice(0, 160)}]`;
+        this.addTrace(session, { type: 'verify', toolId: call.toolId, ok: verification.ok, changed });
+        if (!v.ok) result.text = `${result.text}\n[verification UI indisponible : ${verification.summary.slice(0, 160)}]`;
+        else if (changed === false) result.text = `${result.text}\n[verification: aucun changement UI détecté]`;
       } catch (e) {
         step.verified = false;
         result.verification = { ok: false, error: String(e?.message || e) };
@@ -811,6 +839,55 @@ export class Agent {
     return { state: 'continue', anyFailed };
   }
 
+  /** Rejoue une procedure/macro stockee sans appel LLM (ExecDroid light). */
+  async runProcedure(procedureId, emit, opts = {}) {
+    const proc = (this.store.read('procedures', []) || []).find((p) => p && p.id === procedureId);
+    if (!proc) { emit({ type: 'error', message: 'Macro introuvable.' }); return null; }
+    const providers = loadProviders(this.store);
+    const session = opts.sessionId && this.getSession(opts.sessionId)
+      ? this.getSession(opts.sessionId)
+      : this.createSession({ provider: opts.provider || 'qwen4', title: `Macro · ${String(proc.goal || proc.id).slice(0, 42)}` });
+    const provider = providers[session.provider] || providers.qwen4;
+    this.renewTask(session, proc.goal || 'macro');
+    emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
+    emit({ type: 'status', message: `Macro « ${String(proc.goal || proc.id).slice(0, 60)} » — ${proc.steps.length} étapes sans LLM` });
+    let failed = false;
+    for (let i = 0; i < proc.steps.length; i++) {
+      const st = proc.steps[i] || {};
+      const tool = this.tools.get(st.toolId);
+      if (!tool || tool.confirm) {
+        emit({ type: 'error', message: `Macro refusee : etape ${i + 1} (${st.toolId}) absente ou sensible.` });
+        failed = true; break;
+      }
+      const call = { id: `macro_${i}_${Date.now().toString(36)}`, toolId: st.toolId, args: st.args || {} };
+      emit({ type: 'tool_start', id: call.id, toolId: call.toolId, args: call.args });
+      const started = Date.now();
+      let result;
+      try { result = await this.executeWithLedger(session, call, provider); }
+      catch (e) { result = { ok: false, text: String(e?.message || e), durationMs: Date.now() - started }; }
+      this.addTrace(session, { type: 'tool', toolId: call.toolId, ok: Boolean(result.ok), durationMs: Date.now() - started, macro: true });
+      session.messages.push({ role: 'tool', tool_call_id: call.id, content: result.ok ? result.text : `ERREUR: ${result.text}` });
+      emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: result.ok, text: result.text, durationMs: result.durationMs });
+      this.save(session);
+      if (!result.ok) { failed = true; break; }
+    }
+    if (failed) {
+      this.blockTask(session, 'macro en echec');
+      emit({ type: 'error', message: 'Macro interrompue : une etape a echoue (replanification requise).' });
+      return { sessionId: session.id, ok: false };
+    }
+    const text = `Macro exécutée (${proc.steps.length} étapes) : ${proc.goal || proc.id}`;
+    const task = this.ensureTask(session);
+    task.status = 'completed'; task.updatedAt = Date.now();
+    session.messages.push({ role: 'assistant', content: text });
+    this.addTrace(session, { type: 'done', macro: proc.id, steps: proc.steps.length });
+    this.updateCheckpoint(session, 'completed');
+    this.recordEpisode(session, 'completed', text);
+    this.save(session);
+    emit({ type: 'done', message: text, metrics: {}, tokensPerSecond: null, usage: null });
+    return { sessionId: session.id, ok: true };
+  }
+
   async loop(session, emit, signal) {
     const providers = loadProviders(this.store);
     const provider = providers[session.provider] || providers.qwen4;
@@ -840,9 +917,22 @@ export class Agent {
         return;
       }
       const lastUserText = contentText([...session.messages].reverse().find((m) => m.role === 'user')?.content || '');
+      const platformState = await samplePlatform().catch(() => null);
+      if (platformState?.ok && platformState.policy?.allowGeneration === false) {
+        emit({ type: 'error', message: `Plateforme bloquee (${platformState.policy.reasons.join(', ') || 'etat critique'}) : generation refusee.` });
+        this.blockTask(session, 'plateforme bloquee');
+        return;
+      }
       const rawTools = await this.tools.availableForModel(lastUserText);
       const activeMode = MODES.includes(session.mode) ? session.mode : 'LOCAL';
-      const tools = activeMode === 'LOCAL' ? rawTools.filter((t) => !WEB_TOOL_IDS.has(t.id)) : rawTools;
+      let tools = activeMode === 'LOCAL' ? rawTools.filter((t) => !WEB_TOOL_IDS.has(t.id)) : rawTools;
+      if (platformState?.ok) {
+        if (!platformState.caps.ui) tools = tools.filter((t) => !/^(android_|oem_)/.test(t.id));
+        if (!platformState.caps.root) tools = tools.filter((t) => !t.id.startsWith('root_'));
+      }
+      const effectiveProvider = platformState?.ok && platformState.policy?.maxTokens
+        ? { ...provider, maxTokens: Math.min(Number(provider.maxTokens) || 768, platformState.policy.maxTokens) }
+        : provider;
       const messages = this.buildMessages(session);
       if (truncationNote) messages.push({ role: 'system', content: truncationNote });
       if (replanNote) messages.push({ role: 'system', content: replanNote });
@@ -852,7 +942,7 @@ export class Agent {
       this.addTrace(session, { type: 'model_start', step, provider: session.provider });
       try {
         result = await this.completeImpl(
-          provider,
+          effectiveProvider,
           messages,
           tools,
           (delta) => {
@@ -945,7 +1035,7 @@ export class Agent {
             function: { name: c.toolId, arguments: JSON.stringify(c.args || {}) },
           })),
         });
-        const pc = await this.processCalls(session, calls, emit, provider);
+        const pc = await this.processCalls(session, calls, emit, effectiveProvider);
         this.save(session);
         if (pc.state === 'paused') return;
         lastToolFailed = pc.anyFailed;

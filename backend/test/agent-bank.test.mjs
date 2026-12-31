@@ -78,7 +78,7 @@ test('verification post-action UI : relecture android_ui apres android_tap', asy
   });
   tools.register({
     id: 'android_ui', description: 'ui test', kind: 'diagnostic', actionClass: 'read', confirm: false, params: {},
-    execute: async () => { uiReads++; return 'UI: Paramètres'; },
+    execute: async () => { uiReads++; return uiReads === 1 ? 'UI: Accueil' : 'UI: Paramètres'; },
   });
   let step = 0;
   const agent = new Agent({ store, tools, completeImpl: async () => {
@@ -88,11 +88,75 @@ test('verification post-action UI : relecture android_ui apres android_tap', asy
   } });
   const sid = await agent.runMessage('', 'tape', () => {});
   const s = agent.getSession(sid);
-  assert.equal(uiReads, 1);
+  assert.equal(uiReads, 2, 'une observation avant + une apres');
   const tapStep = s.task.steps.find((x) => x.toolId === 'android_tap');
   assert.equal(tapStep.verified, true);
   assert.match(tapStep.afterUi, /Paramètres/);
   assert.ok(s.task.trace.some((t) => t.type === 'verify'));
+});
+
+test('macro on success : procedure rejouee sans appel LLM', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
+  let executed = 0;
+  tools.register({ id: 'm_read', description: 'r', kind: 'diagnostic', actionClass: 'read', confirm: false, params: {}, execute: async () => { executed++; return 'r'; } });
+  tools.register({ id: 'm_write', description: 'w', kind: 'note', actionClass: 'draft', confirm: false, params: {}, execute: async () => { executed++; return 'w'; } });
+  let step = 0;
+  const agent = new Agent({ store, tools, completeImpl: async () => {
+    step++;
+    if (step === 1) return { content: '', toolCalls: [{ id: '1', toolId: 'm_read', args: {} }, { id: '2', toolId: 'm_write', args: {} }] };
+    return { content: 'ok', toolCalls: [] };
+  } });
+  const sid = await agent.runMessage('', 'fais les deux', () => {});
+  const s = agent.getSession(sid);
+  assert.equal(s.task.status, 'completed');
+  const proc = (store.read('procedures', []) || []).find((p) => p.steps.length >= 2);
+  assert.ok(proc, 'procedure enregistree');
+  const before = executed;
+  let llmCalled = 0;
+  const agent2 = new Agent({ store, tools, completeImpl: async () => { llmCalled++; return { content: 'x', toolCalls: [] }; } });
+  const ev = [];
+  const res = await agent2.runProcedure(proc.id, (e) => ev.push(e));
+  assert.equal(res.ok, true);
+  assert.equal(llmCalled, 0, 'macro ne doit pas appeler le LLM');
+  assert.equal(executed - before, 2, 'deux etapes rejouees');
+  assert.ok(ev.some((e) => e.type === 'tool_end' && e.ok));
+  assert.ok(ev.some((e) => e.type === 'done'));
+});
+
+test('golden-state : 10 taches locales verifient l etat final (pas le transcript)', async () => {
+  const scenarios = [
+    ['ouvrir_wifi', 'wifi', 'on'], ['ouvrir_bluetooth', 'bluetooth', 'on'], ['mode_avion', 'airplane', 'on'],
+    ['luminosite', 'brightness', '80'], ['volume', 'volume', '30'], ['ouvrir_parametres', 'settings', 'open'],
+    ['lire_ecran', 'screen', 'read'], ['notif_off', 'notifications', 'off'], ['rotation', 'rotation', 'locked'],
+    ['batterie_saver', 'battery_saver', 'on'],
+  ];
+  let passed = 0;
+  for (const [name, key, value] of scenarios) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hexora-golden-'));
+    try {
+      const store = new JsonStore(dir);
+      const world = {};
+      const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
+      tools.register({
+        id: 'set_device_state', description: 'etat de test', kind: 'test', confirm: false,
+        params: { key: { type: 'string', required: true }, value: { type: 'string', required: true } },
+        execute: async ({ key: k, value: v }) => { world[k] = v; return `etat ${k}=${v}`; },
+      });
+      let step = 0;
+      const agent = new Agent({ store, tools, completeImpl: async () => {
+        step++;
+        if (step === 1) return { content: '', toolCalls: [{ id: '1', toolId: 'set_device_state', args: { key, value } }] };
+        return { content: 'ok', toolCalls: [] };
+      } });
+      const sid = await agent.runMessage('', name, () => {});
+      const s = agent.getSession(sid);
+      const ok = s.task.status === 'completed' && world[key] === value && s.task.steps.some((x) => x.ok && x.status === 'done');
+      if (ok) passed++;
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+  assert.equal(passed, 10, '10/10 taches golden-state reussies');
 });
 
 test('bank agent Android locale : scenarios pass^k (k=3)', async () => {

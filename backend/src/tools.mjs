@@ -19,6 +19,7 @@ import { classifySource, retrievalVerdict } from './coverage.mjs';
 import { indexRag, searchRag, ragStatus, clearRag } from './rag.mjs';
 import { gitLocal, gitRemote, gitClone } from './git.mjs';
 import { redditApi } from './reddit.mjs';
+import { samplePlatform, tickPlatform } from './platform.mjs';
 
 const MAX_RESULT = 8000;
 const truncate = (s, n = MAX_RESULT) => (s.length > n ? `${s.slice(0, n)}… [tronqué]` : s);
@@ -1264,13 +1265,43 @@ export class ToolRegistry {
     });
 
     this.register({
+      id: 'platform_status',
+      description: 'DeviceModel unifie : etat bridge/Qwen4, memoire/PSS, thermique, politiques de generation (raisons). Lecture seule.',
+      kind: 'diagnostic',
+      actionClass: 'read',
+      confirm: false,
+      params: {},
+      execute: async () => JSON.stringify(await samplePlatform({ force: true })),
+    });
+    this.register({
+      id: 'platform_tick',
+      description: 'Self-care plateforme borne : echantillonne DeviceModel et redemarre Qwen4 si le pont repond mais que le moteur est arrete.',
+      kind: 'oem',
+      actionClass: 'act_reversible',
+      confirm: false,
+      params: {},
+      execute: async () => JSON.stringify(await tickPlatform({ force: true })),
+    });
+
+    this.register({
       id: 'android_ui',
-      description: 'Lit l\'arbre d\'accessibilite de l\'ecran Android courant (textes, descriptions, ids, coordonnees). A utiliser avant de taper. Retourne un JSON compact.',
+      description: 'Lit l\'arbre d\'accessibilite de l\'ecran Android courant : chaque noeud a un ref stable (n0, n1...), texte, desc, id, bounds, center. A utiliser avant de taper ; puis android_tap_ref(ref). Retourne un JSON compact.',
       kind: 'device-read',
       confirm: false,
       params: {},
       available: adbAvail,
       execute: async () => {
+        if (await bridgeAvailable('/health')) {
+          const raw = await bridgeGet('/ui/observe', 8000);
+          try {
+            const obs = JSON.parse(raw);
+            const nodes = Array.isArray(obs.nodes) ? obs.nodes : [];
+            // Expose aussi les candidats cliquables (espace d'actions discretise facon V-Droid).
+            const candidates = nodes.filter((n) => n && n.clickable && n.center && (n.text || n.desc || n.id))
+              .map((n) => ({ ref: n.ref, label: (n.text || n.desc || n.id || '').slice(0, 80), center: n.center }));
+            return JSON.stringify({ focus: obs.focus || '', nodeCount: obs.nodeCount || nodes.length, nodes: nodes.slice(0, 80), candidates: candidates.slice(0, 40) });
+          } catch { return raw.slice(0, 7000); }
+        }
         const nodes = await this.adb.uiTree();
         return JSON.stringify(nodes.slice(0, 80));
       },
@@ -1327,6 +1358,17 @@ export class ToolRegistry {
         await this.adb.tap(nx, ny);
         return `Tap a (${Math.round(nx)}, ${Math.round(ny)}).`;
       },
+    });
+
+    this.register({
+      id: 'android_tap_ref',
+      description: 'Tape sur un noeud precis de la derniere observation android_ui par sa reference stable (ref ex: n12), sans coordonnees libres.',
+      kind: 'device-action',
+      actionClass: 'act_reversible',
+      confirm: true,
+      params: { ref: { type: 'string', description: 'Reference du noeud issue de android_ui (n0, n1...)', required: true } },
+      available: async () => ({ ok: await bridgeAvailable('/health'), reason: 'pont natif non joignable (lancer Hexora Harness)' }),
+      execute: async ({ ref }) => bridgePost('/ui/act', { action: 'tap_ref', ref: String(ref) }),
     });
 
     this.register({

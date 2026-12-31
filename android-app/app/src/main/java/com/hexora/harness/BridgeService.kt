@@ -631,11 +631,16 @@ class BridgeService : Service() {
                         if (nodes.length() < 200) {
                             fun a(n: String) = p.getAttributeValue(null, n) ?: ""
                             val o = JSONObject()
+                            val bounds = a("bounds")
+                            o.put("ref", "n${nodes.length()}")
                             o.put("text", a("text"))
                             o.put("desc", a("content-desc"))
                             o.put("id", a("resource-id"))
                             o.put("cls", a("class"))
-                            o.put("bounds", a("bounds"))
+                            o.put("bounds", bounds)
+                            boundsCenter(bounds)?.let { c ->
+                                o.put("center", JSONArray().put(c.first).put(c.second))
+                            }
                             o.put("clickable", a("clickable") == "true")
                             o.put("enabled", a("enabled") == "true")
                             nodes.put(o)
@@ -698,6 +703,23 @@ class BridgeService : Service() {
                 if (x == Int.MIN_VALUE || y == Int.MIN_VALUE || x < 0 || y < 0) throw BridgeIO.ProtocolError(400)
                 cmd = "input tap $x $y"
                 targetDesc = "x=$x y=$y"
+            }
+            "tap_ref" -> {
+                val ref = requiredString(args, "ref")
+                val nodes = before.optJSONArray("nodes")
+                var found: JSONObject? = null
+                if (nodes != null) {
+                    for (i in 0 until nodes.length()) {
+                        val n = nodes.optJSONObject(i) ?: continue
+                        if (n.optString("ref") == ref) { found = n; break }
+                    }
+                }
+                val node = found ?: return JSONObject().put("executed", false)
+                    .put("reason", "ref introuvable: $ref (relance android_ui)").put("beforeFocus", beforeFocus).toString()
+                val c = boundsCenter(node.optString("bounds"))
+                    ?: return JSONObject().put("executed", false).put("reason", "bounds invalides pour $ref").toString()
+                cmd = "input tap ${c.first} ${c.second}"
+                targetDesc = "ref=$ref (${node.optString("text").ifBlank { node.optString("desc").ifBlank { node.optString("id") } }}) centre=${c.first},${c.second}"
             }
             "tap_text", "tap_desc", "tap_id" -> {
                 val key = when (action) { "tap_text" -> "text"; "tap_desc" -> "desc"; else -> "id" }

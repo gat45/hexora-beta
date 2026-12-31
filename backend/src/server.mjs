@@ -12,6 +12,7 @@ import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mj
 import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
 import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
 import { addMemory, searchMemory, formatMemoryHits, memoryCoverage, normalizeMemoryItems } from './memory.mjs';
+import { samplePlatform, tickPlatform, clearPlatformCache } from './platform.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -551,6 +552,37 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   if (method === 'POST' && autoRunMatch) {
     const result = await runAutomationNow({ store, agent }, autoRunMatch[1]);
     return result ? sendJson(res, 200, result) : sendJson(res, 404, { error: 'automatisation introuvable' });
+  }
+
+  // --- plateforme : DeviceModel + politique + self-care borne ---
+  if (method === 'GET' && pathname === '/api/platform/state') {
+    return sendJson(res, 200, await samplePlatform({ force: url.searchParams.get('force') === '1' }));
+  }
+  if (method === 'POST' && pathname === '/api/platform/tick') {
+    return sendJson(res, 200, await tickPlatform({ force: true }));
+  }
+  if (method === 'GET' && pathname === '/api/debug/mem') {
+    const mem = process.memoryUsage();
+    const sessions = store.read('sessions', {});
+    const list = sessions && typeof sessions === 'object' ? Object.values(sessions) : [];
+    return sendJson(res, 200, {
+      time: Date.now(), uptimeSec: Math.round(process.uptime()),
+      rss: mem.rss, heapUsed: mem.heapUsed, heapTotal: mem.heapTotal, external: mem.external, arrayBuffers: mem.arrayBuffers,
+      sessions: list.length,
+      totalMessages: list.reduce((n, s) => n + (Array.isArray(s.messages) ? s.messages.length : 0), 0),
+      episodes: (store.read('episodes', []) || []).length,
+      procedures: (store.read('procedures', []) || []).length,
+      automations: (store.read('automations', []) || []).length,
+    });
+  }
+  // --- procedures / macros rejouables sans LLM (ExecDroid light) ---
+  if (method === 'GET' && pathname === '/api/procedures') {
+    return sendJson(res, 200, store.read('procedures', []));
+  }
+  const procRunMatch = pathname.match(/^\/api\/procedures\/([A-Za-z0-9_-]+)\/run$/);
+  if (method === 'POST' && procRunMatch) {
+    const body = await readJson(req).catch(() => ({}));
+    return sseRun((emit, signal) => agent.runProcedure(procRunMatch[1], emit, { sessionId: body.sessionId, provider: body.provider, signal }));
   }
 
   // --- outils ---
