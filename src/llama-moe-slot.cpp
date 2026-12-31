@@ -1807,6 +1807,7 @@ llama_moe_slot_runtime::~llama_moe_slot_runtime() {
 void llama_moe_slot_runtime::discard_deferred() {
 #ifdef HX47_ENABLED
     if(pimpl->hx47_job.drain())moe_log("HX47 drained cancelled flight");
+    pimpl->hx47_job.router.pending=false;
 #endif
     pimpl->abort_all_decode_split();
     for (auto & pending : pimpl->deferred) {
@@ -4746,6 +4747,7 @@ void llama_moe_slot_runtime::impl::safe_slot_ids_guard::commit(const std::vector
 void llama_moe_slot_runtime::impl::process_begin_round() {
 #ifdef HX47_ENABLED
     if(hx47_job.drain())record_step_error(first_moe_layer,"HX47 uncollected previous round");
+    hx47_job.router.pending=false;
 #endif
     abort_all_decode_split();
     if (!stage2_step_active) {
@@ -8595,7 +8597,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
     auto op=[](ggml_tensor*dst,int ith,int,void*raw){
         if(ith)return;
         const int keep=(int)dst->ne[0];
-        const int cpu_n=hx47::cpu_mode();
+        int cpu_n=hx47::cpu_mode();
         const int policy=cpu_n?100+cpu_n:hx47::mode();
         auto&u=*static_cast<impl::map_userdata*>(raw);
         auto&p=*u.runtime->pimpl;
@@ -8609,9 +8611,14 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
         if(p.has_step_error()){p.hx47_job.drain();return;}
         try{
             const auto arm=hx47::all_layers()?hx47::arm():hx47::Arm::off;
+            const bool guarded=arm==hx47::Arm::htp && p.hx47_job.router.log;
             if(arm==hx47::Arm::htp){
                 p.hx47_job.launch_us=hx47::us();
-                return;
+                if(!guarded) return;
+                hx47::require(keep==8 && !p.hx47_job.router.pending,"HX52 launch order");
+                const int route=p.hx47_job.router.begin(p.graph_epoch,u.layer,n,p.hx47_job.launch_us);
+                if(!route) return;
+                cpu_n=route==1?2:0;
             }
             hx47::Demand mapped_plan;
             std::vector<hx47::Work> batch(n);
@@ -8690,15 +8697,22 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                         for(int r=0;r<8;r++){
                             auto s=slots[r];
                             if(arm==hx47::Arm::resident && s==-1)continue;
-                            if(r>=keep && cpu_n){
+                            if(cpu_n && r>=(guarded?6:keep)){
                                 auto chunk=size_t(s)/(size_t)per;
                                 auto local=size_t(s)%size_t(per);
                                 hx47::require(chunk<peers->size()&&peers->at(chunk)!=nullptr,"HXCPU absent backing");
                                 auto*t=peers->at(chunk);
                                 hx47::require(t->data!=nullptr,"HXCPU null data");
-                                auto ptr=(const unsigned char*)t->data + local*st.dec_bindings.at(idx).tiled_bytes;
-                                if(i<2) w.cpu[r-keep][fam-1]=ptr;
-                                else w.cpu[r-keep][fam-1]=ptr;
+                                const auto *tile=static_cast<const unsigned char*>(t->data);
+                                if(guarded){
+                                    // Own all six matrices until the async worker joins.
+                                    hx47::require(t->type==GGML_TYPE_Q4_0 && t->ne[2]==per &&
+                                        (local+1)*hx47::M<=ggml_nbytes(t),"HX52 CPU tile bounds");
+                                    if(w.hx52_tiles.empty())w.hx52_tiles.resize(6*hx47::M);
+                                    auto *owned=w.hx52_tiles.data()+((r-6)*3+fam-1)*hx47::M;
+                                    std::memcpy(owned,tile+local*hx47::M,hx47::M);
+                                    w.cpu[r-6][fam-1]=owned;
+                                }else w.cpu[r-keep][fam-1]=tile+local*st.dec_bindings.at(idx).tiled_bytes;
                             } else {
                                 hx47::require(s>=0&&size_t(s)/(size_t)per<peers->size()&&peers->at(s/per)!=nullptr,"HX47 absent backing");
                             }
@@ -8845,6 +8859,19 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
             if(arm==hx47::Arm::htp){
                 if(wt)trace.begin(p.graph_epoch,u.layer,n);
                 std::memmove(dst->data,dst->src[0]->data,ggml_nbytes(dst));
+                auto &router=p.hx47_job.router;
+                if(router.log){
+                    hx47::require(router.matches(p.graph_epoch,u.layer,n) && keep_in==8,"HX52 collect order");
+                    bool exact=true;
+                    if(router.choice){
+                        std::vector<hx47::IDs> expected;
+                        for(int row=0;row<n;++row) expected.push_back(hx47_read_ids(dst->src[1],row));
+                        auto pair=p.hx47_job.join(expected,p.graph_epoch,u.layer);
+                        exact=hx52::commit(static_cast<float*>(dst->data),size_t(dst->ne[0]),n,pair);
+                        p.hx47_collects.fetch_add(1,std::memory_order_relaxed);
+                    }
+                    router.finish(exact,join_us,hx47::us());
+                }
                 report("HX47P arm=1 epoch=%llu layer=%d rows=%d window_us=%lld wait_us=0 gpu_us=0 bytes=0 kernel_ns=0",
                     (unsigned long long)p.graph_epoch,u.layer,n,(long long)(join_us-p.hx47_job.launch_us));
                 save();return;
