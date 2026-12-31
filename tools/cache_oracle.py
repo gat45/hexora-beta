@@ -32,29 +32,27 @@ PROMPTS = [
 PROFILES = {
     'c0': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '0', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '0',
            'LLAMA_MOE_SHARED_PF_DEC_POOL': '0', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
-           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0', 'LLAMA_MOE_PREFILL_PROTECT_DECODE': '0'},
     'c1': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '0',
            'LLAMA_MOE_SHARED_PF_DEC_POOL': '0', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
-           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0', 'LLAMA_MOE_PREFILL_PROTECT_DECODE': '0'},
     'c2': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '1',
            'LLAMA_MOE_SHARED_PF_DEC_POOL': '0', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
-           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0', 'LLAMA_MOE_PREFILL_PROTECT_DECODE': '0'},
     'c3': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '0', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '0',
            'LLAMA_MOE_SHARED_PF_DEC_POOL': '1', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
-           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0', 'LLAMA_MOE_PREFILL_PROTECT_DECODE': '0'},
     'c4': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '1',
            'LLAMA_MOE_SHARED_PF_DEC_POOL': '1', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
-           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0', 'LLAMA_MOE_PREFILL_PROTECT_DECODE': '0'},
     'c5': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '1',
            'LLAMA_MOE_SHARED_PF_DEC_POOL': '1', 'LLAMA_MOE_PREFETCH_REFRESH': '1',
-           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0', 'LLAMA_MOE_PREFILL_PROTECT_DECODE': '0'},
+    'c6': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '1',
+           'LLAMA_MOE_SHARED_PF_DEC_POOL': '1', 'LLAMA_MOE_PREFETCH_REFRESH': '1',
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0', 'LLAMA_MOE_PREFILL_PROTECT_DECODE': '1'},
 }
-# C6 ("protect decode experts during prefill") is intentionally NOT runnable:
-# no native control message/switch has been verified to make it distinct from C5.
-# A capture requesting c6 is rejected until such a native signature is proven.
-UNSUPPORTED_PROFILES = {
-    'c6': 'no confirmed native switch/signature for decode-expert protection during prefill; would duplicate C5',
-}
+UNSUPPORTED_PROFILES = {}
 
 def verify_native_profile(native_text, profile):
     """Check native startup signatures against the requested profile.
@@ -141,6 +139,7 @@ PROFILE_RUNTIME = {
     'c3': {'prefetch': 0, 'refresh': 0, 'ready': 1, 'shared_pf_dec_pool': True,  'prefill_dec_ram_hit': False},
     'c4': {'prefetch': 8, 'refresh': 0, 'ready': 1, 'shared_pf_dec_pool': True,  'prefill_dec_ram_hit': False},
     'c5': {'prefetch': 8, 'refresh': 1, 'ready': 1, 'shared_pf_dec_pool': True,  'prefill_dec_ram_hit': False},
+    'c6': {'prefetch': 8, 'refresh': 1, 'ready': 1, 'shared_pf_dec_pool': True,  'prefill_dec_ram_hit': False},
 }
 
 def build_runtime(profile, cache_slots):
@@ -618,29 +617,237 @@ def cmd_simulate(args):
     Path(args.out).write_text(json.dumps(result, indent=2), encoding='utf-8')
     print('\nwrote', args.out)
 
+# Cold process campaign. Do not equate Android process restart with cold UFS.
+CASES = dict(C0='00000', C1='10000', C2='11000', C3='00100',
+             C4='11100', C5='11110', C6='11111')
+FLAGS = ('LOOKAHEAD_PREFETCH', 'LOOKAHEAD_MOMENTUM', 'SHARED_PF_DEC_POOL',
+         'PREFETCH_REFRESH')
+
+
+PROTECTION = 'LLAMA_MOE_PREFILL_PROTECT_DECODE'
+
+
+def settings(case):
+    bits = CASES[case]
+    env = dict(zip(FLAGS, map(int, bits)))
+    depth = 8 if env['LOOKAHEAD_PREFETCH'] else 0
+    env.update(EXPERT_READY=1, EXPERT_IO_BUDGET=0, PREFETCH_H1_FRONT=0,
+               LOOKAHEAD_HORIZON=2, LOOKAHEAD_PREFETCH_DEPTH=depth,
+               PREFETCH_READ=depth)
+    env = {'LLAMA_MOE_' + k: str(v) for k, v in env.items()}
+    env[PROTECTION] = bits[4]
+    return env
+
+
+def plan(repeats=6):
+    for rep in range(repeats):
+        for j in range(10):
+            pi = (j + rep) % 10
+            for k in range(7):
+                yield rep, pi, 'C' + str((10 * rep + j + k) % 7)
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def protection_evidence(case, log):
+    rows = re.findall(
+        r'decode-protection: enabled=([01]) path=shared layer=(\d+) eligible=([01]) '
+        r'hits=(\d+) free_fills=(\d+) delta=(\d+) replace=([01])', log)
+    shared, protected = int(CASES[case][2]), int(CASES[case][4])
+    require(bool(rows) == bool(shared), 'shared planning evidence missing or unexpected')
+    layers, eligible_layers, delta_layers = set(), set(), set()
+    for row in rows:
+        on, layer, eligible, hits, free, delta, replace = map(int, row)
+        require(on == protected and 0 <= layer < 40 and
+                replace == (eligible and not protected), 'wrong native protection decision')
+        layers.add(layer)
+        if eligible:
+            eligible_layers.add(layer)
+            if delta:
+                delta_layers.add(layer)
+    return dict(observed_layers=sorted(layers), eligible_layers=sorted(eligible_layers),
+                eligible_with_delta=sorted(delta_layers))
+
+
+def active(case, log):
+    # Only the fresh :qwen PID, never a global logcat or a config echo.
+    patterns = (r'lookahead-prefetch: on depth=[1-9]',
+                r'lookahead-momentum: enabled=1',
+                r'shared-pf-pool: active routes=[1-9]',
+                r'prefetch-refresh: enabled=1',
+                r'decode-protection: enabled=1')
+    bits = ''.join(str(int(bool(re.search(p, log)))) for p in patterns)
+    require(bits == CASES[case], f'{case} expected {CASES[case]}, observed {bits}')
+    require('decode-cache: on cache=' in log, 'missing startup evidence')
+    if bits[0] == '1':
+        require('lookahead-prefetch: off' not in log and
+                f'lookahead-momentum: enabled={bits[1]}' in log and
+                f'lookahead-momentum: enabled={1-int(bits[1])}' not in log,
+                'lookahead/momentum conflict')
+    else:
+        require('lookahead-prefetch: off' in log, 'no explicit off evidence')
+    require(re.search(r'(?i)\bdflash[-_ ]?2\b', log), 'DFlash2 identity unconfirmed')
+    require(re.search(r'(?i)(?:htp|hexagon).*v81|v81.*(?:htp|hexagon)', log),
+            'HTP v81 identity unconfirmed')
+    if bits[0] == '1':
+        require(re.search(r'adaptive-lookahead: enabled=\d configured=8 effective=[1-9]', log),
+                'lookahead depth unconfirmed')
+    protection_evidence(case, log)
+    return bits
+
+
+def validate_tokens(resp, n):
+    tokens, t = resp['tokens'], resp['timings']
+    require(resp['stop'] and not resp['truncated'] and resp['stop_type'] == 'limit'
+            and len(tokens) == t['predicted_n'] == resp['tokens_predicted'] == n
+            and all(type(x) is int and x >= 0 for x in tokens), 'invalid final tokens')
+    cfg = resp['generation_settings']
+    require(cfg['speculative.types'] == 'draft-dflash' and cfg['temperature'] == 0
+            and cfg['seed'] == 42 and t['cache_n'] == 0, 'wrong generation settings')
+    require(t['draft_steps'] > 0 and t['draft_n'] > 0 and t['draft_verify_rows'] > 0
+            and 0 <= t['draft_n_accepted'] <= min(n, t['draft_n'])
+            and 0 <= t['draft_rollback_rows'] <= t['draft_verify_rows']
+            and t['predicted_ms'] > 0, 'invalid DFlash counters')
+    return dict(tokens=tokens, validated_tps=(n-1)*1000/t['predicted_ms'],
+                timings=t, model=resp['model'])
+
+
+def audit(route, hx, pager, *, cold=True):
+    records, _ = parse_trace(route)
+    for line in route.splitlines():
+        if line.startswith(('RT ', 'RT2 ')):
+            p = line.split()
+            require(p[0] == 'RT2' and int(p[4]) == 8 and int(p[3]) > 0
+                    and all(len(set(map(int, p[i:i+8]))) == 8
+                            for i in range(7, len(p), 8)), 'invalid top-8')
+    routes = {(r['epoch'], layer): r for layer, seq in enumerate(records)
+              for r in seq if r['window']}
+    lookup, native, snap = {}, {}, {}
+    for items, dest in ((parse_lookup(route), lookup), (parse_snapshots(route), snap)):
+        for r in items:
+            if r['window']:
+                key = r['epoch'], r['layer']
+                require(key not in dest, f'duplicate {key}')
+                dest[key] = r
+    for line in hx.splitlines():
+        if not line.startswith('HX47W '):
+            continue
+        d = {k:int(v) for k,v in re.findall(r'(\w+)=(-?\d+)', line)}
+        if d['window']:
+            key = d['epoch'], d['layer']
+            require(key not in native, f'duplicate HX47W {key}')
+            native[key] = d
+    require(routes.keys() == lookup.keys() == native.keys() == snap.keys(),
+            'RT2/L/HX47W/S coverage mismatch')
+    epochs = {e for e,l in routes if l != 39}
+    require(epochs and all((e,l) in routes for e in epochs for l in range(40)),
+            'incomplete 40-layer pass')
+    totals = [dict(unique=0, miss=0, bytes=0, wall_ns=0, pread_ns=0) for _ in records]
+    for key, r in routes.items():
+        a, b = lookup[key], native[key]
+        req, resident = set(r['req']), set(a['resident'])
+        require(a['managed'] and b['managed'] and a['n_used'] == 8
+                and a['rows'] == b['rows'] == r['rows']
+                and a['unique'] == b['unique'] == len(req)
+                and set(a['hit_ids']) == req & resident
+                and set(a['miss_ids']) == req - resident
+                and a['hits'] == len(req & resident)
+                and a['misses'] == b['miss'] == len(req - resident), f'lookup {key}')
+        for field in totals[key[1]]:
+            totals[key[1]][field] += b[field]
+    chunks = [sum(snap[e,l]['backed'] for l in range(40))/40 for e in sorted(epochs)]
+    budgets = list(map(int, re.findall(r'\bbudget=(\d+)', pager)))
+    require(budgets or not cold, 'missing pager telemetry')
+    tail = [k for k in routes if k[0] not in epochs]
+    return dict(layers=totals, events=len(routes), isolated_l39_events=len(tail),
+                isolated_l39_misses=sum(native[k]['miss'] for k in tail), chunks_per_pass=chunks,
+                budgets=budgets, target_85_86=85 <= sum(chunks)/len(chunks) <= 86)
+
+
+def campaign(args):
+    selected = args.cases.split(',')
+    require(len(set(selected)) == len(selected) and set(selected) <= CASES.keys(), 'bad cases')
+    repeats = getattr(args, 'repeats', 6)
+    prompt_text = getattr(args, 'prompts', None)
+    if prompt_text:
+        allowed_prompts = {int(x) for x in prompt_text.split(',')}
+    else:
+        allowed_prompts = set(range(10))
+    require(allowed_prompts and allowed_prompts <= set(range(10)), 'bad prompts')
+    jobs = [(rep, pi, case) for rep, pi, case in plan(repeats)
+            if case in selected and pi in allowed_prompts]
+    root = Path(args.out)
+    root.mkdir(parents=True, exist_ok=False)
+    configs = {case: settings(case) for case in selected}
+    (root/'plan.json').write_text(json.dumps(dict(jobs=jobs, prompts=PROMPTS, configurations=configs,
+        flags=list(FLAGS)+['decode_protection'], cases=CASES,
+        protection=PROTECTION, n_predict=args.n_predict), indent=2))
+    print(len(jobs), 'cold process runs planned')
+    if not args.execute:
+        return
+    require(args.token_file and args.serial, 'specify --serial and --token-file')
+    require('C0' in selected, 'C0 required for paired validation')
+    baseline = {}
+    exposed = 0
+    for rep, pi, case in jobs:
+        dest = root/f'r{rep+1}-p{pi}-{case}'
+        opts = vars(args).copy()
+        opts.update(out=str(dest), case=case, persistent=False, prompts=str(pi))
+        result = cmd_capture(argparse.Namespace(**opts))[0]
+        if case == 'C6' and result['protection']['eligible_with_delta']:
+            exposed += 1
+        identity = (result['model'], result['tokens'])
+        if pi in baseline:
+            require(identity == baseline[pi], f'{dest}: token or model divergence')
+        else:
+            require(case == 'C0' or rep == 0, 'missing reference')
+            # First block may start on a rotated variant. Compare every member,
+            # including C0, before marking the block as paired.
+            baseline[pi] = identity
+        with (root/'results.jsonl').open('a', encoding='utf-8') as fp:
+            fp.write(json.dumps(dict(result, rep=rep+1, case=case))+'\n')
+    (root/'complete.json').write_text(json.dumps(dict(paired_runs=len(jobs), c6_with_eligible_delta=exposed)))
+
+
 def cmd_capture(args):
+    case = getattr(args, 'case', None)
     adb = [args.adb, '-s', args.serial]
     token = Path(args.token_file).read_text().strip()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=False)
     uid = uuid.uuid4().hex
-    def run(cmd, data=None, timeout=60, check=False):
+    def run(cmd, data=None, timeout=60, check=True):
         return subprocess.run(adb + cmd, input=data, capture_output=True, timeout=timeout, check=check).stdout
     def app(cmd, data=None):
         return run(['shell', '-T', 'run-as ' + PKG + ' sh -c ' + shlex.quote(cmd)], data=data)
     def stop():
         run(['shell', 'am', 'force-stop', PKG])
-    env = build_env(args.profile, args.env)
+    profile = getattr(args, 'profile', None) or (case.lower() if case else 'c0')
+    env = build_env(profile, getattr(args, 'env', []))
+    cache_slots = getattr(args, 'cache_slots', 132)
     route_rel = 'files/route_cap.txt'
     log_rel = 'files/route_cap.log'
     pager_rel = 'files/pager_cap.log'
     results = []
+    if case:
+        overrides = settings(case)
+        env = [v for v in env if v.split('=', 1)[0] not in overrides]
+        env += [f'{k}={v}' for k,v in overrides.items()]
+        for rel in (route_rel, log_rel, pager_rel):
+            env = [v.replace('/'+rel, '/'+rel+'.'+uid) for v in env]
+        route_rel, log_rel, pager_rel = [x+'.'+uid for x in (route_rel, log_rel, pager_rel)]
+        (out/'requested.json').write_text(json.dumps(env, indent=2))
+
     def configuration(rel, data):
         backup = rel + '.hx47-' + uid
         status = app(f'set -e; test ! -L {rel}; test ! -e {backup}; '
                      f'if test -e {rel}; then test -f {rel}; mv {rel} {backup}; echo saved; else echo absent; fi').decode().strip()
         if status not in ('saved', 'absent'):
             raise RuntimeError('unexpected config status ' + status)
+        saved.append((rel, status))
         app(f'set -Ce; umask 077; cat > {rel}', data)
         got = app('cat ' + rel)
         if got.replace(b'\r\n', b'\n') != data.replace(b'\r\n', b'\n'):
@@ -649,14 +856,17 @@ def cmd_capture(args):
     stop()
     saved = []
     try:
-        runtime_json = build_runtime(args.profile, args.cache_slots)
+        runtime_json = build_runtime(profile, cache_slots)
         st_runtime = configuration(RUNTIME, runtime_json)
         saved.append((RUNTIME, st_runtime))
         st_env = configuration(ENV, ('\n'.join(env) + '\n').encode())
         saved.append((ENV, st_env))
+        if case:
+            (out/'runtime.json').write_bytes(runtime_json)
         local_bridge = run(['forward', 'tcp:0', 'tcp:8790']).decode().strip()
-        local_server = run(['forward', 'tcp:0', 'tcp:8080']).decode().strip()
+        local_server = None
         try:
+            local_server = run(['forward', 'tcp:0', 'tcp:8080']).decode().strip()
             bridge = 'http://127.0.0.1:' + local_bridge
             server = 'http://127.0.0.1:' + local_server
             indices = [int(x) for x in args.prompts.split(',')]
@@ -675,9 +885,21 @@ def cmd_capture(args):
 
             verified = {'done': False, 'details': None}
 
+            def pid():
+                value = run(['shell', 'pidof', PKG+':qwen'], check=False).decode().strip()
+                require(value.isdigit(), 'expected one :qwen PID')
+                return value
+
             def send_prompt(pi, prev_route, prev_log, prev_pager):
                 actual_env = app('cat ' + ENV)
                 (out / 'debug_env_actual.txt').write_bytes(actual_env)
+                if case:
+                    process = pid()
+                    def logs():
+                        require(pid() == process, 'qwen restarted')
+                        return run(['logcat', '-d', '--pid='+process, '-T', start_time,
+                                    '-v', 'threadtime']).decode('utf-8', 'replace')
+                    startup = logs()
                 key = app('cat files/backend/qwen_api.key').decode().strip().splitlines()[-1].strip()
                 body = dict(prompt=PROMPTS[pi], n_predict=args.n_predict, temperature=0, seed=42,
                             stream=False, return_tokens=True, cache_prompt=False)
@@ -699,19 +921,27 @@ def cmd_capture(args):
                 base.with_suffix('.pagerlog').write_bytes(pager)
                 tokens = resp.get('tokens', [])
                 t = resp.get('timings', {})
-                if not verified['done']:
-                    ok, details = verify_native_profile(hxlog.decode('utf-8', 'replace'), args.profile)
+                if not verified['done'] and not case:
+                    ok, details = verify_native_profile(hxlog.decode('utf-8', 'replace'), profile)
                     verified['done'] = True
                     verified['details'] = details
                     if not ok:
-                        raise RuntimeError('native profile mismatch for ' + args.profile + ': ' + repr(details))
+                        raise RuntimeError('native profile mismatch for ' + profile + ': ' + repr(details))
                 results.append(dict(prompt=pi, tokens=tokens, predicted_ms=t.get('predicted_ms'),
                                     tps=round(t.get('predicted_per_second', 0), 3),
                                     route_bytes=len(route), log_bytes=len(hxlog),
                                     persistent=bool(args.persistent),
-                                    profile=args.profile, env=env, cache_slots=args.cache_slots,
+                                    profile=profile, env=env, cache_slots=cache_slots,
                                     runtime_json=runtime_json.decode(),
                                     native_verify=verified['details']))
+                if case:
+                    log = startup+'\n'+logs()
+                    (out/'qwen.log').write_text(log, encoding='utf-8')
+                    require(resp['prompt'] == PROMPTS[pi], 'wrong prompt')
+                    results[-1].update(validate_tokens(resp, args.n_predict))
+                    results[-1].update(audit(route.decode(), hxlog.decode(), pager.decode()))
+                    results[-1].update(pid=process, observed=active(case, log),
+                                       protection=protection_evidence(case, log))
                 print(pi, 'tokens', len(tokens), 'tps', results[-1]['tps'],
                       'lines', route.count(b'\n'), flush=True)
                 return len(route_full), len(log_full), len(pager_full)
@@ -729,6 +959,11 @@ def cmd_capture(args):
                 for pi in indices:
                     stop()
                     time.sleep(1.0)
+                    if case:
+                        require(not run(['shell','pidof',PKG+':qwen'], check=False).strip(),
+                                'previous process still alive')
+                        start_time = run(['shell','date','+%s.%3N']).decode().strip()
+                        require(re.fullmatch(r'\d+\.\d{3}', start_time), 'bad device clock')
                     for rel in (route_rel, log_rel, pager_rel):
                         app('rm -f ' + rel)
                     run(['shell', 'am', 'start', '-n', PKG + '/.MainActivity'])
@@ -736,19 +971,21 @@ def cmd_capture(args):
                     send_prompt(pi, 0, 0, 0)
         finally:
             run(['forward', '--remove', 'tcp:' + local_bridge])
-            run(['forward', '--remove', 'tcp:' + local_server])
+            if local_server:
+                run(['forward', '--remove', 'tcp:' + local_server])
     finally:
-        stop()
-        for rel, st in reversed(saved):
-            backup = rel + '.hx47-' + uid
-            if st == 'saved':
-                app(f'mv -f {backup} {rel}')
-            else:
-                app(f'rm -f {rel}')
-        for rel in (route_rel, log_rel, pager_rel):
-            app('rm -f ' + rel)
+        # Attempt every restoration even if adb stop or one restore fails.
+        with contextlib.ExitStack() as cleanup:
+            for rel in (route_rel, log_rel, pager_rel):
+                cleanup.callback(app, 'rm -f ' + rel)
+            for rel, st in saved:
+                backup = rel + '.hx47-' + uid
+                cleanup.callback(app, f'mv -f {backup} {rel}' if st == 'saved'
+                                 else f'rm -f {rel}')
+            stop()
     (out / 'capture.json').write_text(json.dumps({'prompts': PROMPTS, 'results': results}, indent=2), encoding='utf-8')
     print('wrote', out / 'capture.json')
+    return results
 
 def main():
     ap = argparse.ArgumentParser()
@@ -765,6 +1002,17 @@ def main():
     c.add_argument('--env', action='append', default=[], metavar='NAME=VALUE', help='extra env override (repeatable)')
     c.add_argument('--cache-slots', type=int, default=132)
     c.set_defaults(func=cmd_capture)
+    m = sub.add_parser('cold')
+    m.add_argument('--out', required=True)
+    m.add_argument('--cases', default=','.join(CASES))
+    m.add_argument('--adb', default='adb')
+    m.add_argument('--serial')
+    m.add_argument('--token-file')
+    m.add_argument('--n-predict', type=int, default=32)
+    m.add_argument('--execute', action='store_true')
+    m.add_argument('--repeats', type=int, default=6)
+    m.add_argument('--prompts', default=None, help='comma-separated prompt indices (default all 10)')
+    m.set_defaults(func=campaign)
     s = sub.add_parser('simulate')
     s.add_argument('--dir', required=True)
     s.add_argument('--caps', default='8,16,32,64,128')
