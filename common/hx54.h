@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cstddef>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -21,7 +22,7 @@ inline bool is(const char *test) {
     const char *t = std::getenv("HEXORA_HX54_CASE");
     return path() && t && !std::strcmp(t,test);
 }
-template<class... A> inline void emit(const char *fmt,A... args) {
+template<size_t N, class... A> inline void emit(const char (&fmt)[N],A... args) {
     if (!path()) return;
     if (FILE *f = std::fopen(path(),"a")) {
         std::fprintf(f,fmt,args...);
