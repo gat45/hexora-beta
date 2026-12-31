@@ -10,6 +10,21 @@ import argparse, contextlib, json, os, re, shlex, subprocess, sys, time, urllib.
 from collections import OrderedDict
 from pathlib import Path
 
+ADB_CRASH_CODES = {0xC0000005, 0xC0000409, 0xC00000FD, 0xC0000374,
+                   3221225477, 3221226505, 3221225725, 3221226356}
+
+
+def is_adb_crash(returncode, stderr=b''):
+    """Classify an adb.exe crash / C++ abort (incl. 0xC0000409 bad_alloc)."""
+    code = (returncode & 0xFFFFFFFF) if isinstance(returncode, int) else 0
+    if code in ADB_CRASH_CODES or returncode in ADB_CRASH_CODES:
+        return True
+    if isinstance(stderr, str):
+        stderr = stderr.encode('utf-8', 'replace')
+    text = stderr or b''
+    return (b'bad_alloc' in text or b'libc++abi' in text or
+            b'std::bad_alloc' in text)
+
 PKG = 'com.hexora.harness'
 ENV = 'files/debug_env.properties'
 RUNTIME = 'files/models/qwen4-35b-a3b-q40/models/runtime.json'
@@ -826,9 +841,29 @@ def cmd_capture(args):
     out.mkdir(parents=True, exist_ok=False)
     uid = uuid.uuid4().hex
     def run(cmd, data=None, timeout=60, check=True):
-        return subprocess.run(adb + cmd, input=data, capture_output=True, timeout=timeout, check=check).stdout
+        # No data: never inherit stdin (adb shell -T with a closed/odd stdin
+        # on Windows can abort); use -n in app() as well.
+        if data is None:
+            return subprocess.run(adb + cmd, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=timeout,
+                                  check=check).stdout
+        return subprocess.run(adb + cmd, input=data, capture_output=True,
+                              timeout=timeout, check=check).stdout
     def app(cmd, data=None):
-        return run(['shell', '-T', 'run-as ' + PKG + ' sh -c ' + shlex.quote(cmd)], data=data)
+        args = ['shell', '-T']
+        if data is None:
+            args.append('-n')
+        args.append('run-as ' + PKG + ' sh -c ' + shlex.quote(cmd))
+        return run(args, data=data)
+    def restart_server():
+        for c in (['kill-server'], ['start-server']):
+            try:
+                subprocess.run([adb[0]] + c, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=20)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        time.sleep(0.5)
     def retry(fn, *a, **k):
         last = None
         for attempt in range(5):
@@ -836,6 +871,12 @@ def cmd_capture(args):
                 return fn(*a, **k)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
                 last = e
+                err = getattr(e, 'stderr', b'') or b''
+                if is_adb_crash(getattr(e, 'returncode', None), err):
+                    print('adb crash (%s), restarting adb server' %
+                          (getattr(e, 'returncode', '?'),), file=sys.stderr,
+                          flush=True)
+                    restart_server()
                 time.sleep(0.25 * (attempt + 1))
         raise last
     def app_read(cmd):

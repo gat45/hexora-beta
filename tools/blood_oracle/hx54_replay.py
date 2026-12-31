@@ -5,6 +5,7 @@ importing hx54.py or cache_oracle.py, then feeds every copy, verification,
 restore and the aggregate counters to the Blood oracle (main.blood types 6-9).
 """
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -78,7 +79,7 @@ def parse_trace(text, tokens, case=None):
                 need(set(range(i, i + m + 1)) <= set(samples), 'verify logits')
                 need(all(samples[i + j]['sample'] == proposals[j] for j in range(m)),
                      'credited draft differs')
-                emitted.append(('V', 7, n, m, r, ck, replay, kv, m + 1))
+                emitted.append((f'line{lineno} V', 7, n, m, r, ck, replay, kv, m + 1))
                 attempts.append(dict(i=i, n=n, m=m, r=r, ck=ck))
                 if ck:
                     checkpoints += 1
@@ -88,7 +89,7 @@ def parse_trace(text, tokens, case=None):
                 need(len(p) == 3, 'bad restore')
                 i, kv, actual = map(int, p)
                 need(pending == (i, kv) and kv >= 0 and actual >= 0, 'restore pairing')
-                emitted.append(('R', 8, 1, kv, actual))
+                emitted.append((f'line{lineno} R', 8, 1, kv, actual))
                 restores += 1
                 pending = None
                 samples.clear()
@@ -107,7 +108,7 @@ def parse_trace(text, tokens, case=None):
                 need(0 <= a <= 0xffffffffffffffff and 0 <= b <= 0xffffffffffffffff,
                      'copy hash range')
                 copies[(e, l, n)] = a
-                emitted.append(('M', 6, a & 0xffffffff, a >> 32,
+                emitted.append((f'line{lineno} M', 6, a & 0xffffffff, a >> 32,
                                 b & 0xffffffff, b >> 32))
             else:
                 raise ValueError('unknown event ' + k)
@@ -134,15 +135,26 @@ def parse_trace(text, tokens, case=None):
 
 def check_folder(folder, exe, case=None):
     folder = Path(folder)
-    response = json.loads((folder / 'p4.json').read_bytes())
+    trace_bytes = (folder / 'hx54.trace').read_bytes()
+    response_bytes = (folder / 'p4.json').read_bytes()
+    response = json.loads(response_bytes)
     tokens = response['tokens']
     need(all(type(x) is int and x >= 0 for x in tokens), 'invalid tokens')
-    parsed = parse_trace((folder / 'hx54.trace').read_text(), tokens, case)
+    parsed = parse_trace(trace_bytes.decode('utf-8'), tokens, case)
     replay = Replay()
     for label, *row in parsed['rows']:
         replay.emit(f'{folder.name} {label}', *row)
     replay.check(exe)
     parsed['case'] = case or 'auto'
+    parsed['evidence'] = dict(
+        trace_sha256=hashlib.sha256(trace_bytes).hexdigest(),
+        response_sha256=hashlib.sha256(response_bytes).hexdigest())
+    parsed['claim'] = 'trace_format_and_arithmetic_consistent'
+    parsed['verdict'] = 'Bounded'
+    parsed['scope'] = ['copy equality', 'verify arithmetic', 'restore pairing',
+                       'aggregate counters', 'commit/HTTP token identity']
+    parsed['not_checked'] = ['cross-run token determinism', 'logit closeness',
+                             'io-adaptive timing cause', 'KV contents']
     return parsed
 
 

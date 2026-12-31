@@ -57,12 +57,16 @@ Vérification SHA256 sur l'appareil via `sha256sum` des `.so` chargées.
 
 Répertoire brut hors Git : `I:\hexora\hx54-full-961f8aa9f7824c7db6d585d139d34a41`
 (37 sous-répertoires, journal `…jsonl`). La campagne s'est arrêtée à
-**`r5-T4`** sur un échec `adb shell -T run-as … cat files/debug_env.properties`
-(code de sortie hôte `3221226505` = `0xC0000409`) ; le répertoire `r5-T4` ne
-contient que `requested.json` et `runtime.json`. Aucun processus
-`com.hexora.harness`/`:qwen` résiduel sur l'appareil après l'arrêt. Les reprises
-bornées sont ajoutées (`f114043`) ; il reste **12 essais** à réaliser
-(`r5-T4..T7` et `r6-T0..T7`).
+**`r5-T4`** sur un crash **client `adb.exe`** (`shell -T run-as … cat
+files/debug_env.properties`) : exception `0xC0000409` dans `ucrtbase.dll`
+(`std::bad_alloc` non rattrapé, Event Log Windows 12:22:00) ; le serveur adb
+(pid 12044) est resté vivant et l'appareil était sain. Le répertoire `r5-T4`
+ne contient que `requested.json` et `runtime.json`. Aucun processus
+`com.hexora.harness`/`:qwen` résiduel sur l'appareil après l'arrêt. Outre les
+reprises bornées (`f114043`), le harnais utilise désormais `adb shell -n` +
+`stdin=DEVNULL` et redémarre le serveur adb sur crash classifié
+(`is_adb_crash`) ; détails et preuves dans `docs/91`. Il reste **12 essais** à
+réaliser (`r5-T4..T7` et `r6-T0..T7`).
 
 Résultats des **36 essais complets** (r1–r4 complets + r5-T0..T3) :
 

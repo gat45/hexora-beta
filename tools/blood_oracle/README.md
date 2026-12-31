@@ -68,9 +68,15 @@ isolé ne valide pas l'identité des tokens par rapport à C0.
   `--campaign <campagne>`.
 - Type 10 (HX57) : garde chaque décision de split (`n_htp + n_gpu + n_cpu ==
   n_experts`, `thermal <= 2`, GPU interdit à `thermal >= 2` ou
-  `gpu_allowed = 0`, cœurs CPU = 1 en mode dégradé). Le futur adaptateur HX57
-  devra émettre une ligne par décision et vérifier séparément l'ordre
-  déterministe des sommes partielles.
+  `gpu_allowed = 0`, cœurs CPU = 1 en mode dégradé). `hx57_replay.py` émet
+  une ligne par décision (JSON) sans importer le scheduler ; tests
+  `test_hx57_replay.py` (décisions réelles + 5 mutations rejetées). La somme
+  déterministe des partiels et la garde de marge restent hors Blood.
+- Test property Blood `(seed: u64, mut t: std.Tape)` sur les agrégats HX54
+  (8 graines par défaut, réduction/rejeu Blood).
+- Métadonnées de preuve (issue Blood #9043) : `hx54_replay.py` ajoute
+  `claim`, `verdict: Bounded`, `scope`, `not_checked` et SHA256 des fichiers
+  bruts ; les labels Blood sont préfixés par `lineN` (issue #11705).
 
 ## Contrôle effectué sur les archives
 

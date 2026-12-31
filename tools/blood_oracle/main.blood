@@ -212,3 +212,29 @@ test "HX54 aggregate counters and HX57 split decision" {
     assert !check([10,8,0,8,0,0,0,2])
     assert !check([10,8,8,0,0,2,0,2])
 }
+
+test "HX54 aggregate property" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let zero: i64 = t.pick(8).to_i64()
+    let partial: i64 = t.pick(8).to_i64()
+    let full: i64 = t.pick(8).to_i64()
+    let tokens: i64 = 1 + t.pick(64).to_i64()
+    let steps: i64 = zero + partial + full
+    let proposals: i64 = zero + partial * 2 + full
+    let matched: i64 = partial + full
+    let rejected: i64 = zero + partial
+    let checkpoints: i64 = t.pick(4).to_i64()
+    let copies: i64 = t.pick(16).to_i64()
+    let v: Vec<i64> = [9, tokens, tokens, steps, proposals, matched, rejected,
+        zero, partial, full, checkpoints, checkpoints, copies, 0]
+    assert check(v)
+    let bad_copy: Vec<i64> = v.clone()
+    bad_copy[13] = 1
+    assert !check(bad_copy)
+    let bad_restore: Vec<i64> = v.clone()
+    bad_restore[11] = bad_restore[11] + 1
+    assert !check(bad_restore)
+    let bad_partition: Vec<i64> = v.clone()
+    bad_partition[7] = bad_partition[7] + 1
+    assert !check(bad_partition)
+}
