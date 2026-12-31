@@ -2,6 +2,7 @@
 // stats/logging, public API forwarding, map_custom callbacks, and process().
 
 #include "llama-moe-slot-impl.h"
+#include "../common/hx54.h"
 #include "llama-moe-prefill-io.h"
 #include "llama-moe-prefill-error.h"
 #include "llama-moe-lookahead-momentum.h"
@@ -4983,6 +4984,7 @@ int llama_moe_slot_runtime::impl::process_build_demand_request(
         const moe_handoff_context & trace_context) {
     const auto & experts = state.scratch_experts;
     auto & requested = state.scratch_requested;
+    if (layer==0 && window_mode && hx54::path()) hx54::emit("E %llu\n",(unsigned long long)graph_epoch);
     int n_unique = 0;
     for (size_t i = 0; i < experts.size(); ++i) {
         if (experts[i] < 0 || experts[i] >= n_expert) {
@@ -8858,7 +8860,10 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
             };
             if(arm==hx47::Arm::htp){
                 if(wt)trace.begin(p.graph_epoch,u.layer,n);
+                const auto before=hx54::path()?hx54::fingerprint(dst->src[0]->data,ggml_nbytes(dst)):0;
                 std::memmove(dst->data,dst->src[0]->data,ggml_nbytes(dst));
+                if (hx54::path()) hx54::emit("M %llu %d %d %llu %llu\n",(unsigned long long)p.graph_epoch,
+                    int(u.layer),n,before,hx54::fingerprint(dst->data,ggml_nbytes(dst)));
                 auto &router=p.hx47_job.router;
                 if(router.log){
                     hx47::require(router.matches(p.graph_epoch,u.layer,n) && keep_in==8,"HX52 collect order");
