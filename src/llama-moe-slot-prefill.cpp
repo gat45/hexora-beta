@@ -4,9 +4,21 @@
 #include "llama-moe-slot-impl.h"
 #include "llama-moe-prefill-io.h"
 #include "llama-moe-prefill-error.h"
+#include <cstdlib>
 
 using namespace llama_moe_detail;
 
+
+// C6 applies to managed prefill admissions only, never to demand or pressure
+// reclaim. Read per plan (not a static cache across runtime restarts).
+static bool protect_decode_on_prefill() {
+    const char * value = std::getenv("LLAMA_MOE_PREFILL_PROTECT_DECODE");
+    return value && value[0] == '1' && value[1] == '\0';
+}
+
+static bool allow_prefill_replacement(bool eligible, bool protect) {
+    return eligible && !protect;
+}
 
 static evict_override effective_global_evict(
         const llama_moe_env_config & cfg,
@@ -719,10 +731,16 @@ void llama_moe_slot_runtime::impl::warm_from_prefill(layer_state & st, int layer
     //     temporarily pinning all already-resident top-`capacity` tail experts so
     //     tail experts never evict one another.
     const bool was_warmed = st.dec_warmed_once.load(std::memory_order_acquire);
-    const bool allow_evict = llama_moe::config::should_prefill_warm_allow_evict(
+    const bool protect_decode = protect_decode_on_prefill();
+    if (protect_decode && (!st.manager || st.shared_binding_base)) return;
+    const bool eligible = llama_moe::config::should_prefill_warm_allow_evict(
         was_warmed, is_tail_warm,
         prefill_turn_tokens.load(std::memory_order_acquire),
         prefill_warm_rows());
+    const bool allow_evict = allow_prefill_replacement(eligible, protect_decode);
+    if (protect_decode) {
+        moe_log("decode-protection: enabled=1 path=warm layer=%d eligible=%d", layer, (int) eligible);
+    }
     const size_t top_n = std::min<size_t>(cands.size(), (size_t) capacity);
 
     struct tail_pin_guard {
@@ -1385,6 +1403,7 @@ struct shared_pf_installer {
     int32_t dec_cache_cap    = 0;
     int32_t backed_dec_cache = 0;
     bool    tail_refresh     = false;
+    bool    replace_decode   = false;
     void snapshot_decode_state() {
         auto dec_reuse_ctx = rt.make_prefill_dec_ram_hit_ctx(state, /*window_mode=*/false);
         dec_reuse_ctx.hybrid_prefill_reuse = false;
@@ -1418,6 +1437,8 @@ struct shared_pf_installer {
                            rt.prefill_warm_enabled.load(std::memory_order_acquire),
                            rt.prefill_turn_tokens.load(std::memory_order_acquire),
                            rt.prefill_warm_rows());
+        const bool protect_decode = protect_decode_on_prefill();
+        replace_decode = allow_prefill_replacement(tail_refresh, protect_decode);
         std::vector<std::pair<int32_t, int32_t>> pending_pairs;
         pending_pairs.reserve(pending.size());
         for (const auto & item : pending) {
@@ -1426,6 +1447,13 @@ struct shared_pf_installer {
         plan = llama_moe::plan_shared_prefill_layer(
             pending_pairs, dec_resident, free_dec_slots, delta_cursor_start, allow_cold_fill,
             expert_priority, /*rank_all_misses=*/tail_refresh);
+        // Keep priority sorting, free-slot admissions and resident touches.
+        // Never demote an in-place hit or promote a delta miss over a resident.
+        if (state.manager && is_first_wave && (protect_decode || std::getenv("HEXORA_PAGER_TRACE"))) {
+            moe_log("decode-protection: enabled=%d path=shared layer=%zu eligible=%d hits=%zu free_fills=%zu delta=%zu replace=%d",
+                    (int) protect_decode, (size_t) il, (int) tail_refresh, plan.in_place_hits.size(),
+                    plan.cold_dec_fills.size(), plan.delta_misses.size(), (int) replace_decode);
+        }
         if (tail_refresh && expert_priority != nullptr && !plan.in_place_hits.empty()) {
             auto prio_of = [expert_priority](int32_t e) -> uint32_t {
                 return (e >= 0 && (size_t) e < expert_priority->size()) ? (*expert_priority)[(size_t) e] : 0u;
@@ -1441,7 +1469,7 @@ struct shared_pf_installer {
             // Chunk-0 residents fill all in_place_hits slots, demote lowest-priority
             // residents to delta_misses ONLY when strictly outranked by a top tail miss,
             // freeing their Decode slots BEFORE execute_in_place_hits() publishes routes.
-            if (!plan.delta_misses.empty() && backed_dec_cache > 0) {
+            if (replace_decode && !plan.delta_misses.empty() && backed_dec_cache > 0) {
                 int32_t free_evict_budget = std::max<int32_t>(
                     0, backed_dec_cache - (int32_t) plan.in_place_hits.size() - (int32_t) plan.cold_dec_fills.size());
                 const size_t orig_dm_size = plan.delta_misses.size();
@@ -1544,7 +1572,7 @@ struct shared_pf_installer {
         // Decode slots on long-prompt tail chunks (`tail_refresh`), with zero extra
         // UFS reads and zero memcpy while pinning all in-place hits.
         size_t cold_fam_sum = 0;
-        const bool want_tail_promote = tail_refresh && !plan.delta_misses.empty();
+        const bool want_tail_promote = replace_decode && !plan.delta_misses.empty();
         if (!plan.cold_dec_fills.empty() || want_tail_promote) {
             cold_n_fam = state.dec_pack_order.size();
             const std::vector<ggml_tensor *> * fam_peers[4] = {};
