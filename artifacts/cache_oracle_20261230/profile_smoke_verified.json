@@ -1,0 +1,145 @@
+{
+  "c0": {
+    "runtime_json": "{\"cache_slots\":132,\"prefetch\":0,\"refresh\":0,\"ready\":1,\"shared_pf_dec_pool\":false,\"prefill_dec_ram_hit\":false}",
+    "env": [
+      "LLAMA_MOE_PREFETCH_REFRESH=0",
+      "LLAMA_MOE_SHARED_PF_DEC_POOL=0",
+      "LLAMA_MOE_LOOKAHEAD_PREFETCH=0",
+      "LLAMA_MOE_LOOKAHEAD_MOMENTUM=0",
+      "LLAMA_MOE_PREFILL_DEC_RAM_HIT=0"
+    ],
+    "native_verify": {
+      "lookahead": [
+        "off"
+      ],
+      "momentum": [],
+      "refresh": [],
+      "shared_pf_pool": false,
+      "errors": []
+    },
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821
+    ],
+    "tps": 12.589,
+    "native_lines": [
+      "lookahead-prefetch: off (LLAMA_MOE_LOOKAHEAD_PREFETCH=0)"
+    ]
+  },
+  "c1": {
+    "runtime_json": "{\"cache_slots\":132,\"prefetch\":8,\"refresh\":0,\"ready\":1,\"shared_pf_dec_pool\":false,\"prefill_dec_ram_hit\":false}",
+    "env": [
+      "LLAMA_MOE_PREFETCH_REFRESH=0",
+      "LLAMA_MOE_SHARED_PF_DEC_POOL=0",
+      "LLAMA_MOE_LOOKAHEAD_PREFETCH=1",
+      "LLAMA_MOE_LOOKAHEAD_MOMENTUM=0",
+      "LLAMA_MOE_PREFILL_DEC_RAM_HIT=0"
+    ],
+    "native_verify": {
+      "lookahead": [
+        "on"
+      ],
+      "momentum": [
+        "0"
+      ],
+      "refresh": [],
+      "shared_pf_pool": false,
+      "errors": []
+    },
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821
+    ],
+    "tps": 13.205,
+    "native_lines": [
+      "lookahead-prefetch: on depth=8 reserved=[240,256) workers=8 queue_cap=4",
+      "lookahead-momentum: enabled=0 horizons=2 max_rows=7 mem_kib=0.0 | l0-lut: enabled=1 bytes=49152"
+    ]
+  },
+  "c3": {
+    "runtime_json": "{\"cache_slots\":132,\"prefetch\":0,\"refresh\":0,\"ready\":1,\"shared_pf_dec_pool\":true,\"prefill_dec_ram_hit\":false}",
+    "env": [
+      "LLAMA_MOE_PREFETCH_REFRESH=0",
+      "LLAMA_MOE_SHARED_PF_DEC_POOL=1",
+      "LLAMA_MOE_LOOKAHEAD_PREFETCH=0",
+      "LLAMA_MOE_LOOKAHEAD_MOMENTUM=0",
+      "LLAMA_MOE_PREFILL_DEC_RAM_HIT=0"
+    ],
+    "native_verify": {
+      "lookahead": [
+        "off"
+      ],
+      "momentum": [],
+      "refresh": [],
+      "shared_pf_pool": true,
+      "errors": []
+    },
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821
+    ],
+    "tps": 13.125,
+    "native_lines": [
+      "lookahead-prefetch: off (LLAMA_MOE_LOOKAHEAD_PREFETCH=0)",
+      "shared-pf-pool: active routes=120 (240.0 KiB) delta_pool=1 groups=1 uniform=0 max_stride=1769472 chunk_slots=40 banks=2 bank_slots=1"
+    ]
+  },
+  "c5": {
+    "runtime_json": "{\"cache_slots\":132,\"prefetch\":8,\"refresh\":1,\"ready\":1,\"shared_pf_dec_pool\":true,\"prefill_dec_ram_hit\":false}",
+    "env": [
+      "LLAMA_MOE_PREFETCH_REFRESH=1",
+      "LLAMA_MOE_SHARED_PF_DEC_POOL=1",
+      "LLAMA_MOE_LOOKAHEAD_PREFETCH=1",
+      "LLAMA_MOE_LOOKAHEAD_MOMENTUM=1",
+      "LLAMA_MOE_PREFILL_DEC_RAM_HIT=0"
+    ],
+    "native_verify": {
+      "lookahead": [
+        "on"
+      ],
+      "momentum": [
+        "1"
+      ],
+      "refresh": [
+        "1"
+      ],
+      "shared_pf_pool": true,
+      "errors": []
+    },
+    "tokens": [
+      271,
+      354,
+      11,
+      24739,
+      11,
+      53367,
+      11,
+      94821
+    ],
+    "tps": 13.301,
+    "native_lines": [
+      "lookahead-prefetch: on depth=8 reserved=[240,256) workers=8 queue_cap=4",
+      "prefetch-refresh: enabled=1 reserve=2 read=8 deadline=epoch-layer",
+      "shared-pf-pool: active routes=120 (240.0 KiB) delta_pool=1 groups=1 uniform=0 max_stride=1769472 chunk_slots=44 banks=2 bank_slots=1",
+      "lookahead-momentum: enabled=1 horizons=2 max_rows=7 mem_kib=1851.9 | l0-lut: enabled=1 bytes=49152"
+    ]
+  }
+}

@@ -26,6 +26,130 @@ PROMPTS = [
     "Décris en anglais les quatre saisons en cent mots.",
 ]
 
+# Experimental profiles for the cold matrix C0-C6.
+# Protection of decode-resident experts during prefill is LLAMA_MOE_PREFILL_DEC_RAM_HIT;
+# it is set explicitly (0 on C0-C5, 1 on C6) so the baseline no longer inherits the default.
+PROFILES = {
+    'c0': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '0', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '0',
+           'LLAMA_MOE_SHARED_PF_DEC_POOL': '0', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+    'c1': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '0',
+           'LLAMA_MOE_SHARED_PF_DEC_POOL': '0', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+    'c2': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '1',
+           'LLAMA_MOE_SHARED_PF_DEC_POOL': '0', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+    'c3': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '0', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '0',
+           'LLAMA_MOE_SHARED_PF_DEC_POOL': '1', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+    'c4': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '1',
+           'LLAMA_MOE_SHARED_PF_DEC_POOL': '1', 'LLAMA_MOE_PREFETCH_REFRESH': '0',
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+    'c5': {'LLAMA_MOE_LOOKAHEAD_PREFETCH': '1', 'LLAMA_MOE_LOOKAHEAD_MOMENTUM': '1',
+           'LLAMA_MOE_SHARED_PF_DEC_POOL': '1', 'LLAMA_MOE_PREFETCH_REFRESH': '1',
+           'LLAMA_MOE_PREFILL_DEC_RAM_HIT': '0'},
+}
+# C6 ("protect decode experts during prefill") is intentionally NOT runnable:
+# no native control message/switch has been verified to make it distinct from C5.
+# A capture requesting c6 is rejected until such a native signature is proven.
+UNSUPPORTED_PROFILES = {
+    'c6': 'no confirmed native switch/signature for decode-expert protection during prefill; would duplicate C5',
+}
+
+def verify_native_profile(native_text, profile):
+    """Check native startup signatures against the requested profile.
+
+    Returns (ok, details). Rejecting mismatches prevents silently comparing
+    two runs with identical effective configuration.
+    """
+    import re
+    details = {}
+    errors = []
+    if profile in UNSUPPORTED_PROFILES:
+        return False, {'error': UNSUPPORTED_PROFILES[profile]}
+    if profile not in PROFILES:
+        return False, {'error': 'unknown profile ' + profile}
+    look = re.findall(r'lookahead-prefetch: (on|off)', native_text)
+    mom = re.findall(r'lookahead-momentum: enabled=([01])', native_text)
+    refr = re.findall(r'prefetch-refresh: enabled=([01])', native_text)
+    shared = re.findall(r'shared-pf-pool: active', native_text)
+    details.update(lookahead=look, momentum=mom, refresh=refr, shared_pf_pool=bool(shared))
+    want_look = PROFILES[profile]['LLAMA_MOE_LOOKAHEAD_PREFETCH'] == '1'
+    want_mom = PROFILES[profile]['LLAMA_MOE_LOOKAHEAD_MOMENTUM'] == '1'
+    want_refr = PROFILES[profile]['LLAMA_MOE_PREFETCH_REFRESH'] == '1'
+    want_pool = PROFILES[profile]['LLAMA_MOE_SHARED_PF_DEC_POOL'] == '1'
+    if not look:
+        errors.append('missing native lookahead-prefetch signature')
+    elif want_look and 'on' not in look:
+        errors.append(f'lookahead requested but native={look}')
+    elif not want_look and 'off' not in look:
+        errors.append(f'lookahead off requested but native={look}')
+    if want_look and not mom:
+        errors.append('missing native lookahead-momentum signature')
+    elif mom and ((want_mom and mom[-1] != '1') or (not want_mom and mom[-1] != '0')):
+        errors.append(f'momentum requested={int(want_mom)} native={mom[-1]}')
+    if want_refr and not refr:
+        errors.append('refresh requested but native prefetch-refresh: enabled=1 missing')
+    if not want_refr and refr:
+        errors.append(f'refresh off requested but native shows enabled={refr}')
+    if want_pool and not shared:
+        errors.append('shared pool requested but native shared-pf-pool: active missing')
+    if not want_pool and shared:
+        errors.append('shared pool off requested but native shared-pf-pool: active present')
+    details['errors'] = errors
+    return len(errors) == 0, details
+
+def build_env(profile, overrides=()):
+    """Return the ordered env list; overrides are NAME=VALUE strings applied last."""
+    common = [
+        'LLAMA_MOE_GLOBAL_POOL=0','LLAMA_MOE_CHUNK_POOL_SHARE_SLOTS=0','LLAMA_MOE_GLOBAL_SPARE_SLOTS=0',
+        'LLAMA_MOE_MATMUL_SPLIT=0','LLAMA_MOE_DSP_SLOT_MAP_STAGE2=0','LLAMA_MOE_DECODE_SPLIT_OVERLAP=0',
+        'LLAMA_MOE_PREFETCH_REFRESH=0','LLAMA_MOE_SHARED_PF_DEC_POOL=0',
+        'LLAMA_MOE_LOOKAHEAD_PREFETCH=0','LLAMA_MOE_LOOKAHEAD_MOMENTUM=0',
+        'LLAMA_MOE_PREFILL_DEC_RAM_HIT=0',
+        'HEXORA_ALLOC_FNV=off','HEXORA_WARM_PROFILE=1','LLAMA_MOE_CHUNK_TRACE=1',
+        'HEXORA_ROUTE_TRACE=/data/user/0/' + PKG + '/files/route_cap.txt',
+        'HEXORA_HX47_TRACE_FILE=/data/user/0/' + PKG + '/files/route_cap.log',
+        'HEXORA_PAGER_TRACE=/data/user/0/' + PKG + '/files/pager_cap.log',
+    ]
+    if profile not in PROFILES:
+        raise ValueError('unknown profile ' + profile + ' (choose ' + ','.join(PROFILES) + ')')
+    kv = {}
+    order = []
+    def put(item):
+        if '=' not in item:
+            raise ValueError('invalid env override ' + item)
+        name, value = item.split('=', 1)
+        if name not in kv:
+            order.append(name)
+        kv[name] = value
+    for item in common:
+        put(item)
+    for name, value in PROFILES[profile].items():
+        put(name + '=' + value)
+    for item in overrides:
+        put(item)
+    return [name + '=' + kv[name] for name in order]
+
+# The Kotlin/native runtime.json layer overrides LLAMA_MOE_LOOKAHEAD_PREFETCH,
+# LLAMA_MOE_PREFETCH_REFRESH and LLAMA_MOE_PREFILL_DEC_RAM_HIT from these keys.
+# Env alone is therefore NOT sufficient: runtime.json must carry the profile.
+PROFILE_RUNTIME = {
+    'c0': {'prefetch': 0, 'refresh': 0, 'ready': 1, 'shared_pf_dec_pool': False, 'prefill_dec_ram_hit': False},
+    'c1': {'prefetch': 8, 'refresh': 0, 'ready': 1, 'shared_pf_dec_pool': False, 'prefill_dec_ram_hit': False},
+    'c2': {'prefetch': 8, 'refresh': 0, 'ready': 1, 'shared_pf_dec_pool': False, 'prefill_dec_ram_hit': False},
+    'c3': {'prefetch': 0, 'refresh': 0, 'ready': 1, 'shared_pf_dec_pool': True,  'prefill_dec_ram_hit': False},
+    'c4': {'prefetch': 8, 'refresh': 0, 'ready': 1, 'shared_pf_dec_pool': True,  'prefill_dec_ram_hit': False},
+    'c5': {'prefetch': 8, 'refresh': 1, 'ready': 1, 'shared_pf_dec_pool': True,  'prefill_dec_ram_hit': False},
+}
+
+def build_runtime(profile, cache_slots):
+    if profile not in PROFILE_RUNTIME:
+        raise ValueError('no runtime profile for ' + profile)
+    obj = {'cache_slots': int(cache_slots)}
+    obj.update(PROFILE_RUNTIME[profile])
+    return json.dumps(obj, separators=(',', ':')).encode()
+
 # ---------------------------------------------------------------- trace parsing
 
 def parse_trace(text):
@@ -506,15 +630,7 @@ def cmd_capture(args):
         return run(['shell', '-T', 'run-as ' + PKG + ' sh -c ' + shlex.quote(cmd)], data=data)
     def stop():
         run(['shell', 'am', 'force-stop', PKG])
-    env = [
-        'LLAMA_MOE_GLOBAL_POOL=0','LLAMA_MOE_CHUNK_POOL_SHARE_SLOTS=0','LLAMA_MOE_GLOBAL_SPARE_SLOTS=0',
-        'LLAMA_MOE_MATMUL_SPLIT=0','LLAMA_MOE_DSP_SLOT_MAP_STAGE2=0','LLAMA_MOE_DECODE_SPLIT_OVERLAP=0',
-        'LLAMA_MOE_SHARED_PF_DEC_POOL=0','LLAMA_MOE_LOOKAHEAD_PREFETCH=0','LLAMA_MOE_PREFETCH_REFRESH=0',
-        'HEXORA_ALLOC_FNV=off','HEXORA_WARM_PROFILE=1','LLAMA_MOE_CHUNK_TRACE=1',
-        'HEXORA_ROUTE_TRACE=/data/user/0/' + PKG + '/files/route_cap.txt',
-        'HEXORA_HX47_TRACE_FILE=/data/user/0/' + PKG + '/files/route_cap.log',
-        'HEXORA_PAGER_TRACE=/data/user/0/' + PKG + '/files/pager_cap.log',
-    ]
+    env = build_env(args.profile, args.env)
     route_rel = 'files/route_cap.txt'
     log_rel = 'files/route_cap.log'
     pager_rel = 'files/pager_cap.log'
@@ -526,11 +642,15 @@ def cmd_capture(args):
         if status not in ('saved', 'absent'):
             raise RuntimeError('unexpected config status ' + status)
         app(f'set -Ce; umask 077; cat > {rel}', data)
+        got = app('cat ' + rel)
+        if got.replace(b'\r\n', b'\n') != data.replace(b'\r\n', b'\n'):
+            raise RuntimeError('config content mismatch for ' + rel + ': ' + repr(got[:200]))
         return status
     stop()
     saved = []
     try:
-        st_runtime = configuration(RUNTIME, b'{"prefetch":0,"cache_slots":132}')
+        runtime_json = build_runtime(args.profile, args.cache_slots)
+        st_runtime = configuration(RUNTIME, runtime_json)
         saved.append((RUNTIME, st_runtime))
         st_env = configuration(ENV, ('\n'.join(env) + '\n').encode())
         saved.append((ENV, st_env))
@@ -553,7 +673,11 @@ def cmd_capture(args):
                     time.sleep(0.5)
                 raise TimeoutError('not ready')
 
+            verified = {'done': False, 'details': None}
+
             def send_prompt(pi, prev_route, prev_log, prev_pager):
+                actual_env = app('cat ' + ENV)
+                (out / 'debug_env_actual.txt').write_bytes(actual_env)
                 key = app('cat files/backend/qwen_api.key').decode().strip().splitlines()[-1].strip()
                 body = dict(prompt=PROMPTS[pi], n_predict=args.n_predict, temperature=0, seed=42,
                             stream=False, return_tokens=True, cache_prompt=False)
@@ -575,10 +699,19 @@ def cmd_capture(args):
                 base.with_suffix('.pagerlog').write_bytes(pager)
                 tokens = resp.get('tokens', [])
                 t = resp.get('timings', {})
+                if not verified['done']:
+                    ok, details = verify_native_profile(hxlog.decode('utf-8', 'replace'), args.profile)
+                    verified['done'] = True
+                    verified['details'] = details
+                    if not ok:
+                        raise RuntimeError('native profile mismatch for ' + args.profile + ': ' + repr(details))
                 results.append(dict(prompt=pi, tokens=tokens, predicted_ms=t.get('predicted_ms'),
                                     tps=round(t.get('predicted_per_second', 0), 3),
                                     route_bytes=len(route), log_bytes=len(hxlog),
-                                    persistent=bool(args.persistent)))
+                                    persistent=bool(args.persistent),
+                                    profile=args.profile, env=env, cache_slots=args.cache_slots,
+                                    runtime_json=runtime_json.decode(),
+                                    native_verify=verified['details']))
                 print(pi, 'tokens', len(tokens), 'tps', results[-1]['tps'],
                       'lines', route.count(b'\n'), flush=True)
                 return len(route_full), len(log_full), len(pager_full)
@@ -628,6 +761,9 @@ def main():
     c.add_argument('--serial', default='3B15BK0067A00000')
     c.add_argument('--token-file', required=True)
     c.add_argument('--persistent', action='store_true', help='keep one qwen process for all prompts')
+    c.add_argument('--profile', default='c0', choices=sorted(PROFILES), help='experimental configuration C0-C6')
+    c.add_argument('--env', action='append', default=[], metavar='NAME=VALUE', help='extra env override (repeatable)')
+    c.add_argument('--cache-slots', type=int, default=132)
     c.set_defaults(func=cmd_capture)
     s = sub.add_parser('simulate')
     s.add_argument('--dir', required=True)
