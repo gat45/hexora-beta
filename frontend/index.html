@@ -22,7 +22,7 @@
         <header class="appbar">
           <button id="menu-btn" class="icon-btn" aria-label="Menu">☰</button>
           <div class="appbar-title">
-            <div id="view-title" class="app-name">NEXUS</div>
+            <div id="view-title" class="app-name">Hexora</div>
             <div id="session-title" class="sub"></div>
           </div>
           <button id="engine-pill" class="engine-pill" title="Moteurs &amp; IA">
@@ -30,6 +30,7 @@
             <span id="engine-label">moteur…</span>
           </button>
         </header>
+        <div id="agent-progress" class="agent-progress" role="status" aria-live="polite" hidden></div>
 
         <main class="content">
           <!-- Chat -->
@@ -38,20 +39,28 @@
             <div id="confirm-slot" class="confirm-slot"></div>
             <form id="composer" class="composer">
               <div class="quick-row">
-                <button type="button" class="chip mode-chip" id="mode-btn" title="Mode: LOCAL (sans web) / INTERNET (recherche web + sources) / AUTO">🔒 LOCAL</button>
-                <button type="button" class="chip" data-quick="screen">📸 Écran</button>
-                <button type="button" class="chip" data-quick="ui">👁 Lire l'écran</button>
-                <button type="button" class="chip" data-quick="settings">⚙ Paramètres</button>
-                <button type="button" class="chip" data-quick="web">🌐 Recherche web</button>
+                <button type="button" class="chip mode-chip" id="mode-btn" title="Mode: LOCAL (sans web) / INTERNET (recherche web + sources) / AUTO" aria-label="Changer le mode de recherche">🔒 LOCAL</button>
+                <button type="button" class="chip" id="more-btn" aria-expanded="false" aria-controls="composer-extra">＋ Plus</button>
+              </div>
+              <div id="composer-extra" class="composer-extra" hidden>
+                <div class="quick-row">
+                  <button type="button" class="chip" data-quick="screen">📸 Écran</button>
+                  <button type="button" class="chip" data-quick="ui">👁 Lire l'écran</button>
+                  <button type="button" class="chip" data-quick="settings">⚙ Paramètres</button>
+                  <button type="button" class="chip" data-quick="web">🌐 Recherche web</button>
+                </div>
+                <div class="extra-actions">
+                  <button type="button" id="attach-btn" class="round-btn" title="Joindre un fichier texte" aria-label="Joindre un fichier">📎</button>
+                  <input id="file-input" type="file" accept="image/*,.txt,.md,.json,.csv,.log,.xml,.yaml,.yml,.js,.ts,.kt,.py" hidden />
+                  <button type="button" id="mic-btn" class="round-btn" title="Dicter" aria-label="Dicter" aria-pressed="false">🎤</button>
+                  <button type="button" id="speak-btn" class="round-btn" title="Lecture vocale" aria-label="Lecture vocale" aria-pressed="false">🔊</button>
+                  <span class="muted extra-hint">Joindre · dicter · lecture vocale</span>
+                </div>
               </div>
               <div id="attachment-chip" class="attachment-chip" hidden></div>
               <div class="input-row">
-                <button type="button" id="attach-btn" class="round-btn" title="Joindre un fichier texte">📎</button>
-                <input id="file-input" type="file" accept="image/*,.txt,.md,.json,.csv,.log,.xml,.yaml,.yml,.js,.ts,.kt,.py" hidden />
-                <button type="button" id="mic-btn" class="round-btn" title="Dicter" aria-pressed="false">🎤</button>
-                <textarea id="input" rows="1" placeholder="Message…"></textarea>
-                <button type="button" id="speak-btn" class="round-btn" title="Lecture vocale" aria-pressed="false">🔊</button>
-                <button type="button" id="stop-btn" class="round-btn stop" title="Arrêter" hidden>■</button>
+                <textarea id="input" rows="1" placeholder="Message…" aria-label="Message"></textarea>
+                <button type="button" id="stop-btn" class="round-btn stop" title="Arrêter" aria-label="Arrêter la génération" hidden>■</button>
                 <button type="submit" id="send-btn" class="send-btn" aria-label="Envoyer">↑</button>
               </div>
             </form>
@@ -304,6 +313,13 @@
           </section>
         </main>
 
+        <nav class="tabbar" aria-label="Navigation principale">
+          <button type="button" class="tabbar-item active" data-tab="chat" data-view="chat"><span>💬</span><b>Chat</b></button>
+          <button type="button" class="tabbar-item" data-tab="automations" data-view="automations"><span>🤖</span><b>Missions</b></button>
+          <button type="button" class="tabbar-item" data-tab="screen" data-view="screen"><span>📱</span><b>Écran</b></button>
+          <button type="button" class="tabbar-item" data-tab="more"><span>⋯</span><b>Plus</b></button>
+        </nav>
+
         <!-- Tiroir latéral -->
         <div id="drawer" class="drawer" aria-hidden="true">
           <div class="drawer-backdrop" id="drawer-backdrop"></div>
@@ -331,7 +347,7 @@
               <button class="nav-item tab" data-view="engines"><span>🧠</span> Moteurs &amp; IA</button>
               <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
               <button class="nav-item tab" data-view="memory"><span>📌</span> Mémoire</button>
-              <button class="nav-item tab" data-view="automations"><span>⏱</span> Automatisations</button>
+              <button class="nav-item tab" data-view="automations"><span>🤖</span> Missions &amp; automatisations</button>
             </nav>
             <div class="section-label">Conversations</div>
             <div id="session-list" class="session-list"></div>

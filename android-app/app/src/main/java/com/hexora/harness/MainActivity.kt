@@ -56,6 +56,8 @@ class MainActivity : Activity() {
             settings.mediaPlaybackRequiresUserGesture = false
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
+            // Backend local mis a jour a chaque APK : ne jamais resservir un ancien index/app.js en cache.
+            settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
         }
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(

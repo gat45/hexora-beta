@@ -389,22 +389,51 @@ function handleEvent(e) {
   }
 }
 
+function syncAgentUi() {
+  const busy = Boolean(state.streaming);
+  const pending = Boolean(state.pending);
+  const bar = $('#agent-progress');
+  if (bar) {
+    bar.hidden = !(busy || pending);
+    bar.classList.toggle('pending', pending);
+    bar.title = pending ? 'Action sensible en attente de confirmation' : (busy ? 'Hexora travaille…' : '');
+    bar.setAttribute('aria-label', bar.title);
+  }
+  const appbar = document.querySelector('.appbar');
+  if (appbar) {
+    appbar.classList.toggle('busy', busy && !pending);
+    appbar.classList.toggle('pending', pending);
+  }
+}
+
 function renderConfirm() {
   const slot = $('#confirm-slot');
+  if (state.pendingTimer) { clearInterval(state.pendingTimer); state.pendingTimer = null; }
   slot.innerHTML = '';
+  syncAgentUi();
   if (!state.pending) return;
   const p = state.pending;
   const card = document.createElement('div');
   card.className = 'confirm-card';
+  card.setAttribute('role', 'alertdialog');
+  card.setAttribute('aria-label', 'Action sensible à confirmer');
   card.innerHTML = `
     <div class="text">
-      <span class="label">Confirmation requise</span>
+      <span class="label"><span>⚠ Action sensible</span><span class="ttl"></span></span>
       <span class="desc">${escapeHtml(p.description || p.toolId)}</span>
     </div>
     <div class="actions">
-      <button class="btn primary" data-act="yes">Confirmer</button>
-      <button class="btn ghost" data-act="no">Annuler</button>
+      <button type="button" class="btn primary" data-act="yes">Confirmer</button>
+      <button type="button" class="btn ghost" data-act="no">Annuler</button>
     </div>`;
+  const ttlEl = card.querySelector('.ttl');
+  const tickTtl = () => {
+    if (!p.expiresAt) { ttlEl.textContent = ''; return; }
+    const left = Math.max(0, Math.ceil((Number(p.expiresAt) - Date.now()) / 1000));
+    ttlEl.textContent = left > 0 ? `expire dans ${left} s` : 'expirée';
+  };
+  tickTtl();
+  if (p.expiresAt) state.pendingTimer = setInterval(tickTtl, 1000);
   card.querySelector('[data-act="yes"]').onclick = () => decide(true);
   card.querySelector('[data-act="no"]').onclick = () => decide(false);
   slot.appendChild(card);
@@ -421,6 +450,7 @@ function updateComposer() {
   $('#send-btn').disabled = state.streaming;
   $('#input').disabled = state.streaming;
   $('#stop-btn').hidden = !state.streaming;
+  syncAgentUi();
 }
 
 function stopStream() {
@@ -749,8 +779,12 @@ function openDrawer() {
 function switchView(view) {
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
+  const mainTabs = ['chat', 'automations', 'screen'];
+  document.querySelectorAll('.tabbar-item').forEach((t) => {
+    t.classList.toggle('active', mainTabs.includes(view) ? t.dataset.tab === view : t.dataset.tab === 'more');
+  });
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { chat: 'NEXUS', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Automatisations', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
+  $('#view-title').textContent = { chat: 'Hexora', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Missions', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
   if (view === 'screen') startMirror(); else stopMirror();
   if (view === 'op15') startOp15(); else stopOp15();
   if (view === 'notes') loadNotes().catch((e) => alert(e.message));
@@ -1819,6 +1853,23 @@ function init() {
   $('#menu-btn').onclick = openDrawer;
   $('#drawer-close').onclick = closeDrawer;
   $('#drawer-backdrop').onclick = closeDrawer;
+  document.querySelectorAll('.tabbar-item').forEach((t) => {
+    t.onclick = () => {
+      if (t.dataset.tab === 'more') { openDrawer(); return; }
+      switchView(t.dataset.view);
+      closeDrawer();
+    };
+  });
+  const moreBtn = $('#more-btn');
+  const composerExtra = $('#composer-extra');
+  if (moreBtn && composerExtra) {
+    moreBtn.onclick = () => {
+      const open = composerExtra.hidden;
+      composerExtra.hidden = !open;
+      moreBtn.setAttribute('aria-expanded', String(open));
+      moreBtn.textContent = open ? '＋ Moins' : '＋ Plus';
+    };
+  }
   $('#engine-pill').onclick = () => { switchView('engines'); };
   $('#engines-refresh').onclick = () => { loadEngines().catch((e) => alert(e.message)); loadModelsView().catch((e) => alert(e.message)); };
 $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.message));
