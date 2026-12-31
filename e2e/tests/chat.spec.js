@@ -27,6 +27,7 @@ test.describe('Chat', () => {
 
   test('chips rapides envoient un message', async ({ page }) => {
     await page.goto('/');
+    await page.locator('#more-btn').click();
     await page.locator('.chip[data-quick="settings"]').click();
     await expect(page.locator('.msg.user')).toBeVisible({ timeout: 10_000 });
   });

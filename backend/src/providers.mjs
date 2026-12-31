@@ -265,16 +265,35 @@ async function callFetch(fetchImpl, url, init) {
   }
 }
 
-function parseArgs(raw) {
+/**
+ * Distingue un objet JSON valide (y compris `{}`) d'arguments incomplets/illisibles.
+ * Un appel avec `ok:false` ne doit jamais etre execute : le modele doit le reemettre.
+ */
+export function parseArgs(raw) {
+  const text = raw == null ? '' : String(raw).trim();
+  if (!text) return { ok: true, args: {} };
   try {
-    const obj = JSON.parse(raw || '{}');
+    const obj = JSON.parse(text);
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
-      return Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+      return {
+        ok: true,
+        args: Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)])),
+      };
     }
-  } catch {
-    // arguments non JSON : ignore
+    return { ok: false, args: {}, error: 'objet JSON attendu' };
+  } catch (e) {
+    return { ok: false, args: {}, error: `JSON invalide (${String(e?.message || e).slice(0, 80)})` };
   }
-  return {};
+}
+
+function buildToolCall(index, id, name, rawArguments) {
+  const parsed = parseArgs(rawArguments);
+  const call = { id: id || `call_${index}`, toolId: name, args: parsed.args };
+  if (!parsed.ok) {
+    call.argsError = parsed.error;
+    call.rawArgs = String(rawArguments ?? '').slice(0, 240);
+  }
+  return call;
 }
 
 /**
@@ -463,7 +482,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     nativeCalls = [...callsByIndex.entries()]
       .sort((a, b) => a[0] - b[0])
       .filter(([, c]) => c.name)
-      .map(([idx, c]) => ({ id: c.id || `call_${idx}`, toolId: c.name, args: parseArgs(c.arguments) }));
+      .map(([idx, c]) => buildToolCall(idx, c.id, c.name, c.arguments));
   } else {
     const rawBody = JSON.stringify(body);
     let res = await callFetch(fetchImpl, endpointOf(provider), {
@@ -504,7 +523,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     if (Array.isArray(message.tool_calls)) {
       nativeCalls = message.tool_calls
         .filter((tc) => tc.function?.name)
-        .map((tc, i) => ({ id: tc.id || `call_${i}`, toolId: tc.function.name, args: parseArgs(tc.function.arguments) }));
+        .map((tc, i) => buildToolCall(i, tc.id, tc.function.name, tc.function.arguments));
     }
   }
 

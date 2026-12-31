@@ -55,6 +55,31 @@ export class Agent {
     this.tools = tools;
     this.completeImpl = completeImpl;
     this.maxSteps = maxSteps;
+    // Exclusion par session, annulation a la suppression et invalidation des ecritures tardives.
+    this._active = new Set();
+    this._aborts = new Map();
+    this._deleted = new Set();
+  }
+
+  _acquireSession(sessionId, emit) {
+    if (this._active.has(sessionId)) {
+      emit({ type: 'error', message: 'Une requete est deja en cours pour cette session.' });
+      return null;
+    }
+    this._active.add(sessionId);
+    const ac = new AbortController();
+    this._aborts.set(sessionId, ac);
+    return ac;
+  }
+
+  _releaseSession(sessionId, ac) {
+    if (ac && this._aborts.get(sessionId) === ac) this._aborts.delete(sessionId);
+    this._active.delete(sessionId);
+  }
+
+  _combinedSignal(ac, external) {
+    if (!external) return ac.signal;
+    return AbortSignal.any ? AbortSignal.any([ac.signal, external]) : ac.signal;
   }
 
   sessions() {
@@ -66,10 +91,12 @@ export class Agent {
   }
 
   save(session) {
+    if (!session || this._deleted.has(session.id)) return false;
     session.updatedAt = Date.now();
     const all = this.sessions();
     all[session.id] = session;
     this.saveSessions(all);
+    return true;
   }
 
   listSessions() {
@@ -121,16 +148,24 @@ export class Agent {
       messages: [],
       pending: null,
     };
+    this._deleted.delete(session.id);
     this.save(session);
     return session;
   }
 
   deleteSession(id) {
     const all = this.sessions();
-    if (!all[id]) return false;
-    delete all[id];
-    this.saveSessions(all);
-    return true;
+    const existed = Boolean(all[id]);
+    if (!existed && !this._active.has(id)) return false;
+    // Toute ecriture ulterieure du tour en cours est ignoree (session supprimee) et le travail est annule.
+    this._deleted.add(id);
+    const ac = this._aborts.get(id);
+    if (ac) { try { ac.abort(); } catch { /* ignore */ } }
+    if (existed) {
+      delete all[id];
+      this.saveSessions(all);
+    }
+    return existed;
   }
 
   setModel(sessionId, provider) {
@@ -258,124 +293,151 @@ export class Agent {
   async runMessage(sessionId, text, emit, opts = {}) {
     let session = sessionId ? this.getSession(sessionId) : null;
     if (!session) session = this.createSession({ provider: opts.provider });
-    if (opts.provider) this.setModel(session.id, opts.provider);
-    session = this.getSession(session.id);
+    const ac = this._acquireSession(session.id, emit);
+    if (!ac) return session.id;
+    const signal = this._combinedSignal(ac, opts.signal);
+    try {
+      if (opts.provider) this.setModel(session.id, opts.provider);
+      session = this.getSession(session.id);
+      if (!session) return sessionId || '';
 
-    const clean = String(text ?? '').trim();
-    if (!clean) {
-      emit({ type: 'error', message: 'Message vide.' });
-      return session.id;
-    }
-    if (session.pending) {
-      if (/^(confirmer|oui|ok)$/i.test(clean)) {
-        await this.confirm(session.id, true, emit, { signal: opts.signal });
+      const clean = String(text ?? '').trim();
+      if (!clean) {
+        emit({ type: 'error', message: 'Message vide.' });
         return session.id;
       }
-      if (/^(annuler|non)$/i.test(clean)) {
-        await this.confirm(session.id, false, emit, { signal: opts.signal });
-        return session.id;
-      }
-      emit({ type: 'error', message: 'Une action est en attente de confirmation. Reponds Confirmer ou Annuler.' });
-      return session.id;
-    }
-
-    // Mode LOCAL / INTERNET / AUTO (routeur hybride)
-    const askedMode = String(opts.mode || '').trim().toUpperCase();
-    if (MODES.includes(askedMode)) session.mode = askedMode;
-    const mode = MODES.includes(session.mode) ? session.mode : 'LOCAL';
-    const webWanted = mode === 'INTERNET' || (mode === 'AUTO' && WEB_CUES.test(clean));
-    let imageSkipped = false;
-
-    let content = clean;
-    if (opts.image && typeof opts.image === 'string' && opts.image.startsWith('data:image/')) {
-      const providerCfg = loadProviders(this.store)[session.provider] || {};
-      if (providerCfg.supportsVision) {
-        content = [
-          { type: 'text', text: clean },
-          { type: 'image_url', image_url: { url: opts.image } },
-        ];
-      } else {
-        content = `${clean}\n[Image jointe non transmise : le moteur "${session.provider}" n'accepte pas les images (active Vision dans Reglages du fournisseur ou choisis un modele multimodal).]`;
-        imageSkipped = true;
-      }
-    }
-
-    if (webWanted) {
-      emit({ type: 'status', message: 'Recherche web en cours…' });
-      try {
-        const r = await researchWeb(clean, { maxResults: 4, maxPages: 3, maxCharsPerPage: 700 });
-        if (r.sources.length) {
-          session._webContext = r.context;
-          emit({ type: 'status', message: `Recherche web : ${r.sources.length} source(s) lue(s).` });
-        } else {
-          session._webContext = '(Aucun resultat de recherche web. Reponds avec tes connaissances locales en le signalant.)';
-          emit({ type: 'status', message: 'Recherche web : aucun resultat.' });
+      if (session.pending) {
+        if (/^(confirmer|oui|ok)$/i.test(clean)) {
+          await this._confirm(session.id, true, emit, { ...opts, signal });
+          return session.id;
         }
-      } catch (e) {
-        session._webContext = `(Recherche web indisponible : ${e.message}. Reponds avec tes connaissances locales en le signalant.)`;
-        emit({ type: 'status', message: `Recherche web indisponible : ${e.message}` });
+        if (/^(annuler|non)$/i.test(clean)) {
+          await this._confirm(session.id, false, emit, { ...opts, signal });
+          return session.id;
+        }
+        emit({ type: 'error', message: 'Une action est en attente de confirmation. Reponds Confirmer ou Annuler.' });
+        return session.id;
       }
-    } else {
-      delete session._webContext;
-      delete session._webIndex;
-    }
 
-    const userMsg = { role: 'user', content };
-    // Persiste les sources web avec le message : le contexte survit a la sauvegarde/relecture
-    // et aux tours suivants (le champ n'est pas affiche dans l'historique).
-    if (webWanted && session._webContext) userMsg.webContext = session._webContext;
-    session.messages.push(userMsg);
-    if (webWanted && session._webContext) session._webIndex = session.messages.length - 1;
-    if (!session.title || session.title === 'Nouvelle conversation') session.title = clean.slice(0, 48);
-    const task = this.ensureTask(session);
-    if (!task.goal || task.status === 'completed' || task.status === 'blocked') {
-      task.goal = clean.slice(0, 500);
-      task.createdAt = Date.now();
-      if (task.status === 'completed' || task.status === 'blocked' || !task.deadline) {
-        task.deadline = Date.now() + (Number(opts.deadlineMs) > 0 ? Number(opts.deadlineMs) : DEFAULT_DEADLINE_MS);
+      // Mode LOCAL / INTERNET / AUTO (routeur hybride)
+      const askedMode = String(opts.mode || '').trim().toUpperCase();
+      if (MODES.includes(askedMode)) session.mode = askedMode;
+      const mode = MODES.includes(session.mode) ? session.mode : 'LOCAL';
+      const webWanted = mode === 'INTERNET' || (mode === 'AUTO' && WEB_CUES.test(clean));
+      let imageSkipped = false;
+
+      let content = clean;
+      if (opts.image && typeof opts.image === 'string' && opts.image.startsWith('data:image/')) {
+        const providerCfg = loadProviders(this.store)[session.provider] || {};
+        if (providerCfg.supportsVision) {
+          content = [
+            { type: 'text', text: clean },
+            { type: 'image_url', image_url: { url: opts.image } },
+          ];
+        } else {
+          content = `${clean}\n[Image jointe non transmise : le moteur "${session.provider}" n'accepte pas les images (active Vision dans Reglages du fournisseur ou choisis un modele multimodal).]`;
+          imageSkipped = true;
+        }
       }
-      task.blockedReason = null;
-    } else if (!task.deadline) {
-      task.deadline = Date.now() + DEFAULT_DEADLINE_MS;
+
+      if (webWanted) {
+        emit({ type: 'status', message: 'Recherche web en cours?' });
+        try {
+          const r = await researchWeb(clean, { maxResults: 4, maxPages: 3, maxCharsPerPage: 700 });
+          if (r.sources.length) {
+            session._webContext = r.context;
+            emit({ type: 'status', message: `Recherche web : ${r.sources.length} source(s) lue(s).` });
+          } else {
+            session._webContext = '(Aucun resultat de recherche web. Reponds avec tes connaissances locales en le signalant.)';
+            emit({ type: 'status', message: 'Recherche web : aucun resultat.' });
+          }
+        } catch (e) {
+          session._webContext = `(Recherche web indisponible : ${e.message}. Reponds avec tes connaissances locales en le signalant.)`;
+          emit({ type: 'status', message: `Recherche web indisponible : ${e.message}` });
+        }
+      } else {
+        delete session._webContext;
+        delete session._webIndex;
+      }
+      if (signal.aborted || this._deleted.has(session.id)) return session.id;
+
+      const userMsg = { role: 'user', content };
+      // Persiste les sources web avec le message : le contexte survit a la sauvegarde/relecture
+      // et aux tours suivants (le champ n'est pas affiche dans l'historique).
+      if (webWanted && session._webContext) userMsg.webContext = session._webContext;
+      session.messages.push(userMsg);
+      if (webWanted && session._webContext) session._webIndex = session.messages.length - 1;
+      if (!session.title || session.title === 'Nouvelle conversation') session.title = clean.slice(0, 48);
+      const task = this.ensureTask(session);
+      if (!task.goal || task.status === 'completed' || task.status === 'blocked') {
+        task.goal = clean.slice(0, 500);
+        task.createdAt = Date.now();
+        if (task.status === 'completed' || task.status === 'blocked' || !task.deadline) {
+          task.deadline = Date.now() + (Number(opts.deadlineMs) > 0 ? Number(opts.deadlineMs) : DEFAULT_DEADLINE_MS);
+        }
+        task.blockedReason = null;
+      } else if (!task.deadline) {
+        task.deadline = Date.now() + DEFAULT_DEADLINE_MS;
+      }
+      if (!task.deadline) task.deadline = Date.now() + DEFAULT_DEADLINE_MS;
+      this.save(session);
+      emit({ type: 'session', id: session.id, title: session.title, provider: session.provider, mode });
+      if (imageSkipped) emit({ type: 'status', message: 'Image non transmise (moteur sans vision).' });
+      await this.loop(session, emit, signal);
+      return session.id;
+    } finally {
+      this._releaseSession(session.id, ac);
     }
-    if (!task.deadline) task.deadline = Date.now() + DEFAULT_DEADLINE_MS;
-    this.save(session);
-    emit({ type: 'session', id: session.id, title: session.title, provider: session.provider, mode });
-    if (imageSkipped) emit({ type: 'status', message: 'Image non transmise (moteur sans vision).' });
-    await this.loop(session, emit, opts.signal);
-    return session.id;
   }
 
   /** Regenere la derniere reponse : retire les messages assistant/outil finaux et relance la boucle. */
   async regenerate(sessionId, emit, opts = {}) {
-    const session = this.getSession(sessionId);
-    if (!session) return emit({ type: 'error', message: 'Session introuvable.' });
-    if (session.pending) return emit({ type: 'error', message: 'Une action est en attente de confirmation.' });
-    const msgs = session.messages;
-    while (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.pop();
-    if (!msgs.length) return emit({ type: 'error', message: 'Rien a regenerer.' });
-    this.renewTask(session);
-    this.save(session);
-    emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
-    await this.loop(session, emit, opts.signal);
+    const probe = this.getSession(sessionId);
+    if (!probe) return emit({ type: 'error', message: 'Session introuvable.' });
+    const ac = this._acquireSession(probe.id, emit);
+    if (!ac) return;
+    const signal = this._combinedSignal(ac, opts.signal);
+    try {
+      const session = this.getSession(sessionId);
+      if (!session) return emit({ type: 'error', message: 'Session introuvable.' });
+      if (session.pending) return emit({ type: 'error', message: 'Une action est en attente de confirmation.' });
+      const msgs = session.messages;
+      while (msgs.length && msgs[msgs.length - 1].role !== 'user') msgs.pop();
+      if (!msgs.length) return emit({ type: 'error', message: 'Rien a regenerer.' });
+      this.renewTask(session);
+      this.save(session);
+      emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
+      await this.loop(session, emit, signal);
+    } finally {
+      this._releaseSession(probe.id, ac);
+    }
   }
 
   /** Edite un message utilisateur (index dans messages) et relance a partir de la. */
   async editMessage(sessionId, index, text, emit, opts = {}) {
-    const session = this.getSession(sessionId);
-    if (!session) return emit({ type: 'error', message: 'Session introuvable.' });
-    if (session.pending) return emit({ type: 'error', message: 'Une action est en attente de confirmation.' });
-    const clean = String(text ?? '').trim();
-    const msg = session.messages[index];
-    if (!msg || msg.role !== 'user' || !clean) return emit({ type: 'error', message: 'Message utilisateur invalide.' });
-    // Conserve l'image jointe du message d'origine : seule la partie texte est editee.
-    const images = Array.isArray(msg.content) ? msg.content.filter((c) => c && c.type === 'image_url') : [];
-    session.messages.splice(index);
-    session.messages.push({ role: 'user', content: images.length ? [{ type: 'text', text: clean }, ...images] : clean });
-    this.renewTask(session, clean);
-    this.save(session);
-    emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
-    await this.loop(session, emit, opts.signal);
+    const probe = this.getSession(sessionId);
+    if (!probe) return emit({ type: 'error', message: 'Session introuvable.' });
+    const ac = this._acquireSession(probe.id, emit);
+    if (!ac) return;
+    const signal = this._combinedSignal(ac, opts.signal);
+    try {
+      const session = this.getSession(sessionId);
+      if (!session) return emit({ type: 'error', message: 'Session introuvable.' });
+      if (session.pending) return emit({ type: 'error', message: 'Une action est en attente de confirmation.' });
+      const clean = String(text ?? '').trim();
+      const msg = session.messages[index];
+      if (!msg || msg.role !== 'user' || !clean) return emit({ type: 'error', message: 'Message utilisateur invalide.' });
+      // Conserve l'image jointe du message d'origine : seule la partie texte est editee.
+      const images = Array.isArray(msg.content) ? msg.content.filter((c) => c && c.type === 'image_url') : [];
+      session.messages.splice(index);
+      session.messages.push({ role: 'user', content: images.length ? [{ type: 'text', text: clean }, ...images] : clean });
+      this.renewTask(session, clean);
+      this.save(session);
+      emit({ type: 'session', id: session.id, title: session.title, provider: session.provider });
+      await this.loop(session, emit, signal);
+    } finally {
+      this._releaseSession(probe.id, ac);
+    }
   }
 
   /** Journal de tache persistant : chaque action a une cle, un statut et une preuve de resultat. */
@@ -682,6 +744,23 @@ export class Agent {
 
   /** Confirme ou annule l'action en attente, puis reprend la boucle (meme flux SSE). */
   async confirm(sessionId, approve, emit, opts = {}) {
+    const probe = this.getSession(sessionId);
+    if (!probe) {
+      emit({ type: 'error', message: 'Session introuvable.' });
+      return;
+    }
+    const ac = this._acquireSession(probe.id, emit);
+    if (!ac) return;
+    const signal = this._combinedSignal(ac, opts.signal);
+    try {
+      await this._confirm(sessionId, approve, emit, { ...opts, signal });
+    } finally {
+      this._releaseSession(probe.id, ac);
+    }
+  }
+
+  /** Confirmation interne : l'appelant detient deja le verrou de session. */
+  async _confirm(sessionId, approve, emit, opts = {}) {
     const session = this.getSession(sessionId);
     if (!session) {
       emit({ type: 'error', message: 'Session introuvable.' });
@@ -740,6 +819,7 @@ export class Agent {
       this.save(session);
       emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: result.ok, text: result.text, durationMs: result.durationMs, reused: Boolean(result.reused), uncertain: Boolean(result.uncertain) });
     }
+    if (opts.signal?.aborted || this._deleted.has(session.id)) return;
     const pc = await this.processCalls(session, pending.remaining || [], emit, provider);
     this.save(session);
     if (pc.state === 'paused') return;
@@ -897,9 +977,12 @@ export class Agent {
     let truncationRetries = 0;
     let truncationNote = '';
     let replanNote = '';
+    let invalidArgsNote = '';
+    let invalidArgsRetries = 0;
     let transientRetries = 0;
     const transientError = (msg) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|temporar|HTTP 503|HTTP 502|Moteur injoignable|fetch failed|socket|network/i.test(String(msg || ''));
     for (let step = 0; step < this.maxSteps; step++) {
+      if (this._deleted.has(session.id)) return;
       if (signal?.aborted) {
         this.blockTask(session, 'arret demande');
         return;
@@ -935,6 +1018,7 @@ export class Agent {
         : provider;
       const messages = this.buildMessages(session);
       if (truncationNote) messages.push({ role: 'system', content: truncationNote });
+      if (invalidArgsNote) messages.push({ role: 'system', content: invalidArgsNote });
       if (replanNote) messages.push({ role: 'system', content: replanNote });
       let streamed = '';
       let result;
@@ -957,6 +1041,7 @@ export class Agent {
           tokens: result?.usage?.completion_tokens ?? null,
         });
       } catch (e) {
+        if (this._deleted.has(session.id)) return;
         this.addTrace(session, { type: 'model_error', step, durationMs: Date.now() - modelStarted, error: String(e?.message || e).slice(0, 200) });
         if (e?.name === 'AbortError' || signal?.aborted) {
           emit({ type: 'error', message: 'Generation arretee.' });
@@ -971,6 +1056,12 @@ export class Agent {
         }
         emit({ type: 'error', message: `Erreur moteur (${session.provider}) : ${e.message}` });
         this.blockTask(session, 'erreur moteur');
+        return;
+      }
+      if (this._deleted.has(session.id)) return;
+      if (signal?.aborted) {
+        emit({ type: 'error', message: 'Generation arretee.' });
+        this.blockTask(session, 'arret demande');
         return;
       }
       transientRetries = 0;
@@ -1004,6 +1095,22 @@ export class Agent {
       truncationNote = '';
       const calls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
       if (calls.length) {
+        const badArgs = calls.filter((c) => c && c.argsError);
+        if (badArgs.length) {
+          invalidArgsRetries += 1;
+          this.addTrace(session, { type: 'invalid_args', tools: badArgs.map((c) => c.toolId) });
+          const detail = badArgs.map((c) => `${c.toolId}: ${c.argsError}`).join('; ');
+          if (invalidArgsRetries > 1) {
+            emit({ type: 'error', message: `Arguments d'outil invalides deux fois (${detail}) : aucune action executee.` });
+            this.blockTask(session, 'arguments outil invalides');
+            return;
+          }
+          invalidArgsNote = `Arguments JSON invalides ou incomplets (${detail}). Aucune action n'a ete executee. Reemets l'appel avec un objet JSON complet et valide.`;
+          emit({ type: 'status', message: 'Arguments d\'outil incomplets : action bloquée, correction demandée.' });
+          continue;
+        }
+        invalidArgsRetries = 0;
+        invalidArgsNote = '';
         const sig = JSON.stringify(calls.map((c) => [c.toolId, c.args || {}]));
         // Un echec transitoire du meme outil peut etre retente une seule fois ; un succes identique non.
         if (sig === lastToolSig) {
