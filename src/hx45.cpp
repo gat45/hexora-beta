@@ -106,9 +106,10 @@ struct API {
         prog=clCreateProgramWithSource(ctx,1,&source,nullptr,&rc);check(rc);
         std::string options="-cl-std=CL1.2";
 #ifdef HX47_ENABLED
-        if(profile && hx47::q8_oracle()) options+=" -DHX47_Q8=1";
-        if(profile && hx47::hvx_gate_probe()) options+=" -DHX47_HVX_GATE=1";
-        if(profile && hx47::hvx_silu_probe()) options+=" -DHX47_HVX_SILU=1";
+        if(hx47::hx59()) options+=" -DHX59=1";
+        if((profile || hx47::hx59()) && hx47::q8_oracle()) options+=" -DHX47_Q8=1";
+        if((profile || hx47::hx59()) && hx47::hvx_gate_probe()) options+=" -DHX47_HVX_GATE=1";
+        if((profile || hx47::hx59()) && hx47::hvx_silu_probe()) options+=" -DHX47_HVX_SILU=1";
         if(profile && hx47::stages()) options+=" -DHX47_STAGES=1";
 #endif
         rc=clBuildProgram(prog,1,&dev,options.c_str(),nullptr,nullptr);
@@ -288,17 +289,21 @@ struct Device{
     unsigned width=0,hidden=0;
     std::unique_ptr<hx45::Job> job;
     cl_mem slab{},in{},act{},out{};
-    cl_kernel gate2=nullptr,down2=nullptr;
+    cl_kernel gate2=nullptr,down2=nullptr,quant=nullptr,proj=nullptr;
+    cl_mem codes{},scales{};
+    std::vector<float> host_in,host_out;
     bool failed=false;
     ~Device(){
         job.reset();
+        if(quant)api.clReleaseKernel(quant);
+        if(proj)api.clReleaseKernel(proj);
         if(gate2)api.clReleaseKernel(gate2);
         if(down2)api.clReleaseKernel(down2);
         if(ptr)drop(ptr);
         if(lib)dlclose(lib);
     }
     void init(const Work&w){
-        api.init(all_layers());
+        api.init(hx59()?hx59_profile():all_layers());
         lib=dlopen("libcdsprpc.so",RTLD_NOW|RTLD_LOCAL);require(lib,"rpcmem driver");
         using Alloc=decltype(&rpcmem_alloc2);
         auto alloc=reinterpret_cast<Alloc>(dlsym(lib,"rpcmem_alloc2"));
@@ -312,6 +317,17 @@ struct Device{
         width=unsigned(w.x.size());hidden=w.hidden;
         job.reset(new hx45::Job(api,false));
         slab=job->add({fd,N,0});
+        if(hx59()){
+            host_in.resize(2*width);host_out.resize(4*width);
+            in=job->tmp(2*width*sizeof(float));act=job->tmp(4*hidden*sizeof(float));
+            out=job->tmp(4*width*sizeof(float));
+            const unsigned extent=std::max(2*width,4*hidden);
+            codes=job->tmp(extent);scales=job->tmp(extent/32*sizeof(float));
+            cl_int rc=0;
+            quant=api.clCreateKernel(api.prog,"hx59_quant",&rc);hx45::check(rc);
+            proj=api.clCreateKernel(api.prog,"hx59_pair",&rc);hx45::check(rc);
+            return;
+        }
         in=job->tmp(width*4);act=job->tmp(hidden*(stages()?stage_planes()*sizeof(float):8));out=job->tmp(width*8);
         cl_int rc=0;
         gate2=api.clCreateKernel(api.prog,"hx_gate2",&rc);hx45::check(rc);
@@ -325,6 +341,122 @@ bool plan_resident(Device&d,std::vector<Work>&batch){
     std::lock_guard<std::mutex> guard(d.worker);
     require(!d.failed && !batch.empty(),"resident device unavailable");
     return plan_rows(d.resident,batch);
+}
+bool needs_seed(Device &d,int layer){
+    std::lock_guard<std::mutex> guard(d.worker);
+    for(const auto &e:d.resident.cells)if(e.layer==layer)return false;
+    return seed_pairs(layer)>0;
+}
+
+// A batch owns both lanes until the final event. The in-order queue reuses
+// the quantized scratch only after Gate and Up have consumed the input.
+std::vector<Result> run59(Device &d,const std::vector<Work> &batch){
+    using hx45::check;
+    std::lock_guard<std::mutex> guard(d.worker);
+    require(hx59() && !d.failed && (batch.size()==1 || batch.size()==2),"HX59 state");
+    std::vector<Result> out(batch.size());
+    const auto &w=batch.front();
+    d.failed=true;
+    Cache next=d.resident;
+    unsigned rows=0, mapping[2]{}, base[4]{};
+    for(size_t i=0;i<batch.size();++i){
+        const auto &v=batch[i];
+        auto &r=out[i];
+        r.route=v.route;
+        if(!v.route.seed && !v.route.hit())continue;
+        r.t0=us();
+        v.validate();
+        if(!d.job)d.init(v);
+        require(d.width==v.x.size() && d.hidden==v.hidden && v.offset==w.offset,"HX59 geometry");
+        d.files.bind(v);
+        distinct(v,d.fd);
+        if(v.route.seed){
+            const unsigned pairs=seed_pairs(v.layer);
+            require(i==0 && pairs && v.seed_tiles.size()==2*pairs*R,"HX59 seed geometry");
+            cpu_access(d.fd,DMA_BUF_SYNC_START);
+            try{
+                for(unsigned j=0;j<pairs;++j){
+                    Work seed;
+                    seed.layer=v.layer;seed.epoch=v.epoch;seed.indexed=v.indexed;
+                    seed.all_pos=v.all_pos;seed.all_crc=v.all_crc;
+                    select_pair(seed,{int(2*j),int(2*j+1),true});
+                    auto p=next.reserve(seed,true);
+                    require(p.misses==2 && !p.evicted,"HX59 seed collision");
+                    for(unsigned k=0;k<2;k++){
+                        auto src=v.seed_tiles.data()+(2*j+k)*R;
+                        if(seed.indexed)require(llama_moe_expert_crc32(0,src,R)==seed.crc[k],"HX59 seed CRC");
+                        std::memcpy(d.ptr+p.slot[k]*R,src,R);
+                        r.seed_bytes+=R;
+                    }
+                }
+            }catch(...){cpu_access(d.fd,DMA_BUF_SYNC_END);throw;}
+            cpu_access(d.fd,DMA_BUF_SYNC_END);
+            r.submit=r.finish=us();
+            continue;
+        }
+        auto p=next.reserve(v,true);
+        require(!p.misses && !p.evicted,"HX59 stale pair");
+        r.hits=2;r.cross=p.cross;
+        mapping[rows]=unsigned(i);
+        for(unsigned j=0;j<2;j++)base[2*rows+j]=p.slot[j]*R;
+        std::copy(v.x.begin(),v.x.end(),d.host_in.begin()+rows*d.width);
+        ++rows;
+    }
+    if(rows){
+        auto &a=d.api;
+        auto &job=*d.job;
+        const bool prof=hx59_profile();
+        struct Events {
+            hx45::API &a;
+            cl_event e[7]{};
+            ~Events(){for(auto v:e)if(v)a.clReleaseEvent(v);}
+            uint64_t duration(int i){
+                cl_ulong s=0,t=0;
+                hx45::check(a.clGetEventProfilingInfo(e[i],CL_PROFILING_COMMAND_START,sizeof(s),&s,nullptr));
+                hx45::check(a.clGetEventProfilingInfo(e[i],CL_PROFILING_COMMAND_END,sizeof(t),&t,nullptr));
+                require(t>=s,"HX59 event order");
+                return t-s;
+            }
+        } events{a};
+        auto ev=events.e;
+        const auto start=us();
+        try{
+            check(a.clEnqueueWriteBuffer(a.q,d.in,CL_FALSE,0,rows*d.width*sizeof(float),d.host_in.data(),0,nullptr,ev));
+            check(a.acquire(a.q,1,&d.slab,0,nullptr,nullptr));job.held=true;
+            auto stage=[&](unsigned gate,cl_mem input,cl_mem output,unsigned k,unsigned height,unsigned offset,int idx){
+                job.enqueue(ev+idx,d.quant,rows*(gate?1:2)*k/32,input,d.codes,d.scales,gate);
+                job.enqueue(ev+idx+1,d.proj,2*rows*height,d.slab,d.codes,d.scales,output,
+                            k,height,offset,w.offset[1],gate,base[0],base[1],base[2],base[3]);
+            };
+            stage(1,d.in,d.act,d.width,d.hidden,w.offset[0],1);
+            stage(0,d.act,d.out,d.hidden,d.width,w.offset[2],3);
+            check(a.release(a.q,1,&d.slab,0,nullptr,ev+5));job.held=false;
+            check(a.clEnqueueReadBuffer(a.q,d.out,CL_FALSE,0,rows*2*d.width*sizeof(float),d.host_out.data(),0,nullptr,ev+6));
+            // Single fence for the entire batch, including DMA-BUF release.
+            check(a.clWaitForEvents(7,ev));
+        }catch(...){
+            job.give_back();
+            a.clFinish(a.q); // error drain only, host storage belongs to the quarantined device
+            throw;
+        }
+        const auto end=us();
+        for(unsigned i=0;i<rows;i++){
+            auto &r=out[mapping[i]];
+            r.submit=start;r.finish=end;
+            auto src=d.host_out.begin()+2*i*d.width;
+            r.pair.assign(src,src+2*d.width);
+            for(float x:r.pair)require(std::isfinite(x),"HX59 nonfinite output");
+        }
+        if(prof){
+            auto &r=out[mapping[0]]; // one charge per dispatch, never per row
+            r.quant_ns=events.duration(1)+events.duration(3);
+            r.kernel_ns=r.quant_ns+events.duration(2)+events.duration(4);
+            r.transfer_ns=events.duration(0)+events.duration(6);
+        }
+    }
+    d.resident=next;
+    d.failed=false;
+    return out;
 }
 Result calculate(Device&d,const Work&w){
     using hx45::check;

@@ -8622,6 +8622,13 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                 if(!route) return;
                 cpu_n=route==1?2:0;
             }
+            unsigned seed_ranks=0;
+            if(hx47::hx59()){
+                auto &flight=p.hx47_job;
+                if(flight.drain())throw std::runtime_error("HX59 previous task failed");
+                if(!flight.device)flight.device=hx47::create();
+                if(hx47::needs_seed(*flight.device,u.layer))seed_ranks=2*hx47::seed_pairs(u.layer);
+            }
             hx47::Demand mapped_plan;
             std::vector<hx47::Work> batch(n);
             for(int row=0;row<n;row++){
@@ -8639,6 +8646,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                                   p.was_window.load()&&!p.k8_view_live(il)&&!p.global_slots&&!p.direct_buft&&
                                   !p.lookahead.enabled&&!p.prefetch_slots&&!p.pf_shared_routes_active,"HX47 state changed");
                     w.path=st.dec_tiled.path;
+                    if(!row && seed_ranks)w.seed_tiles.resize(size_t(seed_ranks)*hx47::R);
                     for(int i=(hx47::full_gpu(arm)||hx47::dynamic_route(arm))?0:6;i<8;i++){
                         int pos=st.expert_to_pos.at(w.ids[i]);
                         hx47::require(pos>=0&&pos<256,"HX47 position");
@@ -8699,6 +8707,16 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                         for(int r=0;r<8;r++){
                             auto s=slots[r];
                             if(arm==hx47::Arm::resident && s==-1)continue;
+                            if(!row && unsigned(r)<seed_ranks){
+                                // Copy under the mapping locks. No asynchronous reader of HTP slots.
+                                hx47::require(s>=0 && size_t(s)/per<peers->size(),"HX59 seed slot");
+                                auto *tile=peers->at(s/per);
+                                const size_t local=size_t(s)%per;
+                                hx47::require(tile && tile->data && tile->type==GGML_TYPE_Q4_0 &&
+                                    tile->ne[2]==per && (local+1)*hx47::M<=ggml_nbytes(tile),"HX59 tile bounds");
+                                std::memcpy(w.seed_tiles.data()+size_t(r)*hx47::R+w.offset[fam-1],
+                                    static_cast<const unsigned char*>(tile->data)+local*hx47::M,hx47::M);
+                            }
                             if(cpu_n && r>=(guarded?6:keep)){
                                 auto chunk=size_t(s)/(size_t)per;
                                 auto local=size_t(s)%size_t(per);
@@ -8768,7 +8786,11 @@ ggml_tensor * llama_moe_slot_runtime::hx47_launch(ggml_context*ctx,int layer,ggm
                         routes[row]=batch[row].route;
                         if(arm==hx47::Arm::resident)mapped_plan.verify(row,routes[row]);
                     }
-                    f.start(std::move(batch),active?2:1,[d](const hx47::Work &w){
+                    if(hx47::hx59()){
+                        f.start_batch(std::move(batch),active?2:1,[d](const std::vector<hx47::Work> &work){
+                            return hx47::run59(*d,work);
+                        });
+                    }else f.start(std::move(batch),active?2:1,[d](const hx47::Work &w){
                         return hx47::run_resident(*d,w);
                     });
                     for(int row=0;row<n;++row){
@@ -8837,7 +8859,24 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
             const int n=int(dst->ne[2]);
             auto *wt=hx47::capture_enabled()?dst->src[2]:nullptr;
             auto &trace=p.hx47_trace;
+            const auto *speed_mode=std::getenv("HEXORA_HX59");
+            const bool quiet=!wt && ((arm==hx47::Arm::resident && hx47::hx59()) ||
+                (arm==hx47::Arm::htp && speed_mode && !std::strcmp(speed_mode,"baseline")));
+            auto summary=[&](unsigned hits){
+                if(!quiet)return;
+                auto &job=p.hx47_job;
+                if(!u.layer){job.bench_epoch=p.graph_epoch;job.bench_hits=0;}
+                hx47::require(job.bench_epoch==p.graph_epoch && job.bench_next==unsigned(u.layer),"HX59 layer order");
+                job.bench_hits+=hits;
+                if(++job.bench_next==40){
+                    moe_log("HX59B arm=%d epoch=%llu rows=%d layers=40 pairs=%u slots=%u gate_nr=%d hvx_silu=%d",
+                        int(arm),(unsigned long long)p.graph_epoch,n,job.bench_hits,hx47::capacity,
+                        int(hx47::hvx_gate_probe()),int(hx47::hvx_silu_probe()));
+                    job.bench_next=0;
+                }
+            };
             auto report=[&](const char *fmt,auto... values){
+                if(quiet)return;
                 moe_log(fmt,values...);
                 if(wt){trace.format(fmt,values...);trace.format("\n");}
             };
@@ -8877,6 +8916,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                     }
                     router.finish(exact,join_us,hx47::us());
                 }
+                summary(0);
                 report("HX47P arm=1 epoch=%llu layer=%d rows=%d window_us=%lld wait_us=0 gpu_us=0 bytes=0 kernel_ns=0",
                     (unsigned long long)p.graph_epoch,u.layer,n,(long long)(join_us-p.hx47_job.launch_us));
                 save();return;
@@ -8907,6 +8947,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                     bytes+=item.bytes;kernel_ns+=item.kernel_ns;
                     hits+=item.hits;cross+=item.cross;evictions+=item.evictions;
                 }
+                summary(unsigned(hits/2));
                 const auto timing=hx47::profile_span(batch,p.hx47_job.launch_us,hx47::dynamic_route(arm));
                 report("HX47P arm=%d epoch=%llu layer=%d rows=%d window_us=%lld wait_us=%lld gpu_us=%lld bytes=%llu submit_offset_us=%lld finish_offset_us=%lld kernel_ns=%llu cache=%d slots=%u hits=%llu cross=%llu evictions=%llu",
                     int(arm),(unsigned long long)p.graph_epoch,u.layer,n,
@@ -8925,9 +8966,11 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                     const float *ref=(const float*)dst->src[0]->data+8*width*row;
                     auto *target=(float*)dst->data+8*width*row;
                     std::memmove(target,ref,8*width*sizeof(float));
-                    report("HX47D epoch=%llu layer=%d row=%d seed=%d hit=%d fallback=%d a=%d b=%d bytes=%llu q8=%d",
+                    report("HX47D epoch=%llu layer=%d row=%d seed=%d hit=%d fallback=%d a=%d b=%d bytes=%llu q8=%d hx59=%d seed_bytes=%llu quant_ns=%llu transfer_ns=%llu gate_nr=%d hvx_silu=%d",
                         (unsigned long long)p.graph_epoch,u.layer,row,int(route.seed),int(route.hit()),
-                        int(!route.hit()),route.a,route.b,(unsigned long long)result.bytes,int(hx47::q8_oracle()));
+                        int(!route.hit()),route.a,route.b,(unsigned long long)result.bytes,int(hx47::q8_oracle()),
+                        int(hx47::hx59()),(unsigned long long)result.seed_bytes,(unsigned long long)result.quant_ns,
+                        (unsigned long long)result.transfer_ns,int(hx47::hvx_gate_probe()),int(hx47::hvx_silu_probe()));
                     if(!route.hit())continue;
                     hx47::require(result.bytes==0 && result.hits==2 && result.pair.size()==2*width &&
                                   route.a<route.b && route.b<8,"resident join");

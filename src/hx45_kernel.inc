@@ -2,7 +2,7 @@ R"hx45(
 // Q4_0 HTP 32x32, little-endian. One work item per output row.
 // The caller supplies three validated byte offsets relative to the record.
 #ifdef HX47_HVX_GATE
-#if !defined(HX47_Q8) || !defined(HX47_STAGES)
+#if !defined(HX47_Q8) || (!defined(HX47_STAGES) && !defined(HX59))
 #error paired gate requires staged Q8
 #endif
 // hvx-inverse.h:89. Round each product before subtraction. FP32 remains
@@ -72,7 +72,7 @@ __kernel void hx_down(__global const uchar *w,uint down,uint hidden,
     y[r]=hx_dot(w+down,hidden,r,a);
 }
 #ifdef HX47_HVX_SILU
-#if !defined(HX47_Q8) || !defined(HX47_STAGES)
+#if !defined(HX47_Q8) || (!defined(HX47_STAGES) && !defined(HX59))
 #error HVX SiLU requires staged Q8 oracle
 #endif
 // hvx-sigmoid.h: hvx_vec_sigmoid_f32x4. FP32 approximates, but does
@@ -125,4 +125,55 @@ __kernel void hx_down2(__global const uchar *w,uint down,uint hidden,uint width,
     uint i=get_global_id(0), rank=i/width;
     y[i]=hx_dot(w+(rank?base1:base0)+down,hidden,i%width,a+rank*hidden);
 }
+#ifdef HX59
+// One quantization per 32 activations, shared by every output channel.
+// Input rows and intermediate expert vectors are contiguous multiples of 32.
+__kernel void hx59_quant(__global const float *x,__global char *q,
+                         __global float *scales,uint gate) {
+    uint t=get_global_id(0), off=32*t;
+    float peak=0.0f;
+    for(uint i=0;i<32;i++) peak=fmax(peak,fabs(x[off+i]));
+    float d=peak*(1.0f/127.0f);
+    if(d<0x1p-100f) d=0.0f;
+    float inv=d==0.0f?0.0f:1.0f/d;
+#ifdef HX47_HVX_GATE
+    if(gate) inv=hx_gate_inverse(d);
+#endif
+    ushort bits;
+    vstore_half_rte(d,0,(__private half *)&bits);
+    scales[t]=vload_half(0,(const __private half *)&bits);
+    for(uint i=0;i<32;i++) q[off+i]=(char)convert_int_rte(x[off+i]*inv);
+}
+inline float hx59_dot(__global const uchar *w,uint k,uint row,
+                      __global const char *q,__global const float *scales) {
+    float sum=0.0f;
+    for(uint t=0;t<k/32;t++){
+        __global const uchar *p=w+576*((row/32)*(k/32)+t);
+        float d=vload_half(row%32,(__global const half *)(p+512));
+        int dot=0;
+        for(uint j=0;j<16;j++){
+            int b=p[32*j+row%32];
+            dot+=((b&15)-8)*q[32*t+2*j]+((b>>4)-8)*q[32*t+2*j+1];
+        }
+        sum+=(d*scales[t])*dot;
+    }
+    return sum;
+}
+__kernel void hx59_pair(__global const uchar *w,__global const char *q,
+                        __global const float *scales,__global float *dst,
+                        uint k,uint height,uint offset,uint up,uint gate,
+                        uint b0,uint b1,uint b2,uint b3) {
+    uint i=get_global_id(0), lane=i/height, row=i%height;
+    uint base=lane==0?b0:lane==1?b1:lane==2?b2:b3;
+    uint start=(gate?lane/2:lane)*k;
+    float g=hx59_dot(w+base+offset,k,row,q+start,scales+start/32);
+    if(!gate){dst[i]=g;return;}
+    float u=hx59_dot(w+base+up,k,row,q+start,scales+start/32);
+#ifdef HX47_HVX_SILU
+    dst[i]=g<=-85.0f?0.0f:(g*u)*hx_sigmoid(g);
+#else
+    dst[i]=(g/(1.0f+exp(-g)))*u;
+#endif
+}
+#endif
 )hx45"

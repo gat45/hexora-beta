@@ -23,7 +23,8 @@ def audit(path):
     totals = dict(rows=0, splits=0, fallback=0, bytes=0, wait_us=0,
                   kernel_ns=0, unequal=0, max_abs=0., max_rel_l2=0., compared=0)
     unique_before = unique_after = 0
-    q8 = set()
+    q8, variants, seeded = set(), set(), set()
+    totals.update(seed_bytes=0,quant_ns=0,transfer_ns=0,dual_batches=0)
     layers = set()
 
     def event(tag):
@@ -46,7 +47,7 @@ def audit(path):
             expected = []
             omitted = [set() for _ in range(n)]
             logical, required = set(), set()
-            hits = loaded = 0
+            hits = loaded = copied = quant = 0
             for row in range(n):
                 d = event('HX47D')
                 q8.add(int(d['q8']))
@@ -54,7 +55,25 @@ def audit(path):
                     ('seed','hit','fallback','a','b','bytes'))
                 check(int(d['row']) == row and (seed,hit,fallback) in
                       ((1,0,1),(0,1,0),(0,0,1)), 'route flags')
-                check((seed and size in (2*1769472,4*1769472)) or
+                mode = tuple(int(d.get(k,0)) for k in ('hx59','gate_nr','hvx_silu'))
+                variants.add(mode)
+                check(all(x in (0,1) for x in mode), 'invalid mode')
+                if mode[0]:
+                    check(d['q8']=='1' and size==0, 'HX59 unexpected weight read')
+                    copy, q, tr = (int(d[k]) for k in ('seed_bytes','quant_ns','transfer_ns'))
+                    pairs = min(80,slots//2)
+                    count = ((layer+1)*pairs)//40-(layer*pairs)//40
+                    should_seed = bool(count and row==0 and layer not in seeded)
+                    check(bool(seed)==should_seed and copy==(count*2*1769472 if seed else 0),
+                          'HX59 seed coverage')
+                    if seed:
+                        seeded.add(layer)
+                    check(q>=0 and tr>=0 and ((hit and arm=='7') or q==tr==0),'HX59 event owner')
+                    copied += copy
+                    quant += q
+                    totals['transfer_ns'] += tr
+                else:
+                    check((seed and size in (2*1769472,4*1769472)) or
                       (not seed and size == 0), 'unexpected GPU read')
                 check((0 <= a < b < 8) if hit or seed else a == b == -1, 'rank pair')
                 loaded += size
@@ -78,8 +97,15 @@ def audit(path):
                         totals['max_abs'] = max(totals['max_abs'], ma)
                         totals['max_rel_l2'] = max(totals['max_rel_l2'], rel)
             check(int(p['bytes']) == loaded and int(p['hits']) == 2*hits, 'GPU accounting')
-            check((int(p['kernel_ns']) > 0) == bool(hits or loaded), 'GPU event mismatch')
-            if not (hits or loaded):
+            totals['seed_bytes'] += copied
+            totals['quant_ns'] += quant
+            totals['dual_batches'] += hits==2
+            if mode[0]:
+                check(quant<=int(p['kernel_ns']) and (quant>0)==bool(hits and arm=='7'),
+                      'HX59 quantization events')
+            check((int(p['kernel_ns']) > 0) == bool((hits or loaded) and not (mode[0] and arm=='6')),
+                  'GPU event mismatch')
+            if not (hits or loaded or copied):
                 check(int(p['gpu_us']) == 0, 'phantom GPU time')
             for k in ('bytes','kernel_ns','wait_us'):
                 check(int(p[k]) >= 0, 'negative timing')
@@ -98,6 +124,8 @@ def audit(path):
             unique_after += len(required)
         check(next(it, '') == f'END {epoch}', 'partial frame')
     check(2 in seen and len(q8) == 1 and q8 <= {0,1}, 'missing DFlash2 or inconsistent Q8')
+    check(len(variants)==1,'mixed variants')
+    totals['hx59'],totals['gate_nr'],totals['hvx_silu']=variants.pop()
     totals.update(arm=arm, slots=slots, q8=q8.pop(), layers_with_hits=len(layers),
                   oracle_status=('unmeasured' if not totals['compared'] else
                                  'different' if totals['unequal'] else 'exact_on_hits'))

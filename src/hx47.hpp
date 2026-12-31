@@ -78,15 +78,21 @@ inline bool q8_oracle(){
     static const bool enabled=s && !std::strcmp(s,"1");
     return all_layers() && (arm()==Arm::oracle || dynamic_route(arm())) && enabled;
 }
-// stages() excludes dynamic routes. Never feed unvalidated FP32 emulation into decode.
+// Separate opt-in for resident validation and for an explicitly requested live benchmark.
+inline bool hx59(){
+    static const char *s=std::getenv("HEXORA_HX59");
+    return s && q8_oracle() && ((arm()==Arm::resident_oracle && !std::strcmp(s,"oracle")) ||
+        (arm()==Arm::resident && !std::strcmp(s,"bench")));
+}
+inline bool hx59_profile(){return hx59() && arm()==Arm::resident_oracle;}
 inline bool hvx_silu_probe(){
     static const char *s=std::getenv("HEXORA_HX47_HVX_SILU");
-    return stages() && q8_oracle() && s && !std::strcmp(s,"1");
+    return (stages() || hx59()) && q8_oracle() && s && !std::strcmp(s,"1");
 }
 // Paired Gate/Up test only. Keep the original division for Down.
 inline bool hvx_gate_probe(){
     static const char *s=std::getenv("HEXORA_HX47_HVX_GATE");
-    return stages() && q8_oracle() && s && !std::strcmp(s,"1");
+    return (stages() || hx59()) && q8_oracle() && s && !std::strcmp(s,"1");
 }
 inline size_t stage_planes(){return hvx_gate_probe()?12u:8u;}
 // The last Qwen4 MoE can see only the selected outputs of a larger
@@ -125,6 +131,7 @@ struct Work{
     unsigned cpu_n=0;
     std::array<std::array<const unsigned char*,3>,2> cpu{};
     std::vector<unsigned char> hx52_tiles;
+    std::vector<unsigned char> seed_tiles; // owned snapshot, never borrow HTP pointers
     void validate()const{
         require(hidden&&!(hidden%32)&&x.size()%32==0&&
             uint64_t(hidden)*x.size()==1048576,"layout");
@@ -301,6 +308,7 @@ struct Result{
     std::vector<float> intermediate;
     Plan plan{};
     uint64_t bytes=0,kernel_ns=0,hits=0,cross=0,evictions=0;
+    uint64_t seed_bytes=0,quant_ns=0,transfer_ns=0;
     int64_t t0=0,submit=0,finish=0;
     float t_gate=0,t_up=0,t_act=0,t_down=0;
 };
@@ -322,6 +330,8 @@ struct Device;
 std::shared_ptr<Device> create();
 Result calculate(Device&,const Work&);
 bool plan_resident(Device&,std::vector<Work>&);
+bool needs_seed(Device&,int);
+std::vector<Result> run59(Device&,const std::vector<Work>&);
 inline Result run_resident(Device&d,const Work&w){
     if(w.route.hit())return calculate(d,w);
     if(w.route.seed){
@@ -415,6 +425,8 @@ struct Flight{
 };
 // One future per graph epoch. Two consecutive GPU pairs share the same slab.
 struct BatchFlight {
+    unsigned bench_next=0,bench_hits=0;
+    uint64_t bench_epoch=0;
     hx52::Router router;
     std::mutex lock;
     std::shared_ptr<Device> device;
@@ -423,7 +435,14 @@ struct BatchFlight {
     std::vector<IDs> expected;
     std::future<std::vector<Result>> pending;
     int64_t launch_us=0;
-    template<class F> void start(std::vector<Work> batch,int policy,F run){
+    template<class F>void start(std::vector<Work> batch,int policy,F run){
+        start_batch(std::move(batch),policy,[run](const std::vector<Work>&work){
+            std::vector<Result> results;
+            for(const auto &item:work)results.push_back(run(item));
+            return results;
+        });
+    }
+    template<class F>void start_batch(std::vector<Work> batch,int policy,F run){
         std::lock_guard<std::mutex> g(lock);
         require(!pending.valid() && (batch.size()==1||batch.size()==2),"invalid batch flight");
         require(policy==1||policy==2,"policy");
@@ -437,11 +456,7 @@ struct BatchFlight {
         }
         launch_us=us();
         pending=std::async(policy==2?std::launch::async:std::launch::deferred,
-           [work=std::move(batch),run]() {
-                std::vector<Result> results;
-                for(const auto &item:work)results.push_back(run(item));
-                return results;
-           });
+           [work=std::move(batch),run]() {return run(work);});
     }
     std::vector<Result> join(const std::vector<IDs>&ids,uint64_t gen,int layer=0){
         std::lock_guard<std::mutex> g(lock);
