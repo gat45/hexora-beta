@@ -182,6 +182,18 @@ static bool common_speculative_are_compatible(
     return true;
 }
 
+// This fork predates llama_model_n_expert. Read the GGUF metadata once.
+static int32_t spec_target_experts(const llama_model * model) {
+    char arch[128] = {}, value[32] = {};
+    if (!model || llama_model_meta_val_str(model, "general.architecture", arch, sizeof(arch)) <= 0) {
+        return 0;
+    }
+    const std::string key = std::string(arch) + ".expert_count";
+    int32_t n = 0;
+    return llama_model_meta_val_str(model, key.c_str(), value, sizeof(value)) > 0 &&
+           common_runtime_config::parse_i32_env(value, n) && n > 0 ? n : 0;
+}
+
 using common_speculative_draft_params_vec = std::vector<common_speculative_draft_params>;
 
 // state of an implementation of speculative decoding
@@ -1247,6 +1259,8 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
     std::vector<float>                                 io_step_draft_ms;
     std::vector<int32_t>                               io_step_n_kv;
     std::vector<uint8_t>                               io_zero_step_active;
+    std::vector<uint8_t> io_deterministic;
+    int32_t target_experts = 0;
 
     // Zero-cost prompt N-gram pre-matcher (LLAMA_SPEC_NGRAM_PREMATCH, default OFF)
     common_speculative_ngram_config                 ngram_cfg;
@@ -1727,6 +1741,8 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         io_step_caller_cap.assign(n_seq, 0);
         io_last_verified.assign(n_seq, 0);
         io_step_active.assign(n_seq, 0);
+        io_deterministic.assign(n_seq, 0);
+        target_experts = spec_target_experts(model_tgt);
         io_step_draft_ms.assign(n_seq, 0.0f);
         io_step_n_kv.assign(n_seq, 0);
         io_zero_step_active.assign(n_seq, 0);
@@ -1831,6 +1847,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         }
         adapt_state[seq_id].reset(adapt_cfg);
         io_adapt_state[seq_id].reset();
+        io_deterministic[seq_id] = 0;
         io_step_start_us[seq_id] = 0;
         io_step_caller_cap[seq_id] = 0;
         io_last_verified[seq_id] = 0;
@@ -2643,7 +2660,10 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
             llama_moe_io_telemetry io_snap{};
             const bool have_io_telem = io_adapt_cfg.enabled &&
                     llama_moe_get_io_telemetry(params.ctx_tgt, &io_snap);
-            const bool use_io_adapt = have_io_telem && n_seq == 1;
+            const char * fixed_plan_env = common_runtime_config::raw_env("LLAMA_SPEC_FIXED_PLAN");
+            const bool fixed_plan = hx54::is("T7") ||
+                    (fixed_plan_env != nullptr && common_runtime_config::parse_bool_env(fixed_plan_env, false));
+            const bool use_io_adapt = have_io_telem && n_seq == 1 && !fixed_plan;
 
             // Settle any pending k=0 (nospec) baseline observation BEFORE N-gram pre-match runs,
             // so a subsequent N-gram hit neither drops the completed k=0 sample nor leaks
@@ -2656,8 +2676,10 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                             ? (float) (settle_us - io_step_start_us[seq_id]) / 1000.0f
                             : 0.0f;
                     const int64_t d_uniq = std::max<int64_t>(0, io_snap.total_unique - io_step_snap[seq_id].total_unique);
-                    if (z_ms >= 2.0f && z_ms <= 5000.0f && d_uniq >= 8) {
+                    if (io_deterministic[seq_id] || (z_ms >= 2.0f && z_ms <= 5000.0f && d_uniq >= 8)) {
                         common_speculative_io_adaptive_observation zobs{};
+                        zobs.deterministic = io_deterministic[seq_id] != 0;
+                        zobs.n_expert = target_experts;
                         zobs.k_verified      = 0;
                         zobs.n_accepted      = 0;
                         zobs.step_ms         = z_ms;
@@ -2740,6 +2762,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                         dp.n_max, dp.p_min,
                         io_snap.window_width, io_snap.window_max_rows,
                         &caller_cap);
+                io_deterministic[seq_id] = dp.deterministic && !io_adapt_cfg.force_io;
                 io_step_start_us[seq_id]   = now_us;
                 io_step_snap[seq_id]       = io_snap;
                 io_step_caller_cap[seq_id] = caller_cap;
@@ -2760,9 +2783,6 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                 io_step_active[seq_id]      = 0;
                 io_zero_step_active[seq_id] = 0;
             }
-            const char * fixed_plan_env = common_runtime_config::raw_env("LLAMA_SPEC_FIXED_PLAN");
-            const bool fixed_plan = hx54::is("T7") ||
-                    (fixed_plan_env != nullptr && common_runtime_config::parse_bool_env(fixed_plan_env, false));
             if (fixed_plan) {
                 if (a4_armed || is_dspark || n_seq!=1 || dp.n_max<1 || params.n_max<1) {
                     if (hx54::is("T7")) hx54::emit("ERROR unsupported fixed draft\n");
@@ -3435,6 +3455,8 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                 if (llama_moe_get_io_telemetry(params.ctx_tgt, &io_after)) {
                     const int64_t now_us = ggml_time_us();
                     common_speculative_io_adaptive_observation obs{};
+                    obs.deterministic = io_deterministic[seq_id] != 0;
+                    obs.n_expert = target_experts;
                     obs.k_verified      = io_last_verified[seq_id];
                     obs.n_accepted      = (int32_t) n_accepted;
                     obs.step_ms         = (now_us > io_step_start_us[seq_id])
@@ -3648,6 +3670,8 @@ struct common_speculative_impl_draft_dspine : public common_speculative_impl {
     std::vector<float>                                io_step_draft_ms;
     std::vector<int32_t>                              io_step_n_kv;
     std::vector<uint8_t>                              io_zero_step_active;
+    std::vector<uint8_t> io_deterministic;
+    int32_t target_experts = 0;
 
     // Per-step selector confidence cutoff (truncates uncertain tail tokens)
     common_speculative_dspine_conf_config             conf_cfg;
@@ -3810,6 +3834,8 @@ struct common_speculative_impl_draft_dspine : public common_speculative_impl {
         io_step_caller_cap.assign(n_seq, 0);
         io_last_verified.assign(n_seq, 0);
         io_step_active.assign(n_seq, 0);
+        io_deterministic.assign(n_seq, 0);
+        target_experts = spec_target_experts(model_tgt);
         io_step_draft_ms.assign(n_seq, 0.0f);
         io_step_n_kv.assign(n_seq, 0);
         io_zero_step_active.assign(n_seq, 0);
@@ -3884,6 +3910,7 @@ struct common_speculative_impl_draft_dspine : public common_speculative_impl {
             return;
         }
         io_adapt_state[seq_id].reset();
+        io_deterministic[seq_id] = 0;
         io_step_start_us[seq_id]    = 0;
         io_step_caller_cap[seq_id]  = 0;
         io_last_verified[seq_id]    = 0;
@@ -4091,8 +4118,10 @@ struct common_speculative_impl_draft_dspine : public common_speculative_impl {
                             ? (float) (settle_us - io_step_start_us[sid]) / 1000.0f
                             : 0.0f;
                     const int64_t d_uniq = std::max<int64_t>(0, io_snap.total_unique - io_step_snap[sid].total_unique);
-                    if (z_ms >= 2.0f && z_ms <= 5000.0f && d_uniq >= 8) {
+                    if (io_deterministic[sid] || (z_ms >= 2.0f && z_ms <= 5000.0f && d_uniq >= 8)) {
                         common_speculative_io_adaptive_observation zobs{};
+                        zobs.deterministic = io_deterministic[sid] != 0;
+                        zobs.n_expert = target_experts;
                         zobs.k_verified      = 0;
                         zobs.n_accepted      = 0;
                         zobs.step_ms         = z_ms;
@@ -4127,6 +4156,7 @@ struct common_speculative_impl_draft_dspine : public common_speculative_impl {
                         n_draft, dp.p_min,
                         io_snap.window_width, io_snap.window_max_rows,
                         &caller_cap);
+                io_deterministic[sid] = dp.deterministic && !io_adapt_cfg.force_io;
                 io_step_start_us[sid]   = now_us;
                 io_step_snap[sid]       = io_snap;
                 io_step_caller_cap[sid] = caller_cap;
@@ -4216,6 +4246,8 @@ struct common_speculative_impl_draft_dspine : public common_speculative_impl {
             if (llama_moe_get_io_telemetry(params.ctx_tgt, &io_after)) {
                 const int64_t now_us = ggml_time_us();
                 common_speculative_io_adaptive_observation obs{};
+                obs.deterministic = io_deterministic[seq_id] != 0;
+                obs.n_expert = target_experts;
                 obs.k_verified      = io_last_verified[seq_id];
                 obs.n_accepted      = (int32_t) n_accepted;
                 obs.step_ms         = (now_us > io_step_start_us[seq_id])

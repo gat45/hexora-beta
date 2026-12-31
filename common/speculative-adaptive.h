@@ -576,11 +576,16 @@ struct common_speculative_io_adaptive_config {
     float   draft_overhead_frac  = 0.12f;  // fallback draft forward-pass cost relative to T_base when t_draft_ms absent
     float   ema_alpha            = 0.25f;  // EWMA smoothing for timing / I/O counters
     int32_t zero_probe_interval  = 16;     // probe k=1 after this many skipped k=0 steps (when k=0 allowed)
+    // PR 658: explicit timing mode is the only opt-out for greedy/seeded IO.
+    bool force_io = false;
 };
 
 template <typename Lookup>
 inline common_speculative_io_adaptive_config common_speculative_io_adaptive_apply_lookup(
         common_speculative_io_adaptive_config cfg, const Lookup & lookup) {
+    if (const char * mode = lookup("LLAMA_SPEC_DEPTH_MODE")) {
+        cfg.force_io = std::strcmp(mode, "io") == 0;
+    }
     if (const char * v = lookup("LLAMA_SPEC_IO_ADAPTIVE"); v != nullptr && *v != '\0') {
         cfg.enabled = common_runtime_config::parse_bool_env(v, cfg.enabled);
     }
@@ -626,6 +631,8 @@ struct common_speculative_io_adaptive_observation {
     int32_t window_max_rows = 0;     // decode window row capacity limit (0 if no window)
     float   draft_ms        = 0.0f;  // measured draft forward+sample latency (ms; 0 if unavailable / k==0)
     int32_t n_kv            = 0;     // current target KV context length in tokens (0 if unknown)
+    bool deterministic = false;
+    int32_t n_expert = 0;
 };
 
 struct common_speculative_io_adaptive_stats {
@@ -1074,85 +1081,108 @@ struct common_speculative_io_adaptive_state {
             }
         }
 
-        // 2. Update MoE I/O & compute latency EWMAs.
-        const float m = static_cast<float>(kv + 1);
-        const float alpha = std::clamp(cfg.ema_alpha, 0.05f, 0.80f);
-        const bool valid_moe = obs.d_unique >= 8 && obs.d_miss >= 0;
-        const bool valid_ms  = std::isfinite(obs.step_ms) && obs.step_ms >= 2.0f && obs.step_ms <= 10000.0f;
-        const float io_ms    = (std::isfinite(obs.d_io_ms) && obs.d_io_ms >= 0.0f) ? obs.d_io_ms : 0.0f;
-        const bool valid_draft_ms = kv > 0 && std::isfinite(obs.draft_ms) &&
-                obs.draft_ms >= 0.1f && obs.draft_ms <= 5000.0f;
-
-        if (valid_moe) {
-            const float mr = std::clamp(
-                    static_cast<float>(obs.d_miss) / static_cast<float>(obs.d_unique), 0.0f, 1.0f);
-            const float m1 = static_cast<float>(obs.d_miss) / std::pow(m, cfg.miss_exp);
-            // Step 0 immediately after prefill often incurs a 3-7x cold-window miss burst.
-            // Skip anchoring the I/O EWMAs on an extreme cold step-0 outlier (mr > 35%);
-            // step 1 always initializes normally even on persistently cold low-RAM windows.
-            const bool skip_cold_step0 = (stats.n_updates == 0 && mr > 0.35f);
-            if (!skip_cold_step0) {
-                // Fast re-anchor during early warm-up if misses drop by >2x as the decode
-                // window populates, preventing stale cold-start miss1 from lingering.
-                const bool reanchor = !has_io_sample
-                        || (stats.n_updates <= 2 && m1 < 0.5f * miss1_ema);
-                if (reanchor) {
-                    miss_rate_ema = mr;
-                    miss1_ema     = m1;
-                } else {
-                    miss_rate_ema = (1.0f - alpha) * miss_rate_ema + alpha * mr;
-                    miss1_ema     = (1.0f - alpha) * miss1_ema     + alpha * m1;
-                }
-                if (obs.d_miss >= 4 && io_ms > 0.1f) {
-                    const float tm = std::clamp(io_ms / static_cast<float>(obs.d_miss), 0.05f, 8.0f);
-                    t_miss_ema = reanchor ? tm : ((1.0f - alpha) * t_miss_ema + alpha * tm);
-                }
-                if (valid_draft_ms) {
-                    const bool draft_reanchor = (t_draft_cnt <= 2u && obs.draft_ms < 0.5f * t_draft_ms_ema);
-                    if (t_draft_cnt == 0 || reanchor || draft_reanchor) {
-                        t_draft_ms_ema = obs.draft_ms;
-                    } else {
-                        t_draft_ms_ema = (1.0f - alpha) * t_draft_ms_ema + alpha * obs.draft_ms;
-                    }
-                    ++t_draft_cnt;
-                }
-                if (valid_ms) {
-                    const float io_f = std::clamp(io_ms / obs.step_ms, 0.0f, 0.98f);
-                    const float t_comp_raw = obs.step_ms - io_ms;
-                    const float t_comp_obs = std::max(5.0f, t_comp_raw);
-                    const float c_row = prior_row_compute_frac(cfg);
-                    float tb = 0.0f;
-                    if (kv == 0) {
-                        tb = std::clamp(t_comp_obs, 5.0f, 2000.0f);
-                    } else if (valid_draft_ms && obs.draft_ms < t_comp_obs) {
-                        const float t_verify_obs = std::max(5.0f, t_comp_obs - obs.draft_ms);
-                        const float verify_mult = 1.0f + c_row * static_cast<float>(kv);
-                        tb = std::clamp(t_verify_obs / verify_mult, 5.0f, 2000.0f);
-                    } else {
-                        const float comp_mult = 1.0f
-                                + c_row * static_cast<float>(kv)
-                                + cfg.draft_overhead_frac;
-                        tb = std::clamp(t_comp_obs / comp_mult, 5.0f, 2000.0f);
-                    }
-                    if (reanchor) {
-                        io_frac_ema = io_f;
-                        t_base_ema  = tb;
-                    } else {
-                        io_frac_ema = (1.0f - alpha) * io_frac_ema + alpha * io_f;
-                        t_base_ema  = (1.0f - alpha) * t_base_ema  + alpha * tb;
-                    }
-                    if (t_comp_raw >= 5.0f && kv >= 0 && kv <= COMMON_SPEC_IO_ADAPTIVE_MAX_K) {
-                        const bool comp_reanchor = (obs_comp_cnt[kv] <= 2u && t_comp_obs < 0.6f * obs_comp_ms_ema[kv]);
-                        if (obs_comp_cnt[kv] == 0 || comp_reanchor) {
-                            obs_comp_ms_ema[kv] = t_comp_obs;
-                        } else {
-                            obs_comp_ms_ema[kv] = (1.0f - alpha) * obs_comp_ms_ema[kv] + alpha * t_comp_obs;
-                        }
-                        ++obs_comp_cnt[kv];
-                    }
-                }
-                has_io_sample = true;
+        // IPADS-SAI/Mobiinfer-Android #658 (c853cd8d), adapted to the
+        // monolithic controller. Acceptance and the KV/window bounds above
+        // remain live. Timings and mutable occupancy are not policy inputs.
+        if (obs.deterministic && !cfg.force_io) {
+            const float ratio = obs.n_expert > 0 && obs.window_width >= 0
+                    ? std::clamp(float(obs.window_width) / obs.n_expert, 0.0f, 1.0f)
+                    : 1.0f;
+            miss_rate_ema = 0.35f * std::pow(1.0f - ratio, 2.2f);
+            miss1_ema = 260.0f * miss_rate_ema;
+            t_miss_ema = 0.65f;
+            t_base_ema = 65.0f;
+            const float io = miss1_ema * t_miss_ema;
+            io_frac_ema = io / (t_base_ema + io);
+            t_draft_ms_ema = 0.0f;
+            t_draft_cnt = 0;
+            for (int i = 0; i <= COMMON_SPEC_IO_ADAPTIVE_MAX_K; ++i) {
+                obs_comp_ms_ema[i] = 0.0f;
+                obs_comp_cnt[i] = 0;
             }
+            has_io_sample = true;
+        } else {
+            // 2. Update MoE I/O & compute latency EWMAs.
+            const float m = static_cast<float>(kv + 1);
+            const float alpha = std::clamp(cfg.ema_alpha, 0.05f, 0.80f);
+            const bool valid_moe = obs.d_unique >= 8 && obs.d_miss >= 0;
+            const bool valid_ms  = std::isfinite(obs.step_ms) && obs.step_ms >= 2.0f && obs.step_ms <= 10000.0f;
+            const float io_ms    = (std::isfinite(obs.d_io_ms) && obs.d_io_ms >= 0.0f) ? obs.d_io_ms : 0.0f;
+            const bool valid_draft_ms = kv > 0 && std::isfinite(obs.draft_ms) &&
+                    obs.draft_ms >= 0.1f && obs.draft_ms <= 5000.0f;
+
+            if (valid_moe) {
+                const float mr = std::clamp(
+                        static_cast<float>(obs.d_miss) / static_cast<float>(obs.d_unique), 0.0f, 1.0f);
+                const float m1 = static_cast<float>(obs.d_miss) / std::pow(m, cfg.miss_exp);
+                // Step 0 immediately after prefill often incurs a 3-7x cold-window miss burst.
+                // Skip anchoring the I/O EWMAs on an extreme cold step-0 outlier (mr > 35%);
+                // step 1 always initializes normally even on persistently cold low-RAM windows.
+                const bool skip_cold_step0 = (stats.n_updates == 0 && mr > 0.35f);
+                if (!skip_cold_step0) {
+                    // Fast re-anchor during early warm-up if misses drop by >2x as the decode
+                    // window populates, preventing stale cold-start miss1 from lingering.
+                    const bool reanchor = !has_io_sample
+                            || (stats.n_updates <= 2 && m1 < 0.5f * miss1_ema);
+                    if (reanchor) {
+                        miss_rate_ema = mr;
+                        miss1_ema     = m1;
+                    } else {
+                        miss_rate_ema = (1.0f - alpha) * miss_rate_ema + alpha * mr;
+                        miss1_ema     = (1.0f - alpha) * miss1_ema     + alpha * m1;
+                    }
+                    if (obs.d_miss >= 4 && io_ms > 0.1f) {
+                        const float tm = std::clamp(io_ms / static_cast<float>(obs.d_miss), 0.05f, 8.0f);
+                        t_miss_ema = reanchor ? tm : ((1.0f - alpha) * t_miss_ema + alpha * tm);
+                    }
+                    if (valid_draft_ms) {
+                        const bool draft_reanchor = (t_draft_cnt <= 2u && obs.draft_ms < 0.5f * t_draft_ms_ema);
+                        if (t_draft_cnt == 0 || reanchor || draft_reanchor) {
+                            t_draft_ms_ema = obs.draft_ms;
+                        } else {
+                            t_draft_ms_ema = (1.0f - alpha) * t_draft_ms_ema + alpha * obs.draft_ms;
+                        }
+                        ++t_draft_cnt;
+                    }
+                    if (valid_ms) {
+                        const float io_f = std::clamp(io_ms / obs.step_ms, 0.0f, 0.98f);
+                        const float t_comp_raw = obs.step_ms - io_ms;
+                        const float t_comp_obs = std::max(5.0f, t_comp_raw);
+                        const float c_row = prior_row_compute_frac(cfg);
+                        float tb = 0.0f;
+                        if (kv == 0) {
+                            tb = std::clamp(t_comp_obs, 5.0f, 2000.0f);
+                        } else if (valid_draft_ms && obs.draft_ms < t_comp_obs) {
+                            const float t_verify_obs = std::max(5.0f, t_comp_obs - obs.draft_ms);
+                            const float verify_mult = 1.0f + c_row * static_cast<float>(kv);
+                            tb = std::clamp(t_verify_obs / verify_mult, 5.0f, 2000.0f);
+                        } else {
+                            const float comp_mult = 1.0f
+                                    + c_row * static_cast<float>(kv)
+                                    + cfg.draft_overhead_frac;
+                            tb = std::clamp(t_comp_obs / comp_mult, 5.0f, 2000.0f);
+                        }
+                        if (reanchor) {
+                            io_frac_ema = io_f;
+                            t_base_ema  = tb;
+                        } else {
+                            io_frac_ema = (1.0f - alpha) * io_frac_ema + alpha * io_f;
+                            t_base_ema  = (1.0f - alpha) * t_base_ema  + alpha * tb;
+                        }
+                        if (t_comp_raw >= 5.0f && kv >= 0 && kv <= COMMON_SPEC_IO_ADAPTIVE_MAX_K) {
+                            const bool comp_reanchor = (obs_comp_cnt[kv] <= 2u && t_comp_obs < 0.6f * obs_comp_ms_ema[kv]);
+                            if (obs_comp_cnt[kv] == 0 || comp_reanchor) {
+                                obs_comp_ms_ema[kv] = t_comp_obs;
+                            } else {
+                                obs_comp_ms_ema[kv] = (1.0f - alpha) * obs_comp_ms_ema[kv] + alpha * t_comp_obs;
+                            }
+                            ++obs_comp_cnt[kv];
+                        }
+                    }
+                    has_io_sample = true;
+                }
+            }
+
         }
 
         ++stats.n_updates;

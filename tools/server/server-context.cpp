@@ -792,6 +792,7 @@ public:
     server_queue          queue_tasks;
     server_response       queue_results;
     server_runtime_config runtime_cfg;
+    common_speculative_io_adaptive_config depth_cfg;
     server_thermal_guard  thermal_guard{server_thermal_guard_config{}};
 
     // note: chat_params must not be refreshed upon existing sleeping state
@@ -1652,6 +1653,7 @@ private:
         SRV_INF("loading model '%s'\n", params.model.path.c_str());
 
         runtime_cfg = server_runtime_config::from_env();
+        depth_cfg = common_speculative_resolve_io_adaptive_config();
         thermal_guard.set_config(server_thermal_guard_config::from_runtime_config(runtime_cfg));
         if (const std::string summary = runtime_cfg.format_summary(); !summary.empty()) {
             SRV_INF("[server-cfg] %s\n", summary.c_str());
@@ -4309,11 +4311,18 @@ private:
                             spec_prompt_ptr  = &slot.spec_prompt;
                         }
 
+                        const bool deterministic = slot.task != nullptr &&
+                                (slot.task->params.sampling.temp <= 0.0f ||
+                                 slot.task->params.sampling.seed != LLAMA_DEFAULT_SEED);
                         int eff_draft_max = n_draft_max;
                         float eff_draft_p_min = -1.0f;
                         int32_t eff_window_slots = -1;
                         bool window_pressure_shrunk = false;
-                        {
+                        // Keep caller caps independent of mutable pager pressure
+                        // only when the deterministic IO policy owns the depth.
+                        if (depth_cfg.enabled && deterministic && !depth_cfg.force_io) {
+                            eff_window_slots = llama_moe_window_width(ctx_tgt);
+                        } else {
                             const int32_t win_w   = llama_moe_window_width(ctx_tgt);
                             const size_t full_b   = llama_moe_pressure_full_bytes(ctx_tgt);
                             const size_t mapped_b = llama_moe_chunk_paging_mapped_bytes(ctx_tgt);
@@ -4351,6 +4360,7 @@ private:
                             /* .eff_window_slots       = */ eff_window_slots,
                             /* .window_pressure_shrunk = */ window_pressure_shrunk,
                             /* .ddtree_result          = */ &slot.spec_tree,
+                            /* .deterministic          = */ deterministic,
                         };
 
                         drafting.push_back(&slot);
