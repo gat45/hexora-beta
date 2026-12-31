@@ -85,7 +85,7 @@ test('automatisations : pas de double execution ni de perte d une automatisation
   let release;
   const gate = new Promise((r) => { release = r; });
   const h = mk({ completeImpl: async () => { runs++; await gate; return reply('ok'); } });
-  h.store.write('automations', [{ id: 'a1', name: 'n', prompt: 'p', provider: 'qwen4', intervalMinutes: 60, enabled: true, nextRunAt: 0 }]);
+  h.store.write('automations', [{ id: 'a1', name: 'n', prompt: 'p', provider: 'qwen4', intervalMinutes: 60, enabled: true, requireApproval: false, nextRunAt: 0 }]);
   const first = runDueAutomations(h);
   while (!runs) await new Promise((r) => setImmediate(r));
   await runDueAutomations(h);

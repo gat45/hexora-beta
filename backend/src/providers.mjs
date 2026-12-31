@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { externalFetch } from './netfix.mjs';
 
 /**
  * Fournisseurs d'inference compatibles OpenAI (/v1/chat/completions).
@@ -210,7 +211,7 @@ function parseArgs(raw) {
  * onDelta(delta) est appele pour chaque fragment de texte.
  */
 export async function complete(provider, messages, tools, onDelta = () => {}, opts = {}) {
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const fetchImpl = opts.fetchImpl || externalFetch;
   const started = Date.now();
   const promptMode = !provider.supportsTools && tools.length > 0;
   const outbound = promptMode
@@ -263,16 +264,32 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   let decodeTps = null;
   let prefillTps = null;
   let ttftMs = null;
-  const streamStart = typeof performance !== 'undefined' ? performance.now() : Date.now();
-  const pos = (n) => (Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : null);
+  let lastTimings = null;
+  const clock = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const streamStart = clock();
+  const pos = (n) => (n !== null && n !== undefined && Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : null);
+  const num = (n) => (n !== null && n !== undefined && Number.isFinite(Number(n)) ? Number(n) : null);
 
   if (provider.stream && !strict) {
-    const res = await callFetch(fetchImpl, endpointOf(provider), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } }),
-      signal: opts.signal,
+    const streamBody = JSON.stringify({ ...body, stream: true, stream_options: { include_usage: true } });
+    let res = await callFetch(fetchImpl, endpointOf(provider), {
+      method: 'POST', headers, body: streamBody, signal: opts.signal,
     });
+    if (res.status === 503) {
+      const firstErr = await res.text().catch(() => '');
+      if (/Memory safety limit|Shared MoE prefill pool|retry|temporar|indisponible/i.test(firstErr)) {
+        await new Promise((r) => setTimeout(r, 1800));
+        res = await callFetch(fetchImpl, endpointOf(provider), {
+          method: 'POST', headers, body: streamBody, signal: opts.signal,
+        });
+        if (!res.ok || !res.body) {
+          const errText = await res.text().catch(() => '');
+          throw new Error(`HTTP ${res.status} : ${errText.slice(0, 300)}`);
+        }
+      } else {
+        throw new Error(`HTTP 503 : ${firstErr.slice(0, 300)}`);
+      }
+    }
     if (!res.ok || !res.body) {
       const errText = await res.text().catch(() => '');
       throw new Error(`HTTP ${res.status} : ${errText.slice(0, 300)}`);
@@ -310,6 +327,7 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
           }
           if (chunk.usage) usage = chunk.usage;
           const t = chunk.timings || {};
+          if (Object.keys(t).length) lastTimings = t;
           const d = pos(t.predicted_per_second ?? chunk.tokens_per_second);
           if (d !== null) { decodeTps = d; timingTps = d; }
           const p = pos(t.prompt_per_second) ?? (pos(t.prompt_n) && pos(t.prompt_ms) ? 1000 * pos(t.prompt_n) / pos(t.prompt_ms) : null);
@@ -318,9 +336,9 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
           const delta = chunk.choices?.[0]?.delta;
           if (!delta) continue;
           if (typeof delta.content === 'string' && delta.content) {
-            if (ttftMs === null && content === '' && delta.content.trim()) {
-              const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-              ttftMs = Math.round(now - streamStart);
+            // TTFT = premier fragment non blanc, même si des espaces ont déjà été reçus.
+            if (ttftMs === null && delta.content.trim()) {
+              ttftMs = Math.round(clock() - streamStart);
             }
             content += delta.content;
             onDelta(delta.content);
@@ -348,14 +366,20 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
       .filter(([, c]) => c.name)
       .map(([idx, c]) => ({ id: c.id || `call_${idx}`, toolId: c.name, args: parseArgs(c.arguments) }));
   } else {
-    const res = await callFetch(fetchImpl, endpointOf(provider), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: opts.signal,
+    const rawBody = JSON.stringify(body);
+    let res = await callFetch(fetchImpl, endpointOf(provider), {
+      method: 'POST', headers, body: rawBody, signal: opts.signal,
       ...(strict ? { redirect: 'error' } : {}),
     });
-    const raw = await res.text();
+    let raw = await res.text();
+    if (res.status === 503 && /Memory safety limit|Shared MoE prefill pool|retry|temporar|indisponible/i.test(raw)) {
+      await new Promise((r) => setTimeout(r, 1800));
+      res = await callFetch(fetchImpl, endpointOf(provider), {
+        method: 'POST', headers, body: rawBody, signal: opts.signal,
+        ...(strict ? { redirect: 'error' } : {}),
+      });
+      raw = await res.text();
+    }
     if (!res.ok) throw new Error(`HTTP ${res.status} : ${raw.slice(0, 300)}`);
     let json;
     try {
@@ -368,7 +392,16 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     finishReason = json.choices?.[0]?.finish_reason || null;
     content = typeof message.content === 'string' ? message.content : '';
     usage = json.usage || null;
-    if (json.timings?.predicted_per_second) timingTps = Number(json.timings.predicted_per_second);
+    if (json.timings && typeof json.timings === 'object') lastTimings = json.timings;
+    if (json.timings?.predicted_per_second) {
+      timingTps = Number(json.timings.predicted_per_second);
+      decodeTps = timingTps;
+    }
+    if (json.timings) {
+      const t = json.timings;
+      prefillTps = pos(t.prompt_per_second)
+        ?? (pos(t.prompt_n) && pos(t.prompt_ms) ? 1000 * pos(t.prompt_n) / pos(t.prompt_ms) : null);
+    }
     if (Array.isArray(message.tool_calls)) {
       nativeCalls = message.tool_calls
         .filter((tc) => tc.function?.name)
@@ -390,10 +423,42 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   if (content && (!provider.stream || strict)) onDelta(content);
 
   const durationMs = Date.now() - started;
+  const streamEnd = clock();
+  const tm = lastTimings || {};
+  const predictedN = num(tm.predicted_n);
+  const predictedMs = pos(tm.predicted_ms);
+  const promptN = num(tm.prompt_n);
+  const promptMs = pos(tm.prompt_ms);
+  // Convention harnais : jetons valides apres rollback = (predicted_n - 1) / predicted_ms.
+  const validatedTps = predictedN !== null && predictedN > 1 && predictedMs
+    ? (predictedN - 1) * 1000 / predictedMs : null;
+  const completionTokens = pos(usage?.completion_tokens) ?? predictedN;
+  const endToEndTps = completionTokens && durationMs > 0 ? completionTokens * 1000 / durationMs : null;
+  const sseDecodeMs = streamEnd - streamStart - (ttftMs ?? 0);
+  const sseTps = provider.stream && !strict && completionTokens && sseDecodeMs > 0
+    ? completionTokens * 1000 / sseDecodeMs : null;
   let tokensPerSecond = timingTps;
   if (!tokensPerSecond && usage?.completion_tokens && durationMs > 0) {
     tokensPerSecond = usage.completion_tokens / (durationMs / 1000);
   }
   return { content, toolCalls, usage, durationMs, tokensPerSecond, finishReason, truncated,
-    metrics: { decode_tps: decodeTps, prefill_tps: prefillTps, ttft_ms: ttftMs } };
+    metrics: {
+      decode_tps: decodeTps,
+      validated_tps: validatedTps,
+      sse_tps: sseTps,
+      end_to_end_tps: endToEndTps,
+      prefill_tps: prefillTps,
+      ttft_ms: ttftMs,
+      predicted_n: predictedN,
+      predicted_ms: predictedMs,
+      prompt_n: promptN,
+      prompt_ms: promptMs,
+      draft_proposals: num(tm.draft_n),
+      draft_steps: num(tm.draft_steps),
+      draft_accepted: num(tm.draft_n_accepted),
+      draft_rollbacks: num(tm.draft_rollback_rows),
+      draft_verify_rows: num(tm.draft_verify_rows),
+      draft_verify_rows_max: num(tm.draft_verify_rows_max),
+      draft_step_ms: pos(tm.draft_step_ms_avg),
+    } };
 }

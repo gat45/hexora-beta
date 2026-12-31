@@ -173,14 +173,27 @@ function addUserBubble(text, index = null, isLast = false, hasImage = false) {
 }
 
 function renderMetrics(node, m = {}) {
-  const fmt = (v, digits) => Number.isFinite(Number(v)) && Number(v) >= 0
+  const fmt = (v, digits) => Number.isFinite(Number(v)) && v !== null && v !== undefined && Number(v) >= 0
     ? Number(v).toLocaleString('fr-FR', { maximumFractionDigits: digits }) : '—';
+  const has = (v) => v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) >= 0;
   const parts = [
     'Décodage ' + fmt(m.decode_tps, 2) + ' tok/s',
+    'Validés ' + fmt(m.validated_tps, 2) + ' tok/s',
     'Préfill ' + fmt(m.prefill_tps, 2) + ' tok/s',
     'TTFT ' + fmt(m.ttft_ms, 0) + ' ms',
   ];
-  if (m.decode_tps == null && m.prefill_tps == null && m.ttft_ms == null) return null;
+  if (has(m.sse_tps)) parts.push('SSE visible ' + fmt(m.sse_tps, 2) + ' tok/s');
+  if (has(m.end_to_end_tps)) parts.push('Bout en bout ' + fmt(m.end_to_end_tps, 2) + ' tok/s');
+  if (has(m.draft_proposals) || has(m.draft_accepted) || has(m.draft_steps)) {
+    parts.push(`DFlash2 ${fmt(m.draft_accepted, 0)}/${fmt(m.draft_proposals, 0)} acceptés`);
+    if (has(m.draft_steps)) parts.push(`${fmt(m.draft_steps, 0)} pas`);
+    if (has(m.draft_rollbacks)) parts.push(`${fmt(m.draft_rollbacks, 0)} rollback`);
+    if (has(m.draft_verify_rows)) parts.push(`${fmt(m.draft_verify_rows, 0)} lignes`);
+    if (has(m.draft_step_ms)) parts.push(`draft ${fmt(m.draft_step_ms, 1)} ms/pas`);
+  }
+  const fields = ['decode_tps', 'validated_tps', 'sse_tps', 'end_to_end_tps', 'prefill_tps', 'ttft_ms',
+    'draft_proposals', 'draft_steps', 'draft_accepted', 'draft_rollbacks', 'draft_verify_rows', 'draft_step_ms'];
+  if (!fields.some((k) => has(m[k]))) return null;
   const d = document.createElement('div');
   d.className = 'msg-metrics muted';
   d.textContent = parts.join(' · ');
@@ -978,7 +991,9 @@ function renderOp15(d) {
 
   const memPct = mem.usedPercent || 0;
   const batPct = bat.level != null ? bat.level : 0;
-  const gpuPct = gpu.busyPercent != null ? gpu.busyPercent : (gpu.freqMhz && gpu.maxMhz ? Math.round((gpu.freqMhz / gpu.maxMhz) * 100) : null);
+  // La fréquence n'est pas une charge : ne pas fabriquer un pourcentage de charge GPU.
+  const gpuPct = gpu.busyPercent != null ? gpu.busyPercent : null;
+  const gpuFreqPct = gpu.freqMhz != null && gpu.maxMhz ? Math.round((gpu.freqMhz / gpu.maxMhz) * 100) : null;
 
   const storage = (d.storage || []).map((s) => {
     const pct = Math.min(100, Math.max(0, Number(s.usedPercent) || 0));
@@ -1011,7 +1026,7 @@ function renderOp15(d) {
       <div class="dash-top"><span class="dash-label">GPU</span><span class="dash-unit">${escapeHtml(gpu.model || 'Adreno')}</span></div>
       <div class="dash-value">${gpu.freqMhz != null ? `${gpu.freqMhz}<span class="dash-unit"> MHz</span>` : '—'}</div>
       ${gpuPct != null ? `<div class="bar ${barClass(gpuPct)}"><i style="width:${gpuPct}%"></i></div>` : ''}
-      <div class="dash-sub">${gpu.maxMhz ? `max ${gpu.maxMhz} MHz · ` : ''}charge ${gpu.busyPercent != null ? `${gpu.busyPercent}%` : '—'}${gpu.tempC != null ? ` · ${gpu.tempC} °C` : ''}</div>
+      <div class="dash-sub">${gpu.maxMhz ? `max ${gpu.maxMhz} MHz${gpuFreqPct != null ? ` (fréq. ${gpuFreqPct}%)` : ''} · ` : ''}charge ${gpu.busyPercent != null ? `${gpu.busyPercent}%` : '— (non exposée)'}${gpu.tempC != null ? ` · ${gpu.tempC} °C` : ''}</div>
     </div>`,
     `<div class="dash-card">
       <div class="dash-top"><span class="dash-label">NPU / HTP</span><span class="dash-unit">Hexagon</span></div>
@@ -1152,10 +1167,10 @@ function stopMirror() {
   mirrorBusy = false;
 }
 
-function refreshMirror() {
+function refreshMirror(manual = false) {
   if (state.view !== 'screen' || document.hidden || mirrorBusy) return;
   const auto = $('#mirror-auto');
-  if (auto && !auto.checked) return;
+  if (!manual && auto && !auto.checked) return;
   const img = $('#screen-mirror');
   if (!img) return;
   mirrorBusy = true;
@@ -1177,8 +1192,8 @@ function startMirror() {
       if (st) st.textContent = 'Capture indisponible (adb / appareil).';
     };
   }
-  refreshMirror();
-  mirrorTimer = setInterval(refreshMirror, 2500);
+  refreshMirror(true);
+  mirrorTimer = setInterval(() => refreshMirror(false), 1200);
 }
 
 async function loadEngines() {
@@ -1187,7 +1202,7 @@ async function loadEngines() {
   const list = $('#engines-list');
   if (list) {
     list.innerHTML = '';
-    const icons = { qwen4: '🧠', op15: '⚡', op15_toolkit: '🧩', aicore: '✨', aiunit: '🔷', mobiinfer_shared: '💾' };
+    const icons = { qwen4: '🧠', hexora: '🔹', op15: '⚡', op15_toolkit: '🧩', aicore: '✨', aiunit: '🔷', mobiinfer_shared: '💾' };
     const kinds = { engine: 'Moteur local', oem: 'OEM / Toolkit', 'on-device': 'Pont Android', storage: 'Stockage partagé (même disque)' };
     for (const e of state.engines) {
       const card = document.createElement('div');
@@ -1387,7 +1402,8 @@ function updateEnginePill() {
     label.textContent = state.provider ? 'moteur…' : 'moteur';
     return;
   }
-  const short = sel.key === 'qwen4' ? 'Qwen4' : sel.key === 'op15' ? 'OP15' : (sel.label || sel.key);
+  const short = sel.key === 'qwen4' ? 'Qwen4' : sel.key === 'hexora' ? 'Hexora Q40'
+    : sel.key === 'op15' ? 'OP15' : sel.key === 'custom' ? 'Perso' : (sel.label || sel.key);
   label.textContent = `${short} ${sel.ok ? 'actif' : 'hors ligne'}`;
   dot.className = `dot ${sel.ok ? 'ok' : 'err'}`;
 }
@@ -1402,11 +1418,14 @@ async function loadAutomations() {
     card.className = 'card auto-card';
     const next = a.nextRunAt ? new Date(a.nextRunAt).toLocaleString('fr-FR') : '-';
     const last = a.lastRunAt ? new Date(a.lastRunAt).toLocaleString('fr-FR') : 'jamais';
+    const pending = a.pendingApproval;
     card.innerHTML = `
       <div class="grow">
         <div class="title">${escapeHtml(a.name)} <span class="${a.enabled ? 'badge-ok' : 'muted'}">${a.enabled ? 'active' : 'en pause'}</span></div>
         <div class="desc">${escapeHtml(a.prompt)}</div>
-        <div class="meta">toutes les ${a.intervalMinutes} min · moteur ${escapeHtml(a.provider)} · dernier: ${last} · prochain: ${a.enabled ? next : '-'}</div>
+        <div class="meta">toutes les ${a.intervalMinutes} min · moteur ${escapeHtml(a.provider)} · validation ${a.requireApproval !== false ? 'requise' : 'auto'} · dernier: ${last} · prochain: ${a.enabled ? next : '-'}</div>
+        ${pending ? `<div class="summary"><b>Validation requise</b> — demandé ${new Date(pending.requestedAt).toLocaleString('fr-FR')}
+          <div class="row"><button class="btn primary" data-act="approve">Valider</button><button class="btn ghost" data-act="refuse">Refuser</button></div></div>` : ''}
         ${a.lastResult ? `<div class="summary">Dernier resultat : ${escapeHtml(a.lastResult)}</div>` : ''}
         <div class="row">
           <button class="btn ghost" data-act="run">Lancer maintenant</button>
@@ -1421,6 +1440,23 @@ async function loadAutomations() {
         const res = await api(`/api/automations/${a.id}/run`, { method: 'POST' });
         if (res.sessionId) { await loadAutomations(); await openSession(res.sessionId); }
       } catch (e) { alert(e.message); }
+    };
+    const approveBtn = card.querySelector('[data-act="approve"]');
+    if (approveBtn) approveBtn.onclick = async () => {
+      approveBtn.disabled = true;
+      try {
+        const res = await api(`/api/automations/${a.id}/validate`, { method: 'POST', body: JSON.stringify({ approve: true }) });
+        await loadAutomations();
+        if (res && res.sessionId) await openSession(res.sessionId);
+      } catch (e) { alert(e.message); approveBtn.disabled = false; }
+    };
+    const refuseBtn = card.querySelector('[data-act="refuse"]');
+    if (refuseBtn) refuseBtn.onclick = async () => {
+      refuseBtn.disabled = true;
+      try {
+        await api(`/api/automations/${a.id}/validate`, { method: 'POST', body: JSON.stringify({ approve: false }) });
+        await loadAutomations();
+      } catch (e) { alert(e.message); refuseBtn.disabled = false; }
     };
     card.querySelector('[data-act="toggle"]').onclick = async () => {
       await api(`/api/automations/${a.id}`, { method: 'POST', body: JSON.stringify({ enabled: !a.enabled }) });
@@ -1774,9 +1810,9 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   updateSpeakBtn();
   $('#attach-btn').onclick = () => $('#file-input').click();
   const mirrorImg = $('#screen-mirror');
-  if (mirrorImg) mirrorImg.onclick = refreshMirror;
+  if (mirrorImg) mirrorImg.onclick = () => refreshMirror(true);
   const mirrorAuto = $('#mirror-auto');
-  if (mirrorAuto) mirrorAuto.onchange = refreshMirror;
+  if (mirrorAuto) mirrorAuto.onchange = () => refreshMirror(true);
 
   // OP15 : terminal + rafraichissement manuel
   const termOut = $('#term-out');
@@ -1862,9 +1898,10 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
     const prompt = $('#auto-prompt').value.trim();
     const intervalMinutes = Number($('#auto-interval').value) || 60;
     const provider = $('#auto-provider').value || state.provider;
+    const requireApproval = $('#auto-approval') ? $('#auto-approval').checked : true;
     if (!name || !prompt) return;
     try {
-      await api('/api/automations', { method: 'POST', body: JSON.stringify({ name, prompt, intervalMinutes, provider }) });
+      await api('/api/automations', { method: 'POST', body: JSON.stringify({ name, prompt, intervalMinutes, provider, requireApproval }) });
       $('#auto-name').value = '';
       $('#auto-prompt').value = '';
       await loadAutomations();

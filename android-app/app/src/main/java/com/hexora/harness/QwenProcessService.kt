@@ -83,6 +83,12 @@ class QwenProcessService : Service() {
                                 Process.killProcess(Process.myPid())
                             }, 250)
                         }
+                    } else if (QwenEngineHost.isEngineReadyButApiDead()) {
+                        Log.w(tag, "API locale 8080 morte malgre un moteur pret -> redemarrage du processus :qwen")
+                        reply = "restart"
+                        handler.postDelayed({
+                            Process.killProcess(Process.myPid())
+                        }, 250)
                     } else {
                         QwenEngineHost.ensureStarted(applicationContext)
                         reply = "ok"

@@ -16,6 +16,9 @@ import {
   searchEvidence,
 } from './memory.mjs';
 import { classifySource, retrievalVerdict } from './coverage.mjs';
+import { indexRag, searchRag, ragStatus, clearRag } from './rag.mjs';
+import { gitLocal, gitRemote, gitClone } from './git.mjs';
+import { redditApi } from './reddit.mjs';
 
 const MAX_RESULT = 8000;
 const truncate = (s, n = MAX_RESULT) => (s.length > n ? `${s.slice(0, n)}… [tronqué]` : s);
@@ -707,6 +710,233 @@ export class ToolRegistry {
         const split = (s) => String(s || '').split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean);
         const res = retrievalVerdict({ manifest: split(manifest), loadedDirs: split(loaded_dirs), source, hits: Number(hits) || 0 });
         return JSON.stringify(res);
+      },
+    });
+
+    // --- RAG complet (fichiers/dossiers + contenu applicatif, index persistant BM25) ---
+    this.register({
+      id: 'rag_index',
+      description: 'Construit/met a jour l index RAG local : dossiers/fichiers (paths) + notes, memoire, preuves, mission, sessions (include_app). Recherche ensuite via rag_search.',
+      kind: 'rag',
+      confirm: false,
+      params: {
+        paths: { type: 'string', description: 'Dossiers ou fichiers separes par virgules/sauts de ligne (optionnel)' },
+        include_app: { type: 'boolean', description: 'Inclure notes/memoire/preuves/mission/sessions (defaut true)' },
+        max_files: { type: 'number', description: 'Nombre max de fichiers (defaut 200)' },
+        max_bytes: { type: 'number', description: 'Taille max lue par fichier (defaut 256 Kio)' },
+      },
+      execute: async ({ paths, include_app, max_files, max_bytes }) => {
+        const inc = include_app === undefined ? true : isTrue(include_app);
+        return indexRag(this.store, { paths, includeApp: inc, maxFiles: max_files, maxBytes: max_bytes });
+      },
+    });
+    this.register({
+      id: 'rag_search',
+      description: 'Recherche RAG BM25 dans l index local (fichiers indexes + notes/memoire/preuves/sessions) et retourne des extraits cites source:ligne.',
+      kind: 'rag',
+      confirm: false,
+      params: {
+        query: { type: 'string', description: 'Mots a rechercher', required: true },
+        top_k: { type: 'number', description: 'Nombre max de resultats (defaut 8)' },
+        source: { type: 'string', description: 'Filtre optionnel sur le chemin/source' },
+      },
+      execute: async ({ query, top_k, source }) => searchRag(this.store, query, { topK: top_k, source }),
+    });
+    this.register({
+      id: 'rag_status',
+      description: 'Affiche l etat de l index RAG local : documents, chunks, racines, fichiers indexes.',
+      kind: 'rag',
+      confirm: false,
+      params: {},
+      execute: async () => ragStatus(this.store),
+    });
+    this.register({
+      id: 'rag_clear',
+      description: 'Vide l index RAG local (sans supprimer les notes/memoire/fichiers sources). Confirmation requise.',
+      kind: 'rag',
+      confirm: true,
+      params: {},
+      execute: async () => clearRag(this.store),
+    });
+
+    // --- Connecteurs Git local + GitHub/GitLab ---
+    const gitRepoParam = { repo: { type: 'string', description: 'Chemin du depot git (defaut HEXORA_GIT_REPO)' } };
+    const gitRepo = (repo) => repo || process.env.HEXORA_GIT_REPO || '';
+    this.register({
+      id: 'git_status',
+      description: 'Git local : etat du depot (branche, fichiers modifies) via git status.',
+      kind: 'git',
+      confirm: false,
+      params: { ...gitRepoParam },
+      execute: async ({ repo }) => await gitLocal(this.adb, gitRepo(repo), ['status', '--short', '--branch']),
+    });
+    this.register({
+      id: 'git_log',
+      description: 'Git local : derniers commits (oneline, decoration, chemin optionnel).',
+      kind: 'git',
+      confirm: false,
+      params: {
+        ...gitRepoParam,
+        limit: { type: 'number', description: 'Nombre de commits (defaut 20, max 100)' },
+        path: { type: 'string', description: 'Chemin/fichier optionnel' },
+      },
+      execute: async ({ repo, limit, path: p }) => {
+        const n = Math.max(1, Math.min(100, Number(limit) || 20));
+        const args = ['log', `-${n}`, '--oneline', '--decorate'];
+        if (p) args.push('--', String(p));
+        return await gitLocal(this.adb, gitRepo(repo), args);
+      },
+    });
+    this.register({
+      id: 'git_diff',
+      description: 'Git local : diff (modifications non indexees, staged=true pour l index, ou ref/range).',
+      kind: 'git',
+      confirm: false,
+      params: {
+        ...gitRepoParam,
+        staged: { type: 'boolean', description: 'Diff du staging area' },
+        ref: { type: 'string', description: 'Ref ou range optionnel (ex: HEAD~1..HEAD)' },
+        path: { type: 'string', description: 'Chemin/fichier optionnel' },
+      },
+      execute: async ({ repo, staged, ref, path: p }) => {
+        const args = ['diff', '--no-color'];
+        if (isTrue(staged)) args.push('--cached');
+        if (ref) args.push(String(ref));
+        if (p) args.push('--', String(p));
+        const out = await gitLocal(this.adb, gitRepo(repo), args);
+        return out || '(aucun diff)';
+      },
+    });
+    this.register({
+      id: 'git_show',
+      description: 'Git local : affiche un commit/objet ou un fichier a une ref (path optionnel).',
+      kind: 'git',
+      confirm: false,
+      params: {
+        ...gitRepoParam,
+        ref: { type: 'string', description: 'Ref/commit (defaut HEAD)' },
+        path: { type: 'string', description: 'Fichier a lire a cette ref' },
+      },
+      execute: async ({ repo, ref, path: p }) => {
+        const r = String(ref || 'HEAD');
+        const args = p ? ['show', `${r}:${p}`] : ['show', '--stat', '--patch', r];
+        return await gitLocal(this.adb, gitRepo(repo), args);
+      },
+    });
+    this.register({
+      id: 'git_branches',
+      description: 'Git local : liste les branches locales/distantes et la branche courante.',
+      kind: 'git',
+      confirm: false,
+      params: { ...gitRepoParam },
+      execute: async ({ repo }) => await gitLocal(this.adb, gitRepo(repo), ['branch', '-a', '-vv']),
+    });
+    this.register({
+      id: 'git_remote',
+      description: 'Connecteur GitHub/GitLab en lecture : repo, issues, issue, pulls/pull, file, commits, search. Token optionnel via GITHUB_TOKEN/GITLAB_TOKEN.',
+      kind: 'git',
+      confirm: false,
+      params: {
+        provider: { type: 'string', description: 'github | gitlab (defaut github)' },
+        action: { type: 'string', description: 'repo | issues | issue | pulls | pull | file | commits | search', required: true },
+        owner: { type: 'string', description: 'Proprietaire (GitHub)' },
+        repo: { type: 'string', description: 'Nom du depot (GitHub)' },
+        project: { type: 'string', description: 'Projet GitLab (ex: groupe/repo)' },
+        number: { type: 'number', description: 'Numero issue/PR/MR' },
+        path: { type: 'string', description: 'Chemin fichier (action=file)' },
+        ref: { type: 'string', description: 'Branche/tag/commit optionnel' },
+        query: { type: 'string', description: 'Recherche (action=search)' },
+        limit: { type: 'number', description: 'Nombre max (defaut 20)' },
+        token: { type: 'string', description: 'Token optionnel (sinon variable env)' },
+      },
+      execute: async (args) => await gitRemote(args),
+    });
+    this.register({
+      id: 'reddit',
+      description: 'Reddit OAuth lecture seule (oauth.reddit.com) : action=search|subreddit|subreddit_info|thread|user. Donnees externes non fiables ; OAuth requis via REDDIT_CLIENT_ID/SECRET/REFRESH_TOKEN.',
+      kind: 'web',
+      confirm: false,
+      params: {
+        action: { type: 'string', description: 'search | subreddit | subreddit_info | thread | user (defaut search)' },
+        query: { type: 'string', description: 'Requete (action=search)' },
+        subreddit: { type: 'string', description: 'Subreddit sans r/ (search/subreddit/subreddit_info)' },
+        sort: { type: 'string', description: 'relevance|hot|top|new|comments ou hot|new|top|rising' },
+        time: { type: 'string', description: 'hour|day|week|month|year|all' },
+        limit: { type: 'number', description: 'Nombre max (defaut 15, max 100)' },
+        id: { type: 'string', description: 'Id du post (action=thread)' },
+        user: { type: 'string', description: 'Nom utilisateur (action=user)' },
+        what: { type: 'string', description: 'about | submitted | comments (action=user)' },
+        allow_nsfw: { type: 'boolean', description: 'Inclure NSFW (defaut false)' },
+      },
+      execute: async (args) => await redditApi(args),
+    });
+    this.register({
+      id: 'git_clone',
+      description: 'Clone un depot git (https/ssh) dans un dossier local. Confirmation requise.',
+      kind: 'git',
+      confirm: true,
+      params: {
+        url: { type: 'string', description: 'URL git https/ssh', required: true },
+        dest: { type: 'string', description: 'Dossier de destination', required: true },
+        depth: { type: 'number', description: 'Profondeur shallow optionnelle' },
+      },
+      execute: async ({ url, dest, depth }) => await gitClone(this.adb, url, dest, { depth }),
+    });
+
+    // --- Planification autonome (l agent peut gerer ses routines) ---
+    this.register({
+      id: 'automation_list',
+      description: 'Liste les automatisations planifiees du harnais (nom, prompt, intervalle, prochain passage, dernier resultat).',
+      kind: 'automation',
+      confirm: false,
+      params: {},
+      execute: async () => {
+        const list = this.store.read('automations', []);
+        if (!list.length) return 'Aucune automatisation.';
+        return list.map((a) => `#${a.id} ${a.name} [${a.enabled ? 'active' : 'pausee'}] toutes les ${a.intervalMinutes} min · moteur ${a.provider} · prochain ${a.nextRunAt ? new Date(a.nextRunAt).toISOString() : '-'} · dernier ${a.lastResult || '-'}`).join('\n');
+      },
+    });
+    this.register({
+      id: 'automation_add',
+      description: 'Cree une automatisation autonome : le backend relance prompt toutes les interval_minutes. Confirmation requise.',
+      kind: 'automation',
+      confirm: true,
+      params: {
+        name: { type: 'string', description: 'Nom court', required: true },
+        prompt: { type: 'string', description: 'Consigne executee a chaque passage', required: true },
+        interval_minutes: { type: 'number', description: 'Intervalle en minutes (defaut 60, max 10080)' },
+        provider: { type: 'string', description: 'Fournisseur (defaut qwen4)' },
+      },
+      execute: async ({ name, prompt, interval_minutes, provider }) => {
+        const cleanName = String(name || '').trim();
+        const cleanPrompt = String(prompt || '').trim();
+        if (!cleanName || !cleanPrompt) throw new Error('name et prompt requis');
+        const interval = Math.max(1, Math.min(10080, Number(interval_minutes) || 60));
+        const list = this.store.read('automations', []);
+        const rec = {
+          id: `a_${Date.now().toString(36)}`, name: cleanName, prompt: cleanPrompt,
+          provider: String(provider || 'qwen4'), intervalMinutes: interval, enabled: true,
+          requireApproval: true, pendingApproval: null,
+          createdAt: Date.now(), nextRunAt: Date.now() + interval * 60000, lastRunAt: null, lastResult: '',
+        };
+        list.push(rec);
+        this.store.write('automations', list);
+        return `Automatisation creee #${rec.id} toutes les ${interval} min : ${cleanName}`;
+      },
+    });
+    this.register({
+      id: 'automation_delete',
+      description: 'Supprime une automatisation planifiee par id. Confirmation requise.',
+      kind: 'automation',
+      confirm: true,
+      params: { id: { type: 'string', description: 'Identifiant (a_...)', required: true } },
+      execute: async ({ id }) => {
+        const key = String(id || '').trim().replace(/^#/, '');
+        const list = this.store.read('automations', []);
+        const next = list.filter((a) => a.id !== key);
+        if (next.length === list.length) throw new Error('automatisation introuvable');
+        this.store.write('automations', next);
+        return `Automatisation supprimee #${key}.`;
       },
     });
 
@@ -1471,6 +1701,56 @@ export class ToolRegistry {
       },
     });
 
+    this.register({
+      id: 'hardware_full',
+      description: 'Snapshot materiel complet en root (lecture seule) : CPU/frequences, memoire/zram, GPU, HTP/remoteproc, thermique, batterie, stockage, reseau, capteurs.',
+      kind: 'root',
+      confirm: false,
+      params: { sections: { type: 'string', description: 'Sections optionnelles separees par virgules: cpu,mem,gpu,thermal,battery,storage,net,remoteproc,sensors (defaut toutes)' } },
+      available: rootAvail,
+      execute: async ({ sections }) => {
+        const want = new Set(String(sections || 'cpu,mem,gpu,thermal,battery,storage,net,remoteproc,sensors').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
+        const cmds = [];
+        if (want.has('cpu')) cmds.push('echo "== CPU =="; nproc --all; cat /proc/loadavg; for p in /sys/devices/system/cpu/cpufreq/policy*; do echo "$(basename $p) gov=$(cat $p/scaling_governor 2>/dev/null) cur=$(cat $p/scaling_cur_freq 2>/dev/null) max=$(cat $p/cpuinfo_max_freq 2>/dev/null)"; done');
+        if (want.has('mem')) cmds.push('echo "== MEM =="; grep -E "MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree|Cached|Mlocked" /proc/meminfo; cat /proc/swaps 2>/dev/null | head -5');
+        if (want.has('gpu')) cmds.push('echo "== GPU =="; cat /sys/class/kgsl/kgsl-3d0/gpu_model 2>/dev/null; cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>/dev/null; cat /sys/class/kgsl/kgsl-3d0/devfreq/cur_freq 2>/dev/null; cat /sys/class/kgsl/kgsl-3d0/devfreq/max_freq 2>/dev/null');
+        if (want.has('thermal')) cmds.push('echo "== THERMAL =="; for z in /sys/class/thermal/thermal_zone*; do echo "$(cat $z/type 2>/dev/null)=$(cat $z/temp 2>/dev/null)"; done | head -30');
+        if (want.has('battery')) cmds.push('echo "== BATTERY =="; dumpsys battery | grep -E "level|status|temperature|voltage|charge|health"');
+        if (want.has('storage')) cmds.push('echo "== STORAGE =="; df -h /data /sdcard /cache 2>/dev/null');
+        if (want.has('net')) cmds.push('echo "== NET =="; ip -brief addr 2>/dev/null; ip route 2>/dev/null | head -8');
+        if (want.has('remoteproc')) cmds.push('echo "== REMOTEPROC =="; for r in /sys/class/remoteproc/remoteproc*; do echo "$(basename $r) $(cat $r/name 2>/dev/null) $(cat $r/state 2>/dev/null)"; done');
+        if (want.has('sensors')) cmds.push('echo "== SENSORS =="; dumpsys sensorservice 2>/dev/null | grep -E "^[0-9]+\\." | head -25');
+        return (await this.adb.rootShell(cmds.join('; '), { timeout: 20000 })).trim();
+      },
+    });
+
+    this.register({
+      id: 'logs_full',
+      description: 'Logs Android complets en root (lecture seule) : action=logcat|crash|dmesg|pstore|tombstones|all, filtre et nombre de lignes.',
+      kind: 'root',
+      confirm: false,
+      params: {
+        action: { type: 'string', description: 'logcat | crash | dmesg | pstore | tombstones | all (defaut logcat)' },
+        lines: { type: 'number', description: 'Nombre de lignes (defaut 120, max 500)' },
+        filter: { type: 'string', description: 'Filtre tag/motif optionnel' },
+      },
+      available: rootAvail,
+      execute: async ({ action, lines, filter }) => {
+        const a = String(action || 'logcat').toLowerCase();
+        const n = Math.max(1, Math.min(500, Number(lines) || 120));
+        const f = String(filter || '').replace(/[^A-Za-z0-9_.:*| -]/g, '').slice(0, 80);
+        let cmd;
+        if (a === 'logcat') cmd = `logcat -d -t ${n}${f ? ` -s ${f}` : ''}`;
+        else if (a === 'crash') cmd = `logcat -d -b crash -t ${n}`;
+        else if (a === 'dmesg') cmd = `dmesg | ${f ? `grep -iE ${sq(f)} | ` : ''}tail -n ${n}`;
+        else if (a === 'pstore') cmd = 'ls -la /sys/fs/pstore 2>/dev/null; for f in /sys/fs/pstore/*; do echo "=== $f"; head -c 4000 "$f" 2>/dev/null; echo; done';
+        else if (a === 'tombstones') cmd = `ls -lt /data/tombstones 2>/dev/null | head -15`;
+        else if (a === 'all') cmd = `echo "== LOGCT =="; logcat -d -t ${Math.min(120, n)}${f ? ` -s ${f}` : ''}; echo "== CRASH =="; logcat -d -b crash -t ${Math.min(80, n)}; echo "== DMESG =="; dmesg | tail -n ${Math.min(80, n)}`;
+        else throw new Error('action invalide (logcat|crash|dmesg|pstore|tombstones|all)');
+        return (await this.adb.rootShell(cmd, { timeout: 18000 })).trim() || '(aucun log)';
+      },
+    });
+
     // --- OEM ColorOS / OnePlus ---
     const OEM_PACKAGES = [
       'com.coloros.translate', 'com.coloros.ocrscanner', 'com.coloros.baseocrscanner',
@@ -1980,6 +2260,23 @@ const TOOL_KEYWORDS = {
   mission_checkpoint: ['checkpoint', 'mission', 'audit', 'reprendre', 'hypothese', 'rapport'],
   mission_status: ['checkpoint', 'mission', 'audit', 'reprendre', 'hypothese', 'rapport'],
   rag_coverage: ['rag', 'couverture', 'manifeste', 'source', 'index', 'recherche'],
+  rag_index: ['rag', 'index', 'indexer', 'dossier', 'fichier', 'document', 'connaissance', 'base'],
+  rag_search: ['rag', 'recherche', 'cherche', 'document', 'source', 'connaissance', 'citation', 'texte'],
+  rag_status: ['rag', 'index', 'statut', 'couverture', 'documents'],
+  rag_clear: ['rag', 'vider', 'effacer', 'index', 'reinitialiser'],
+  git_status: ['git', 'depot', 'branche', 'status', 'modifie'],
+  git_log: ['git', 'commit', 'historique', 'log', 'depot'],
+  git_diff: ['git', 'diff', 'difference', 'patch', 'modification'],
+  git_show: ['git', 'show', 'commit', 'fichier', 'depot'],
+  git_branches: ['git', 'branche', 'branches', 'depot'],
+  git_remote: ['git', 'github', 'gitlab', 'issue', 'pull', 'pr', 'merge', 'depot', 'repo'],
+  git_clone: ['git', 'clone', 'cloner', 'depot', 'github', 'gitlab'],
+  reddit: ['reddit', 'subreddit', 'post', 'thread', 'commentaire', 'forum', 'actualite', 'discussion'],
+  automation_list: ['automatisation', 'routine', 'planifier', 'tache', 'autonome'],
+  automation_add: ['automatisation', 'planifier', 'routine', 'recurrent', 'autonome', 'tache'],
+  automation_delete: ['automatisation', 'supprimer', 'routine', 'planifier'],
+  hardware_full: ['materiel', 'hardware', 'cpu', 'gpu', 'npu', 'htp', 'ram', 'memoire', 'batterie', 'thermique', 'capteur', 'reseau', 'stockage', 'monitoring'],
+  logs_full: ['log', 'logs', 'logcat', 'dmesg', 'crash', 'tombstone', 'pstore', 'noyau', 'kernel', 'debug'],
   mem_sample: ['memoire', 'pss', 'zram', 'diagnostic', 'fuite', 'ram', 'thermique'],
   aicore_trials: ['aicore', 'journal', 'essais', 'diagnostic', 'gemini'],
   list_tools: ['outils', 'liste', 'capacites'],

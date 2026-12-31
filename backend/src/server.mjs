@@ -1,4 +1,5 @@
 import http from 'node:http';
+import './netfix.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -227,7 +228,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   if (method === 'GET' && pathname === '/api/engines') {
     const providers = loadProviders(store);
     const engines = [];
-    for (const key of ['qwen4', 'op15']) {
+    for (const key of ['qwen4', 'hexora', 'op15']) {
       const p = providers[key];
       const startedAt = Date.now();
       try {
@@ -453,6 +454,8 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       provider: body.provider || 'qwen4',
       intervalMinutes,
       enabled: body.enabled !== false,
+      requireApproval: body.requireApproval !== false,
+      pendingApproval: null,
       createdAt: Date.now(),
       nextRunAt: Date.now() + intervalMinutes * 60000,
       lastRunAt: null,
@@ -461,6 +464,26 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     list.push(rec);
     store.write('automations', list);
     return sendJson(res, 201, rec);
+  }
+  const autoValidateMatch = pathname.match(/^\/api\/automations\/([A-Za-z0-9_-]+)\/validate$/);
+  if (method === 'POST' && autoValidateMatch) {
+    const body = await readJson(req);
+    const list = store.read('automations', []);
+    const a = list.find((x) => x.id === autoValidateMatch[1]);
+    if (!a) return sendJson(res, 404, { error: 'automatisation introuvable' });
+    const pending = a.pendingApproval;
+    if (!pending) return sendJson(res, 409, { error: 'aucune execution en attente de validation' });
+    if (body.approve !== true) {
+      a.pendingApproval = null;
+      a.lastRunAt = Date.now();
+      a.lastResult = 'Execution refusee par l utilisateur';
+      store.write('automations', list);
+      return sendJson(res, 200, { ok: true, refused: true });
+    }
+    a.pendingApproval = null;
+    store.write('automations', list);
+    const result = await runAutomationNow({ store, agent }, a.id);
+    return result ? sendJson(res, 200, result) : sendJson(res, 404, { error: 'automatisation introuvable' });
   }
   const autoMatch = pathname.match(/^\/api\/automations\/([A-Za-z0-9_-]+)$/);
   if (autoMatch && (method === 'POST' || method === 'DELETE')) {
@@ -479,6 +502,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     if (body.prompt !== undefined && String(body.prompt).trim()) a.prompt = String(body.prompt).trim();
     if (body.intervalMinutes !== undefined) a.intervalMinutes = Math.max(1, Number(body.intervalMinutes) || a.intervalMinutes);
     if (body.provider !== undefined && loadProviders(store)[body.provider]) a.provider = body.provider;
+    if (body.requireApproval !== undefined) a.requireApproval = Boolean(body.requireApproval);
     if (body.runNow) {
       a.nextRunAt = 0;
     }
@@ -879,6 +903,7 @@ async function executeAutomation({ store, agent }, a) {
     nextRunAt: now + (a.intervalMinutes || 60) * 60000,
     lastResult: (error || text || (pending ? 'Action en attente de confirmation' : '')).slice(0, 300),
     lastSessionId: session.id,
+    pendingApproval: null,
   });
   return { ok: !error, sessionId: session.id, text: text.slice(0, 1000), error, pending };
 }
@@ -890,6 +915,15 @@ export async function runDueAutomations(harness) {
   const due = list.filter((a) => a.enabled && (a.nextRunAt || 0) <= now);
   for (const a of due) {
     try {
+      if (a.requireApproval !== false) {
+        if (a.pendingApproval) continue;
+        patchAutomation(harness.store, a.id, {
+          pendingApproval: { requestedAt: now, prompt: a.prompt, provider: a.provider || 'qwen4' },
+          nextRunAt: now + (a.intervalMinutes || 60) * 60000,
+          lastResult: 'En attente de validation utilisateur',
+        });
+        continue;
+      }
       await runAutomationNow(harness, a.id);
     } catch (e) {
       console.error(`[automation] ${a.name} : ${e.message}`);

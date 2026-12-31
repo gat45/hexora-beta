@@ -90,9 +90,11 @@ function extractTitle(html) {
   return m ? decodeHtml(m[1].replace(/\s+/g, ' ').trim()) : '';
 }
 
+import { externalFetch } from './netfix.mjs';
+
 async function fetchWithTimeout(url, opts, timeoutMs = 8000) {
   // Le delai couvre aussi la lecture du corps : un serveur qui se fige apres les en-tetes ne bloque pas l'agent.
-  return fetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
+  return externalFetch(url, { ...opts, signal: AbortSignal.timeout(timeoutMs) });
 }
 
 /** Telecharge une page avec re-verification SSRF a chaque redirection et lecture bornee. */

@@ -9,7 +9,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Hexora Harness</title>
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/icon.png" type="image/png" />
+  <link rel="apple-touch-icon" href="/logo.png" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
@@ -169,6 +170,7 @@
                 <select id="auto-provider" class="select"></select>
                 <input id="auto-interval" type="number" min="1" value="60" title="Intervalle en minutes" />
                 <textarea id="auto-prompt" rows="2" placeholder="Instruction exécutée par l'agent…" required></textarea>
+                <label class="muted"><input type="checkbox" id="auto-approval" checked /> Valider chaque exécution</label>
                 <button type="submit" class="btn primary">Créer la routine</button>
               </form>
               <div id="automations-list" class="cards"></div>
@@ -306,7 +308,7 @@
           <aside class="drawer-panel">
             <div class="drawer-head">
               <div class="brand">
-                <div class="brand-dot"></div>
+                <img class="brand-logo" src="/logo.png" alt="Logo Hexora" />
                 <div>
                   <div class="brand-name">HEXORA</div>
                   <div class="brand-sub">Harnais Android · local</div>

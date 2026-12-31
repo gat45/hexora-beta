@@ -256,6 +256,15 @@ object QwenEngineHost {
         if (stats.isNotBlank()) append('\n').append(stats)
     }
 
+    /** Vrai si le moteur se declare pret mais que son API locale 8080 ne repond plus. */
+    fun isEngineReadyButApiDead(): Boolean {
+        val ready = synchronized(lock) {
+            started && !poisoned && !stopRequested && state.startsWith("prêt")
+        }
+        if (!ready) return false
+        return localApiReady(LOCAL_API_PORT) != null
+    }
+
     /** Interroge /v1/status : null si prêt, sinon motif. */
     private fun localApiReady(port: Int): String? {
         return try {
