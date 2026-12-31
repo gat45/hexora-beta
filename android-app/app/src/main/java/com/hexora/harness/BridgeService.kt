@@ -270,7 +270,8 @@ class BridgeService : Service() {
     }
 
     private fun readBody(input: BufferedInputStream, socket: Socket, size: Int, deadlineMs: Long): ByteArray {
-        if (size < 0 || size > 1_000_000) throw BridgeIO.ProtocolError(413)
+        // Photos/OCR : une image 1024 px en base64 depasse souvent 1 Mo (jusqu'a ~2-4 Mo).
+        if (size < 0 || size > 8_000_000) throw BridgeIO.ProtocolError(413)
         val bytes = ByteArray(size)
         var off = 0
         while (off < size) {
@@ -499,11 +500,11 @@ class BridgeService : Service() {
                 method == "POST" && path == "/oem/getprop" -> text = oemGetprop(requiredString(args, "key"))
                 method == "POST" && path == "/ocr" -> text = ocrImage(requiredString(args, "imageBase64"))
                 method == "GET" && path == "/aiunit/status" -> text = aiunitStatus()
-                method == "POST" && path == "/aiunit/translate" -> text = OemTranslate.request(this, requiredString(args, "text"))
+                method == "POST" && path == "/aiunit/translate" -> text = oemTranslateExtract(requiredString(args, "text"))
                 method == "POST" && path == "/oem/listen" -> text = oemListen(args.optLong("timeout_ms", 12000), args.optString("language", "fr-FR"))
                 method == "POST" && path == "/oem/listen/cancel" -> { cancelListen(); text = "Annulation STT demandée." }
                 method == "POST" && path == "/oem/boost" -> text = oemBoost(requireBool(args, "enable"))
-                method == "POST" && path == "/oem/overlay" -> text = oemOverlay(requireBool(args, "enable"))
+                method == "POST" && path == "/oem/overlay" -> text = oemOverlay(requireBool(args, "enable"), args.optBoolean("expand", false))
                 (method == "GET" || method == "POST") && path == "/oem/clipboard/get" -> text = oemClipboardGet()
                 method == "POST" && path == "/oem/clipboard/set" -> text = oemClipboardSet(requiredString(args, "text", allowBlank = true))
                 else -> { status = "404 Not Found"; text = "endpoint inconnu" }
@@ -1130,15 +1131,69 @@ class BridgeService : Service() {
         } catch (e: Exception) { "Erreur getprop : ${e.message}" }
     }
 
-    private fun oemOverlay(enable: Boolean): String {
+    /** Ouvre le panneau ColorOS Translate, attend le texte cible dans l'arbre UI (root), puis ferme le panneau. */
+    private fun oemTranslateExtract(text: String): String {
+        if (text.isBlank()) return OemTranslate.errorResponse(null, "texte vide")
+        val started = System.currentTimeMillis()
+        val reqId = java.util.UUID.randomUUID().toString()
+        val i = Intent(Intent.ACTION_PROCESS_TEXT)
+            .setType("text/plain")
+            .putExtra(Intent.EXTRA_PROCESS_TEXT, text)
+            .putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+            .setPackage("com.coloros.translate")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            startActivity(i)
+            var translated: String? = null
+            val deadline = started + 12000
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(350)
+                val obs = observeUi()
+                val nodes = obs.optJSONArray("nodes") ?: continue
+                for (k in 0 until nodes.length()) {
+                    val n = nodes.optJSONObject(k) ?: continue
+                    val id = n.optString("id")
+                    if (!id.endsWith("/targetTv")) continue
+                    val v = n.optString("text").trim()
+                    if (v.isNotEmpty() && v != text.trim()) { translated = v; break }
+                }
+                if (translated != null) break
+            }
+            // Ferme le panneau OEM pour ne pas voler le focus a l'app.
+            runCatching { rootExec("input keyevent 4", 3000) }
+            val dur = System.currentTimeMillis() - started
+            if (translated != null) {
+                JSONObject()
+                    .put("provider", "coloros.translate")
+                    .put("status", "ok")
+                    .put("translated", true)
+                    .put("text", translated)
+                    .put("inputText", text)
+                    .put("requestId", reqId)
+                    .put("durationMs", dur)
+                    .put("detail", "Traduction extraite du panneau ColorOS (cible targetTv).")
+                    .toString()
+            } else {
+                val base = JSONObject(OemTranslate.panelOpenResponse(
+                    reqId, text, "Panneau de traduction OEM ColorOS ouvert, texte cible non extrait."
+                ))
+                base.put("durationMs", dur)
+                base.toString()
+            }
+        } catch (e: Exception) {
+            OemTranslate.errorResponse(reqId, "Traducteur OEM ColorOS indisponible : ${e.message}")
+        }
+    }
+
+    private fun oemOverlay(enable: Boolean, expand: Boolean = false): String {
         if (!enable) {
             stopService(Intent(this, OverlayService::class.java))
             for (i in 0 until 5) {
                 if (!OverlayService.active) break
                 Thread.sleep(200)
             }
-            return if (!OverlayService.active) "Bouton flottant desactive (service arrete)."
-            else "Arret du bouton flottant demande, service encore actif (etat non confirme)."
+            return if (!OverlayService.active) "Mode flottant desactive (service arrete)."
+            else "Arret du mode flottant demande, service encore actif (etat non confirme)."
         }
         if (!android.provider.Settings.canDrawOverlays(this)) {
             try {
@@ -1149,14 +1204,14 @@ class BridgeService : Service() {
             return "Permission superposition manquante : autorise Hexora Harness dans l'ecran Parametres qui vient de s'ouvrir, puis relance overlay_toggle."
         }
         return try {
-            startForegroundService(Intent(this, OverlayService::class.java))
+            startForegroundService(Intent(this, OverlayService::class.java).putExtra("expand", expand))
             var observed = false
             for (i in 0 until 10) {
                 Thread.sleep(200)
                 if (OverlayService.active) { observed = true; break }
             }
-            if (observed) "Bouton flottant actif et observe (orbe Hexora deplacable, clic = ouvrir l'app)."
-            else "Demarrage du bouton flottant demande, orbe non observee (etat inconnu)."
+            if (observed) "Mode flottant actif et observe (orbe deplacable, clic = panneau commande/micro/TTS, bouton Ouvrir)."
+            else "Demarrage du mode flottant demande, orbe non observee (etat inconnu)."
         } catch (e: Exception) {
             "Erreur bouton flottant : ${e.message}"
         }

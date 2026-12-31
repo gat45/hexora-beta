@@ -40,25 +40,30 @@ function sendJson(res, status, value) {
   res.end(body);
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = 8_000_000) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let rejected = false;
     const chunks = [];
     req.on('data', (c) => {
+      if (rejected) return;
       size += c.length;
-      if (size > 1_000_000) {
-        reject(new Error('corps trop volumineux'));
-        req.destroy();
+      if (size > maxBytes) {
+        rejected = true;
+        const err = new Error('corps trop volumineux');
+        err.status = 413;
+        reject(err);
         return;
       }
       chunks.push(c);
     });
     req.on('end', () => {
+      if (rejected) return;
       if (!chunks.length) return resolve({});
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       } catch {
-        reject(new Error('JSON invalide'));
+        reject(Object.assign(new Error('JSON invalide'), { status: 400 }));
       }
     });
     req.on('error', reject);
@@ -162,7 +167,7 @@ export function createHarness(options = {}) {
       return res.end(data);
     } catch (e) {
       console.error(`[${new Date().toISOString()}] error ${req.method || ''} ${pathname || req.url || ''}: ${String(e?.stack || e?.message || e).slice(0, 600)}`);
-      if (!res.headersSent) sendJson(res, 500, { error: e.message });
+      if (!res.headersSent) sendJson(res, Number(e?.status) || 500, { error: e.message });
       else if (!res.writableEnded) res.end();
     }
   };
@@ -647,6 +652,30 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
       return sendJson(res, 200, { ok, text: txt, error: ok ? '' : txt });
     } catch (e) {
       return sendJson(res, 503, { ok: false, error: `TTS indisponible : ${e.message}` });
+    }
+  }
+
+  // --- mode flottant (orbe + panneau commande/micro/TTS) ---
+  if (method === 'POST' && pathname === '/api/oem/overlay') {
+    const body = await readJson(req);
+    const enable = body.enable === true || String(body.enable).toLowerCase() === 'true';
+    const bridge = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+    try {
+      const r = await fetch(`${bridge}/oem/overlay`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {}),
+        },
+        body: JSON.stringify({ enable, expand: body.expand === true || String(body.expand).toLowerCase() === 'true' }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const txt = (await r.text()).trim();
+      if (!r.ok) return sendJson(res, 502, { ok: false, error: txt || `pont natif HTTP ${r.status}`, text: txt });
+      const active = /\b(actif|active)\b/i.test(txt) && !/Permission|non observee|non confirme|demande/i.test(txt);
+      return sendJson(res, 200, { ok: true, active, text: txt });
+    } catch (e) {
+      return sendJson(res, 503, { ok: false, error: `Mode flottant indisponible : ${e.message}` });
     }
   }
 

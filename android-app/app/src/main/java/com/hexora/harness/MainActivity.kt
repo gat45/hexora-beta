@@ -34,6 +34,7 @@ class MainActivity : Activity() {
     private lateinit var overlay: LinearLayout
     private lateinit var urlInput: EditText
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var cameraOutputUri: Uri? = null
     private val fileRequestCode = 1001
     private var retryCount = 0
     private var lastUrl = ""
@@ -64,11 +65,29 @@ class MainActivity : Activity() {
             ): Boolean {
                 filePathCallback?.onReceiveValue(null)
                 filePathCallback = callback
+                cameraOutputUri = null
                 return try {
-                    startActivityForResult(params.createIntent(), fileRequestCode)
+                    val types = params.acceptTypes?.filter { it.isNotBlank() } ?: emptyList()
+                    val wantsImage = types.isEmpty() || types.any { it.startsWith("image/") || it == "*/*" }
+                    val gallery = params.createIntent()
+                    val camera = if (wantsImage) createCameraIntent() else null
+                    when {
+                        camera != null && params.isCaptureEnabled -> startActivityForResult(camera, fileRequestCode)
+                        camera != null -> {
+                            val chooser = Intent(Intent.ACTION_CHOOSER).apply {
+                                putExtra(Intent.EXTRA_INTENT, gallery)
+                                putExtra(Intent.EXTRA_TITLE, "Choisir une image")
+                                putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(camera))
+                            }
+                            startActivityForResult(chooser, fileRequestCode)
+                        }
+                        else -> startActivityForResult(gallery, fileRequestCode)
+                    }
                     true
                 } catch (e: Exception) {
                     filePathCallback = null
+                    cameraOutputUri?.let { runCatching { contentResolver.delete(it, null, null) } }
+                    cameraOutputUri = null
                     false
                 }
             }
@@ -213,6 +232,25 @@ class MainActivity : Activity() {
         return "$base#token=$token"
     }
 
+    private fun createCameraIntent(): Intent? {
+        return try {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "hexora_${System.currentTimeMillis()}.jpg")
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Hexora")
+            }
+            val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            cameraOutputUri = uri
+            Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = android.content.ClipData.newRawUri("photo", uri)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun showOverlay() {
         runOnUiThread { overlay.visibility = View.VISIBLE }
     }
@@ -220,10 +258,21 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == fileRequestCode) {
-            val results = if (resultCode == RESULT_OK && data != null) {
-                val clip = data.clipData
-                if (clip != null) Array(clip.itemCount) { clip.getItemAt(it).uri } else data.data?.let { arrayOf(it) }
+            val output = cameraOutputUri
+            cameraOutputUri = null
+            val results = if (resultCode == RESULT_OK) {
+                val clip = data?.clipData
+                when {
+                    clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
+                    data?.data != null -> arrayOf(data.data!!)
+                    output != null -> arrayOf(output)
+                    else -> null
+                }
             } else null
+            if (results == null && output != null) {
+                // Photo annulee : ne pas laisser une image vide dans la galerie.
+                runCatching { contentResolver.delete(output, null, null) }
+            }
             filePathCallback?.onReceiveValue(results)
             filePathCallback = null
             return

@@ -134,8 +134,10 @@
                 <div id="photo-empty" class="muted">Choisis une image pour commencer.</div>
               </div>
               <input id="photo-input" type="file" accept="image/*" hidden />
+              <input id="photo-camera" type="file" accept="image/*" capture="environment" hidden />
               <div class="photo-actions">
                 <button type="button" id="photo-pick" class="btn primary">Choisir une image</button>
+                <button type="button" id="photo-take" class="btn ghost">Prendre une photo</button>
                 <button type="button" id="photo-rotate" class="btn ghost" hidden>↻ Rotation 90°</button>
                 <button type="button" id="photo-flip" class="btn ghost" hidden>⇄ Miroir</button>
               </div>
@@ -317,6 +319,7 @@
               <button id="drawer-close" class="icon-btn" aria-label="Fermer">✕</button>
             </div>
             <button id="new-chat" class="btn primary block">＋ Nouvelle conversation</button>
+            <button id="overlay-toggle" class="btn ghost block">🪟 Mode flottant</button>
             <nav class="nav">
               <div class="nav-label">Pilotage</div>
               <button class="nav-item tab active" data-view="chat"><span>💬</span> Chat</button>

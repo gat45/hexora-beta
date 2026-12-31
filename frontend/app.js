@@ -1799,6 +1799,27 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
     };
   });
   $('#new-chat').onclick = newChat;
+  const overlayBtn = $('#overlay-toggle');
+  let overlayOn = false;
+  const paintOverlay = () => {
+    if (!overlayBtn) return;
+    overlayBtn.textContent = overlayOn ? '🪟 Mode flottant : ON' : '🪟 Mode flottant';
+    overlayBtn.classList.toggle('primary', overlayOn);
+  };
+  paintOverlay();
+  if (overlayBtn) overlayBtn.onclick = async () => {
+    overlayBtn.disabled = true;
+    try {
+      const res = await api('/api/oem/overlay', { method: 'POST', body: JSON.stringify({ enable: !overlayOn }) });
+      overlayOn = res.active === true;
+      paintOverlay();
+      if (res.text && !overlayOn && !/desactive/i.test(res.text)) alert(res.text);
+    } catch (e) {
+      alert(`Mode flottant : ${e.message}`);
+    } finally {
+      overlayBtn.disabled = false;
+    }
+  };
   $('#provider-select').onchange = onProviderChange;
   $('#btn-settings').onclick = openSettings;
   $('#settings-save').onclick = saveSettings;
@@ -1943,6 +1964,13 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   // Photo & retouche
   $('#photo-pick').onclick = () => $('#photo-input').click();
   $('#photo-input').onchange = async (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    try { await preparePhoto(file); } catch (e) { alert(e.message); }
+  };
+  $('#photo-take').onclick = () => $('#photo-camera').click();
+  $('#photo-camera').onchange = async (ev) => {
     const file = ev.target.files?.[0];
     ev.target.value = '';
     if (!file) return;
