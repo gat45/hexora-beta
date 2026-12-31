@@ -1,5 +1,6 @@
 
 #include "server-context.h"
+#include "../../common/hx54.h"
 #include "server-chat.h"
 #include "server-common.h"
 #include "src/llama-kv-snapshot-store.h"
@@ -379,6 +380,11 @@ struct server_slot {
             if (active) { SRV_INF("%s", "HX34 proposals disabled; draft remains resident\n"); }
             return active;
         }();
+        if (hx54::path()) {
+            static const bool cl = hx54::is("T2") && hx54::init_cl();
+            static const char *test = std::getenv("HEXORA_HX54_CASE");
+            hx54::emit("G %s %d %d %d %d\n",test ? test : "-",n_decoded,int(hx_no_proposals),int(can_speculate()),int(cl));
+        }
         if (hx_no_proposals || !can_speculate()) {
             return 0;
         }
@@ -2742,6 +2748,8 @@ private:
         slot.generated_text += token_str;
         if (slot.task->params.return_tokens) {
             slot.generated_tokens.push_back(result.tok);
+            if (hx54::path()) hx54::emit("C %zu %d %d\n",slot.generated_tokens.size()-1,int(result.tok),
+                int(llama_memory_seq_pos_max(llama_get_memory(slot.ctx_tgt),slot.id)));
         }
         slot.has_next_token = true;
 
@@ -5768,6 +5776,9 @@ private:
                 const int tok_idx = slot.i_batch - i;
 
                 llama_token id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
+                if (hx54::path()) hx54::logits(llama_get_logits_ith(slot.ctx_tgt,tok_idx),
+                    llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(slot.ctx_tgt))),
+                    slot.n_decoded,-1,id,0);
 
                 slot.i_batch = -1;
 
@@ -5963,6 +5974,16 @@ private:
                                     logits[best] - logits[second], proposal_gap);
                         }
                     }
+                    if (hx54::path()) {
+                        for (size_t j=0;j<slot.spec_draft.size();++j)
+                            hx54::emit("D %d %zu %d\n",slot.n_decoded,j,int(slot.spec_draft[j]));
+                        for (size_t j=0;j<accepted.size();++j) {
+                            hx54::logits(llama_get_logits_ith(slot.ctx_tgt,slot.spec_i_batch[j]),
+                                llama_vocab_n_tokens(llama_model_get_vocab(llama_get_model(slot.ctx_tgt))),
+                                slot.n_decoded+int(j),j<slot.spec_draft.size()?slot.spec_draft[j]:-1,
+                                accepted[j],int(slot.spec_replay_draft_prefix.has_value()));
+                        }
+                    }
                     slot.spec_i_batch.clear();
 
                     GGML_ASSERT(accepted.size() >= 1);
@@ -5985,6 +6006,9 @@ private:
                                 n_rollback == 0 ? "none" : use_ckpt_tgt ? "checkpoint" : "rs");
                     }
 
+                    if (hx54::path()) hx54::emit("V %d %zu %zu %u %d %d %d\n",slot.n_decoded,
+                        slot.spec_draft.size(),accepted.size()-1,n_rollback,int(n_rollback && use_ckpt_tgt),
+                        int(slot.spec_replay_draft_prefix.has_value()),int(slot.spec_ckpt.pos_max));
                     // check for partial draft acceptance
                     if (n_rollback > 0) {
                         if (use_ckpt_tgt) {
@@ -6019,6 +6043,8 @@ private:
                             }
 
                             slot.prompt.tokens.keep_first(ckpt.n_tokens);
+                            if (hx54::path()) hx54::emit("R %d %d %d\n",slot.n_decoded,int(ckpt.pos_max),
+                                int(llama_memory_seq_pos_max(llama_get_memory(slot.ctx_tgt),slot.id)));
                             GGML_ASSERT(smpl_save != nullptr);
                             slot.smpl = std::move(smpl_save);
 
