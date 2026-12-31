@@ -122,30 +122,96 @@ function toolProtocolPrompt(tools) {
   ].join('\n');
 }
 
-const TOOL_LINE = /^\s*TOOL_CALL\s+([A-Za-z0-9_]+)\s+(\{[^\n]*\})\s*$/;
+const TOOL_LINE = /^\s*TOOL_CALL\s+([A-Za-z0-9_]+)\s+(\{.*)$/;
+const XML_TOOL_NOISE = /^\s*(?:<\/?tool_call\b|<function=[A-Za-z0-9_]+>|<\/function>|<parameter=[A-Za-z0-9_]+>|<\/parameter>)/;
+
+/** Extrait le premier objet JSON equilibre a partir de text[0] === '{' (respecte les chaines). */
+function extractJsonObject(text) {
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') { inStr = true; continue; }
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) return text.slice(0, i + 1);
+    }
+  }
+  return null;
+}
+
+function normalizeToolArgs(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+}
 
 export function parsePromptToolCalls(raw) {
   const lines = String(raw || '').split(/\r?\n/);
   const calls = [];
   const kept = [];
+  let skipXmlNoise = false;
   for (const line of lines) {
+    if (skipXmlNoise) {
+      if (XML_TOOL_NOISE.test(line)) continue;
+      skipXmlNoise = false;
+    }
     const m = line.match(TOOL_LINE);
     if (!m) {
+      if (XML_TOOL_NOISE.test(line)) continue;
       kept.push(line);
       continue;
     }
-    let args = {};
+    const jsonText = extractJsonObject(m[2]);
+    if (!jsonText) {
+      kept.push(line);
+      continue;
+    }
+    let args = null;
     try {
-      const parsed = JSON.parse(m[2]);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        args = Object.fromEntries(Object.entries(parsed).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
-      }
+      args = normalizeToolArgs(JSON.parse(jsonText));
     } catch {
+      args = null;
+    }
+    if (!args) {
       // ligne mal formee : ignoree comme appel, conservee en texte
       kept.push(line);
       continue;
     }
     calls.push({ id: `call_${calls.length}_${Date.now().toString(36)}`, toolId: m[1], args });
+    const trailing = m[2].slice(jsonText.length).trim();
+    if (trailing) {
+      if (trailing.includes('<tool_call') || XML_TOOL_NOISE.test(trailing)) {
+        // Le modele a colle le debut d'un bloc XML apres le JSON : on ignore ce bruit.
+        if (!trailing.includes('</tool_call>')) skipXmlNoise = true;
+      } else {
+        kept.push(trailing);
+      }
+    }
+  }
+  // Repli : certains modeles n'emettent que le format XML Qwen (<function=...>).
+  if (!calls.length) {
+    const cleaned = String(raw || '');
+    const xmlCalls = [];
+    const fnRe = /<function=([A-Za-z0-9_]+)>([\s\S]*?)(?=<function=|<\/tool_call>|$)/g;
+    for (const fm of cleaned.matchAll(fnRe)) {
+      const args = {};
+      const body = fm[2].replace(/<\/function>/g, '');
+      const pRe = /<parameter=([A-Za-z0-9_]+)>\s*([\s\S]*?)\s*<\/parameter>/g;
+      for (const pm of body.matchAll(pRe)) args[pm[1]] = pm[2].trim();
+      xmlCalls.push({ id: `call_${xmlCalls.length}_${Date.now().toString(36)}`, toolId: fm[1], args });
+    }
+    if (xmlCalls.length) {
+      const rest = cleaned.replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/g, '').trim();
+      return { content: rest, calls: xmlCalls };
+    }
   }
   return { content: kept.join('\n').trim(), calls };
 }

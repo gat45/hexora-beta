@@ -540,6 +540,7 @@ export class ToolRegistry {
       this.record({ time: Date.now(), toolId, ok: true, durationMs: res.durationMs, summary: truncate(text.replace(/\s+/g, ' '), 200) });
       return res;
     } catch (e) {
+      console.error(`[${new Date().toISOString()}] [tool] ${toolId} : ${String(e?.message || e).slice(0, 240)}`);
       return fail(`Echec ${toolId} : ${e.message}`);
     }
   }

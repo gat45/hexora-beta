@@ -148,6 +148,18 @@ test('agent : annulation d une action sensible', async () => {
 
 test('protocole texte TOOL_CALL : parsing et fournisseur sans tool-calling', async () => {
   const parsed = parsePromptToolCalls('TOOL_CALL memory_add {"text":"bonjour"}\nTOOL_CALL memory_search {"query":"bonjour"}');
+  // Format hybride observe avec Qwen4 : JSON suivi d'un bloc XML colle.
+  const mixed = parsePromptToolCalls('TOOL_CALL rag_search {"query":"VALIDE","top_k":3}<tool_call>\n<function=rag_search>\n<parameter=query>\nVALIDE\n</parameter>\n</function>\n</tool_call>');
+  assert.equal(mixed.calls.length, 1);
+  assert.equal(mixed.calls[0].toolId, 'rag_search');
+  assert.deepEqual(mixed.calls[0].args, { query: 'VALIDE', top_k: '3' });
+  assert.doesNotMatch(mixed.content, /<function=|TOOL_CALL/);
+  // Format XML natif seul.
+  const xmlOnly = parsePromptToolCalls('<tool_call>\n<function=memory_search>\n<parameter=query>\nhexora\n</parameter>\n</function>\n</tool_call>');
+  assert.equal(xmlOnly.calls.length, 1);
+  assert.equal(xmlOnly.calls[0].toolId, 'memory_search');
+  assert.equal(xmlOnly.calls[0].args.query, 'hexora');
+  assert.equal(xmlOnly.content, '');
   assert.equal(parsed.calls.length, 2);
   assert.equal(parsed.calls[0].toolId, 'memory_add');
   assert.equal(parsed.content, '');

@@ -36,6 +36,20 @@ test('RAG complet : index fichiers + notes/memoire, recherche citee, statut, cle
     assert.match(ragStatus(store), /Index RAG : \d+ document/);
     assert.match(ragStatus(store), /cuisine\.md/);
     assert.match(searchRag(store, 'permissions', { source: 'android.md' }), /android\.md/);
+
+    // Rafraichir le contenu applicatif sans paths ne doit pas perdre les fichiers indexes.
+    indexRag(store, { includeApp: true });
+    assert.match(searchRag(store, 'tarte pommes sucre', { topK: 3 }), /cuisine\.md/);
+    assert.match(ragStatus(store), /Racines : .*docs/);
+
+    // Extraits identiques (notes dupliquees) : un seul resultat rendu.
+    store.write('notes', [
+      { id: 'n1', text: 'Penser a activer le mode avion pour economiser la batterie.' },
+      { id: 'n2', text: 'Penser a activer le mode avion pour economiser la batterie.' },
+    ]);
+    indexRag(store, { includeApp: true });
+    const deduped = searchRag(store, 'mode avion batterie', { topK: 5 });
+    assert.match(deduped, /RAG 1 resultat/);
     clearRag(store);
     assert.match(ragStatus(store), /vide/i);
   } finally {

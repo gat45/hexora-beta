@@ -1644,6 +1644,14 @@ class BridgeService : Service() {
                     }
                     Thread.sleep(400)
                     val logFile = File(runtimeDir, "backend.log")
+                    // Rotation simple : evite qu'un journal de requetes remplisse le stockage.
+                    try {
+                        if (logFile.isFile && logFile.length() > 2L * 1024 * 1024) {
+                            val old = File(runtimeDir, "backend.log.1")
+                            old.delete()
+                            logFile.renameTo(old)
+                        }
+                    } catch (_: Exception) {}
                     logFile.appendText("--- demarrage non-root ${java.util.Date()} ---\n")
                     val libPath = applicationInfo.nativeLibraryDir + ":" + nodelibsDir.absolutePath
                     val launch = File(runtimeDir, "launch.sh")

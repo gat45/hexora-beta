@@ -101,10 +101,19 @@ export function createHarness(options = {}) {
   const frontendDir = options.frontendDir || FRONTEND_DIR;
 
   const handler = async (req, res) => {
+    let pathname = '';
     try {
       const url = new URL(req.url, 'http://localhost');
-      const pathname = decodeURIComponent(url.pathname);
+      pathname = decodeURIComponent(url.pathname);
       const method = req.method || 'GET';
+      if (pathname.startsWith('/api/') || pathname === '/mcp') {
+        const startedAt = Date.now();
+        res.on('finish', () => {
+          // Journal d exploitation : methode, route, code, duree (jamais de jeton ni de corps).
+          if (pathname === '/api/health' && res.statusCode < 400) return;
+          console.log(`[${new Date().toISOString()}] http ${method} ${pathname} ${res.statusCode} ${Date.now() - startedAt}ms`);
+        });
+      }
 
       if (pathname === '/mcp') {
         if (token) {
@@ -152,6 +161,7 @@ export function createHarness(options = {}) {
       res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
       return res.end(data);
     } catch (e) {
+      console.error(`[${new Date().toISOString()}] error ${req.method || ''} ${pathname || req.url || ''}: ${String(e?.stack || e?.message || e).slice(0, 600)}`);
       if (!res.headersSent) sendJson(res, 500, { error: e.message });
       else if (!res.writableEnded) res.end();
     }
@@ -837,7 +847,9 @@ async function handleMcp(req, res, { tools }) {
     }
     const clean = { ...args };
     delete clean.__confirmed;
+    const t0 = Date.now();
     const result = await tools.execute(name, clean, { mcp: true });
+    console.log(`[${new Date().toISOString()}] mcp ${name} ${result.ok ? 'ok' : 'err'} ${Date.now() - t0}ms${result.ok ? '' : ` : ${String(result.text || '').slice(0, 180)}`}`);
     return ok({
       content: [{ type: 'text', text: result.ok ? result.text : `ERREUR: ${result.text}` }],
       isError: !result.ok,

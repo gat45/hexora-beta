@@ -109,7 +109,10 @@ export function indexRag(store, { paths = [], includeApp = true, maxFiles = 200,
   const roots = sep.map((p) => String(p || '').trim()).filter(Boolean);
   const limits = { maxFiles: Math.max(1, Math.min(2000, Number(maxFiles) || 200)) };
   const perFile = Math.max(4096, Math.min(1024 * 1024, Number(maxBytes) || 256 * 1024));
-  const docs = [];
+  // Sans nouveau chemin, on conserve les fichiers deja indexes : rag_index sans paths
+  // rafraichit uniquement le contenu applicatif au lieu de perdre les racines precedentes.
+  const carryFiles = roots.length ? [] : (Array.isArray(prev.docs) ? prev.docs.filter((d) => d && d.kind === 'file') : []);
+  const docs = [...carryFiles];
   const skipped = [];
   const files = [];
   for (const root of roots) {
@@ -148,7 +151,7 @@ export function indexRag(store, { paths = [], includeApp = true, maxFiles = 200,
   const index = {
     version: 1,
     updatedAt: Date.now(),
-    roots: [...new Set([...(prev.roots || []), ...roots])],
+    roots: roots.length ? [...new Set(roots)] : [...new Set(prev.roots || [])],
     docs: merged,
     stats: { docs: merged.length, chunks: totalChunks, skipped: skipped.length },
     skipped: skipped.slice(0, 30),
@@ -228,7 +231,18 @@ export function searchRag(store, query, { topK = 8, source = '' } = {}) {
     scored.push({ ...r, score });
   }
   scored.sort((a, b2) => b2.score - a.score || a.source.localeCompare(b2.source));
-  const top = scored.slice(0, Math.max(1, Math.min(20, Number(topK) || 8)));
+  // Dedoublonne les extraits identiques (notes/sessions dupliquees, memes fichiers copies)
+  // avant de limiter a topK : une recherche ne doit pas rendre deux fois le meme passage.
+  const maxHits = Math.max(1, Math.min(20, Number(topK) || 8));
+  const seenText = new Set();
+  const top = [];
+  for (const hit of scored) {
+    const key = norm(hit.text).replace(/\s+/g, ' ').trim();
+    if (seenText.has(key)) continue;
+    seenText.add(key);
+    top.push(hit);
+    if (top.length >= maxHits) break;
+  }
   if (!top.length) {
     return `Aucun resultat pour "${query}" dans ${N} chunk(s) / ${docs.length} document(s) (abstention, ne pas inventer).`;
   }

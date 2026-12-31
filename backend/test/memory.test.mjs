@@ -7,6 +7,7 @@ import { JsonStore } from '../src/store.mjs';
 import { ToolRegistry } from '../src/tools.mjs';
 import { Agent } from '../src/agent.mjs';
 import { addMemory, activeMemory, searchMemory, formatMemoryHits, memoryCoverage, addEvidence, searchEvidence } from '../src/memory.mjs';
+import { indexRag } from '../src/rag.mjs';
 import { classifySource, retrievalVerdict, dedupeAttempts, nextAttemptDecision } from '../src/coverage.mjs';
 import { analyzeCycles, computeSlope } from '../src/memprofile.mjs';
 import { complete as providerComplete, DEFAULT_PROVIDERS, loadProviders } from '../src/providers.mjs';
@@ -103,6 +104,26 @@ test('memoire : migration anciens souvenirs et agent injecte seulement la vue ac
   s.messages.push({ role: 'user', content: 'ou habite-je ?' });
   agent.save(s);
   await agent.runMessage(sid, 'ou habite-je ?', () => {});
+});
+
+test('agent : injecte les extraits RAG locaux dans le prompt avec leur source', async () => {
+  const dir = tempDir();
+  const store = new JsonStore(dir);
+  store.write('notes', [{ id: 'rag1', text: 'Le mot code du projet est ORANGE42.' }]);
+  indexRag(store, { includeApp: true });
+  const tools = new ToolRegistry({ store, adb: noAdb, toolkit: false, bridge: false, dataDir: dir });
+  let seen = null;
+  const agent = new Agent({ store, tools, completeImpl: async (provider, messages) => {
+    seen = messages;
+    return { content: 'ok', toolCalls: [] };
+  } });
+  const sid = await agent.runMessage('', 'Quel est le mot code ORANGE42 ?', () => {});
+  assert.ok(seen);
+  const sys = seen.filter((m) => m.role === 'system').map((m) => m.content).join('\n');
+  assert.match(sys, /Extraits RAG locaux/);
+  assert.match(sys, /ORANGE42/);
+  assert.match(sys, /note:rag1/);
+  assert.equal(agent.getSession(sid).messages.at(-1).content, 'ok');
 });
 
 test('couverture RAG : distinguer repertoire non charge, source absente et recherche sans resultat', () => {

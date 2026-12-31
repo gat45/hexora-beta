@@ -128,7 +128,27 @@ logcat, tests live MCP/HTTP, code frontend/backend/Kotlin.
 - Le budget mémoire reste à surveiller (503 mémoire déjà observé sous forte
   pression) ; le retry provider et le redémarrage `:qwen` restent en place.
 
-### 3. État des autres points
+### 3. Angles morts RAG / agent / observabilité (2026-12-31, audit memoirMd)
+- **RAG** : `rag_index` sans `paths` conserve désormais les fichiers déjà
+  indexés au lieu de les perdre en ne gardant que le contenu applicatif ; les
+  racines enregistrées correspondent aux documents présents. `rag_search`
+  déduplique les extraits identiques (notes/sessions dupliquées) avant `top_k`.
+- **Agent** : injection automatique des extraits RAG locaux pertinents dans le
+  prompt système (données non fiables, sources citées), en plus de la mémoire
+  active ; le prompt rappelle `rag_search`/`rag_index`.
+- **Observabilité** : backend journalise chaque requête API/MCP (méthode, route,
+  code, durée), les appels d'outils MCP et les erreurs d'outils ; rotation de
+  `backend.log` au-delà de 2 Mio.
+- **Outils agent** : `parsePromptToolCalls` tolère le format hybride observé
+  avec Qwen4 (`TOOL_CALL name {json}` suivi d'un bloc `<tool_call>` XML collé) et
+  le format XML natif seul, au lieu de laisser l'appel brut comme réponse.
+- **Cache prompt Qwen4** : testé avec les libs officielles (`cache_ram_mib` =
+  1024) — activé mais `cached_tokens=0` et recalcul complet (mémoire hybride) ;
+  laissé désactivé pour ne pas gaspiller ~1 GiB de RAM.
+- Tests backend : **47/47 OK** (dont RAG dédupliqué, conservation des racines
+  et injection RAG agent).
+
+### 4. État des autres points
 - P1.5 (warning chat template), P1.7 (logs backend pauvres), P1.8 (git local
   absent), P1.9 (Reddit OAuth non configuré) et P1.11 (modèle par défaut
   différent de l'officiel) restent ouverts.

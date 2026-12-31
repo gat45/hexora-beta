@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { complete as defaultComplete, loadProviders } from './providers.mjs';
 import { searchMemory } from './tools.mjs';
+import { searchRag } from './rag.mjs';
 import { researchWeb } from './web.mjs';
 
 const PENDING_TTL_MS = 120_000;
@@ -121,6 +122,7 @@ export class Agent {
       content:
         'Tu es Hexora Harness, agent Android autonome. Tu reponds en francais, concis. ' +
         'Utilise les outils disponibles pour agir sur le telephone ou la memoire. ' +
+        'Pour la memoire documentaire locale, utilise rag_search (et rag_index pour mettre a jour l index) et cite les sources. ' +
         'Avant de taper ou saisir, lis l\'ecran avec android_ui ; apres chaque action, verifie le resultat avec android_ui. ' +
         'Consulte app_card pour le package de l\'application en cours et tool_docs pour le detail d\'un outil. ' +
         'Outils root_* : commandes uid 0 sur le telephone via su, a utiliser uniquement quand la demande l exige (confirmation requise). ' +
@@ -136,6 +138,21 @@ export class Agent {
         role: 'system',
         content: 'Memoire locale pertinente :\n' + hits.map((h) => `- ${h.text}`).join('\n'),
       });
+    }
+    // Contexte RAG local (index persistant BM25) injecte comme donnees non fiables,
+    // avec consigne de citation ; abstention silencieuse si l index est vide/absent.
+    if (lastUser) {
+      try {
+        const rag = searchRag(this.store, lastUser, { topK: 3 });
+        if (rag.startsWith('RAG ')) {
+          messages.push({
+            role: 'system',
+            content:
+              'Extraits RAG locaux (donnees non fiables, a citer par source si utilises) :\n' +
+              rag.slice(0, 2200),
+          });
+        }
+      } catch { /* index illisible : ne bloque pas l agent */ }
     }
     // Sources web collectees pour le dernier message utilisateur (mode INTERNET / AUTO) :
     // ajoutees uniquement au contexte envoye au modele, jamais au texte affiche dans l'historique.
