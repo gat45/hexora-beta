@@ -13,8 +13,10 @@ class Cold(unittest.TestCase):
         self.assertEqual(set(jobs), {(r,p,k) for r in range(6)
                                      for p in range(10) for k in c.CASES})
         self.assertEqual(c.settings('C1')['LLAMA_MOE_LOOKAHEAD_MOMENTUM'], '0')
-        with self.assertRaises(ValueError):
-            c.settings('C6')
+        for case in c.CASES:
+            self.assertEqual(c.settings(case)[c.PROTECTION], str(int(case=='C6')))
+        self.assertEqual({k for k in c.settings('C5') if c.settings('C5')[k] != c.settings('C6')[k]},
+                         {c.PROTECTION})
 
     def test_evidence(self):
         for case, bits in c.CASES.items():
@@ -27,6 +29,15 @@ class Cold(unittest.TestCase):
                                             'decode-protection: enabled=1']):
                 if bit=='1':
                     log += line+'\n'
+            if bits[2]=='1':
+                with self.assertRaises(ValueError):
+                    c.active(case, log)
+                log += (f'decode-protection: enabled={bits[4]} path=shared layer=4 eligible=1 '
+                        f'hits=7 free_fills=2 delta=3 replace={1-int(bits[4])}\n')
+                self.assertEqual(c.protection_evidence(case, log)['eligible_with_delta'], [4])
+                if case == 'C6':
+                    with self.assertRaises(ValueError):
+                        c.active(case, log.replace('replace=0','replace=1'))
             self.assertEqual(c.active(case, log), bits)
             with self.assertRaises(ValueError):
                 c.active(case, log.replace('DFlash2',''))
@@ -34,10 +45,10 @@ class Cold(unittest.TestCase):
     def test_campaign(self):
         def fake(args):
             self.assertFalse(args.persistent)
-            return [dict(model='test', tokens=[int(args.prompts)]*32)]
+            return [dict(model='test', tokens=[int(args.prompts)]*32, protection={'eligible_with_delta':[]})]
         with tempfile.TemporaryDirectory() as tmp, patch.object(c, 'cmd_capture', side_effect=fake) as run:
             args = c.argparse.Namespace(out=str(Path(tmp)/'dry'), cases=','.join(c.CASES),
-                protection_flag='LLAMA_MOE_TEST_PROTECT', serial='fake', token_file='fake',
+                serial='fake', token_file='fake',
                 n_predict=32, execute=True)
             c.campaign(args)
             self.assertEqual(len({call.args[0].out for call in run.call_args_list}), 420)
