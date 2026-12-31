@@ -1,5 +1,6 @@
 #include <cmath>
 #include "speculative.h"
+#include "hx54.h"
 #include "speculative-adaptive.h"
 #include "speculative-ngram.h"
 #include "common-runtime-config.h"
@@ -1704,7 +1705,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
         // Configure intra-step entropy-adaptive verify length (non-A4 DFlash2 / DSpark, default OFF).
         adapt_len_cfg = common_speculative_resolve_adaptive_len_config();
-        if (a4_armed || this->params.n_max < 2) {
+        if (a4_armed || this->params.n_max < 2 || hx54::is("T7")) {
             adapt_len_cfg.enabled = false;
         }
         if (adapt_len_cfg.enabled) {
@@ -1717,7 +1718,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
         // Configure MoE I/O-aware adaptive speculative depth controller (non-A4 DFlash2 / DSpark).
         // Complete no-op on non-MoE models (llama_moe_get_io_telemetry returns false).
         io_adapt_cfg = common_speculative_resolve_io_adaptive_config();
-        if (a4_armed || this->params.n_max < 1) {
+        if (a4_armed || this->params.n_max < 1 || hx54::is("T7")) {
             io_adapt_cfg.enabled = false;
         }
         io_adapt_state.resize(n_seq);
@@ -1745,7 +1746,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
 
         // Configure zero-cost prompt N-gram pre-matcher (non-A4 DFlash2 / DSpark, default OFF).
         ngram_cfg = common_speculative_resolve_ngram_prematch_config();
-        if (a4_armed || this->params.n_max < 1) {
+        if (a4_armed || this->params.n_max < 1 || hx54::is("T7")) {
             ngram_cfg.enabled = false;
         }
         ngram_state.resize(n_seq);
@@ -2681,7 +2682,7 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
             // trunk (and still runs as a zero-cost fallback when io_adapt contracts neural draft
             // to k=0). Respects MoE window_max_rows safety cap and long-context precision gating,
             // and keeps io_adapt EMAs / k=0 tracking 100% isolated from 0 ms N-gram hits.
-            if (ngram_cfg.enabled && !a4_armed && !ctx_guard_suspended[seq_id] && dp.prompt != nullptr) {
+            if (ngram_cfg.enabled && !a4_armed && !ctx_guard_suspended[seq_id] && dp.prompt != nullptr && !hx54::is("T7")) {
                 const int32_t raw_cap = dp.n_max > 0 ? std::min(dp.n_max, params.n_max) : params.n_max;
                 int32_t ngram_cap = raw_cap;
                 common_speculative_ngram_context ng_ctx{};
@@ -2759,6 +2760,18 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                 io_step_active[seq_id]      = 0;
                 io_zero_step_active[seq_id] = 0;
             }
+            if (hx54::is("T7")) {
+                if (a4_armed || is_dspark || n_seq!=1 || dp.n_max<1 || params.n_max<1) {
+                    hx54::emit("ERROR unsupported fixed draft\n");
+                } else {
+                    plan.n_max=1;
+                    plan.n_base_pos=1;
+                    plan.p_min=0.80f;
+                    plan.p_min_ext=0.0f;
+                }
+            }
+            if (hx54::path()) hx54::emit("P %d %d %.9g %.9g %d\n",int(n),int(plan.n_max),
+                    double(plan.p_min),double(plan.p_min_ext),int(dp.window_pressure_shrunk));
             // For multi-sequence batches, keep the draft block size uniform across sequences so
             // DFlash2/DSpark block-reshape invariants hold; per-sequence truncation still applies.
             const int32_t n_draft = (n_seq == 1) ? plan.n_max : params.n_max;
