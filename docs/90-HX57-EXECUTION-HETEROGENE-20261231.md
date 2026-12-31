@@ -1,122 +1,213 @@
 # 90 — HX57 : exécution hétérogène coopérative HTP + Adreno + CPU + DMA
 
-Date : 2026-12-31 — Statut : **planifié / parqué derrière HX54**. Remplace
-l'approche « modes exclusifs » HX45–HX56 : l'objectif est d'utiliser **tout le
-matériel en même temps sur des morceaux disjoints du calcul**, pas de choisir
-un seul accélérateur.
+Date : 2026-12-31 — Statut : **REVISE / planifié, parqué derrière HX54**.
+HX57 n'est pas un nouveau système isolé : c'est la **convergence des acquis
+historiques** (memoirMd : Runtime Governor, STAIR, ORX, Tandem, profils
+Snapdragon, Jarvis HTP v81, etc.) avec HX53 (UFS/prefetch) et Hexora
+(HTP + oracle + DFlash2). Aucune implémentation avant clôture HX54.
 
-## 1. Principe
+## 0. Réutilisation des acquis historiques — memoirMd
+
+Source : <https://github.com/gat45/memoirMd> (`README.md` et index). Corpus
+recensé : ~5 246 rapports complets, 1 750 Geniex Harness/Governor/STAIR,
+480 benchmarks Hexagon/NPU, 271 Jarvis HTP v81, 248 KanTV/ggml Hexagon,
+235 Tandem/cache, 179 assistant hybride OP15, 95 profilage Snapdragon,
+63 Adaptive XDNA Runtime, 58 reverse NPU, 46 Oracle Skill Lab, 43 Runtime v2,
+38 SoC Pathfinder.
+
+| Corpus memoirMd | Apport à réutiliser dans HX57 |
+|---|---|
+| `rapports/geniex_harness/` | Governor adaptatif, STAIR, modèle de coût EMA, état matériel |
+| `rapports/snapdragon_profiling/` | Fréquences, occupation, contraintes CPU/GPU/DDR/HVX/HMX |
+| `rapports/tandem-scratch/` | Coopération des moteurs, cache/partage |
+| `rapports/jarvis_v81_port/` | Runtime HTP v81, erreurs connues, intégration Hexagon |
+| `rapports/adaptive-xdna-runtime/` | Ordonnancement adaptatif de runtime |
+| `rapports/soc-pathfinder/` | Exploration des chemins matériels |
+| `rapports/oracle-skill-lab/` | Validation numérique / oracles |
+| `rapports/reports-op15-hexagon/` | Historique des performances NPU |
+| `rapports/reverse_npu/` | Fonctionnement Hexagon/HTP |
+
+Rapports historiques prioritaires à relire avant toute ligne de code :
+- `PLAN_RUNTIME_GOVERNOR_20260825.md` — sélection dynamique des runtimes ;
+- `PROFILE_Q5_K_M_SM8850_COMPLETE.md` — performances par backend ;
+- `PROFILING_Q4_VS_Q5_2026-08-23.md` — quantification/précision/débit ;
+- `SYNTHESE_PROFILAGE_V81_QAIRT_248.md` — runtime HTP v81 et erreurs connues ;
+- `plan_geniex_ameliore.md` — architecture GenieX.
+
+### Briques Runtime Governor déjà identifiées
+| Brique | Fonction | Réutilisation HX57 |
+|---|---|---|
+| `Diagnostics.kt` | Diagnostics matériels | Télémétrie |
+| `HardwareMonitor` | Surveillance thermique CPU/GPU/DDR/HVX/HMX | Arbitrage thermique |
+| `AppDiagnostics` | État applicatif | Supervision |
+| `LlamaJni` / `SnapNPU` | Interface moteur Hexagon | Pilotage HTP |
+| `NpuHardwareLock` | Coordination des sessions HTP | Synchronisation (conflits de sessions HTP déjà connus) |
+| `HardwareGovernor.kt` | Métriques/état | Base du Resource Arbiter |
+| `governor/state.py` | Schéma d'état matériel | État unifié HX57 |
+| `governor/cost_model` | Modèle de coût EMA | Affectation dynamique par phase |
+| `causal.json` | Attribution des gains | Analyse des performances |
+| `ORX A–L` | Matrice expérimentale | Validation des politiques |
+
+### Mécanismes historiques déjà jugés inutiles (à ne pas refaire sans preuve)
+- Pool SMMU : aucun gain de décodage rapporté.
+- NOP guard sans kernels correspondants.
+- Benchmarks sans identification des binaires exécutés.
+- Conflits entre sessions HTP (à traiter via coordination, pas en les ignorant).
+- Corruption historique avec certains grands ubatch sous v79 — **limitation
+  historique liée à v79**, pas une règle automatique pour v81.
+
+### Autres sources historiques à réutiliser (avec prudence bugs/erreurs)
+- **ToRc-Android** (`E:\ToRc-Android`) : `docs/predictive-moe-governor.md`
+  (clé de profil complète, timelines par couche, prédiction + correction en
+  ligne, hystérésis/dwell/backpressure, anti ping-pong, validation ABBA et
+  critères énergie/latence), `docs/shared-buffer-sync.md` (pipeline 2 slots,
+  propriété/completion explicites, fences externes, ne jamais retirer les
+  barrières de correction), `docs/shared-buffer-validation.md` (DMA-BUF
+  CPU/GPU/HTP, versions firmware/drivers, baseline copie explicite),
+  `TODO_SM8850.md` (parité bit-à-bit, pièges MTP/swap/mémoire/PLE/KLAY,
+  résultats MTP et campagnes 25/12), `AGENTS.md`/`SPEC.md` (déterminisme logits
+  à tout nombre de threads/block size). À auditer : le TODO contient des
+  essais échoués, des hypothèses non validées et des bugs historiques.
+- **Inkling-2-mini** (`I:\hexora\inkling-2-mini-master`) : `README.md`,
+  `PLAN_INKLING_20261206.md`, `PLAN_ORDONNE_20261206.md`, `reports/*2026-12-06*`
+  (ETAT, RAPPORT, QUANTIFICATIONS, M5/FORKS, SOC_PROFILER, VALIDATION_MEMOIRMD,
+  BENCH_MMID), `XS_V2_20261206.md` : enseignements de quantification/blocs
+  (ne0=1152 : seuls Q4_0/IQ4_NL/Q8_0/MXFP4/Q2_0/Q1_0 valides ; K-quants
+  interdits sur down), boucle ×3 → MUL_MAT_ID ×3, anomalie M=1 vs M=3,
+  working set non résident (`majflt/token`), empreinte NVFP4 18,18 GiB,
+  réconciliation profiler-v3 (13 variantes divergentes) et validation
+  MEMOIRMD. Code/tests sont des indices à re-vérifier sur CPH2747.
+- **Règle générale** : tout code ou rapport historique **peut contenir des
+  erreurs et des bugs** (exemples : builds cassés, variantes divergentes,
+  benchmarks non reproductibles, buffers/src mal bornés, résultats d'un autre
+  SoC). Avant réutilisation : lire le code source, identifier la version et la
+  licence, reproduire les tests, comparer aux mesures réelles, corriger sur
+  branche dédiée avec test de non-régression ; ne jamais copier un chiffre ou
+  un correctif sans vérification.
+
+### Expériences redondantes à éviter
+| Connaissance acquise | Décision HX57 |
+|---|---|
+| Contention LPDDR | Intégrer directement au modèle de coût |
+| Coût UFS dominant | Prioriser HX53 (prélecture/recouvrement) |
+| 34 tok/s sur P0 chaud | Référence spécifique P0 chaud uniquement |
+| GPU Q8 non bit-exact | Ne pas activer sans validation numérique |
+| Pool SMMU sans gain historique | Ne pas réintroduire sans justification nouvelle |
+| Coût d'initialisation OpenCL | Garder des ressources/contextes persistants si rentable |
+| Draft DFlash2 minoritaire | HX56 (draft GPU seul) reste secondaire |
+| Conflits de sessions HTP | Réutiliser `NpuHardwareLock`/coordination |
+
+## 1. Principe d'exécution coopérative
 
 La sortie MoE est une somme d'experts indépendants :
 
 `y = Σ_{r=0..7} w_r · down_r(SiLU(gate_r·x) ⊙ (up_r·x))`
 
-Chaque expert peut être calculé par un moteur différent (HTP, Adreno, CPU) à
-condition de :
-- répartir les 8 rangs en **ensembles disjoints** (ne pas dupliquer le travail
-  HTP comme HX52 guard) ;
-- lire chaque expert **une seule fois** (pas de double lecture UFS/LPDDR) ;
+Répartir les 8 rangs en **ensembles disjoints** entre HTP, GPU Adreno et CPU :
+- **ne plus recalculer les 8 experts sur HTP** comme HX52 guard ;
+- **distinguer** une lecture UFS unique (un expert chargé une fois) des accès
+  LPDDR multiples (chaque moteur relit ses poids depuis son cache/SRAM) ;
 - recomposer les partiels dans un **ordre fixe et déterministe** ;
-- protéger les quasi-égalités par une **garde de marge** (cf. HX54).
+- HTP garde l'**autorité numérique** sur le graphe complet et les tokens
+  définitifs ;
+- garde de marge : si la marge top-1/top-2 est sous le bruit inter-moteurs,
+  **recalculer la référence** (HTP/graphe complet) au lieu de modifier
+  arbitrairement le token.
 
-## 2. Répartition cible par phase
+### Affectation dynamique (pas de split fixe)
+`6/2` ou `4/2/2` ne sont que des points de départ. Pour chaque expert et chaque
+couche, l'ordonnanceur évalue :
 
-| Phase / travail | HTP (Hexagon) | Adreno (OpenCL) | CPU (Oryon) | UFS / DMA |
+`T_expert = T_attente + T_lecture + T_transfert + T_calcul + T_sync`
+
+Le modèle de coût doit intégrer : fréquences réelles, latence de réveil DVFS,
+files d'attente, résidence des poids (HTP/GPU/CPU/page cache), transferts
+DMA-BUF, bande passante disponible, dépendances entre opérations et budget
+thermique partagé (non strictement constant). Les experts froids ne vont sur
+GPU/CPU que si le coût réel de disponibilité + transfert est inférieur au coût
+d'attente HTP.
+
+## 2. Snapdragon 8 Elite Gen 5 : 2 Prime + 6 Performance
+
+Le SoC a **2 cœurs Prime et 6 cœurs Performance (Oryon)** — pas de cœurs
+d'efficacité « LITTLE » classiques. L'affectation ci-dessous est une
+**hypothèse initiale à tester**, pas une configuration validée :
+
+| Phase | Prime | Performance | GPU | HTP |
 |---|---|---|---|---|
-| Prefill / verify cible | priorité chemin critique | inactif ou prefetch experts | soumission HTP + SSE + contrôle (1–2 cœurs) | prefetch couche suivante |
-| Split experts MoE | experts chauds (cache/VTCM) | 1–2 experts froids / rangs coûteux | 1–2 experts sur cœurs prime | lecture unique partagée |
-| Draft DFlash2 | prefetch couches | draft si G1 stable | acceptation / replay / checkpoint | — |
-| Attente / rollback | — | arrêt ou prefetch | restauration, SSE, journal | — |
-| LM head / sampling / indexer | selon profil | candidat split | candidat split | — |
+| Prefill | 1 | 1–2 | selon charge | prioritaire |
+| Lecture experts UFS | 0–1 | 1–3 | selon disponibilité | calcul courant |
+| MoE chaud | 1–2 | 0–2 | experts complémentaires | experts résidents |
+| MoE froid | 1 | 2–3 | selon contention | experts disponibles |
+| DFlash2 | 1–2 | 0–2 | candidat | selon dépendances |
+| Checkpoint | 1–2 | 0–1 | repos | attente |
+| Rollback | 1–2 | 0–1 | repos | synchronisation |
+| SSE | 0 | 1 | disponible | calcul suivant |
 
-## 3. Ordonnanceur de ressources (fréquences + cœurs + moteurs)
+Règles :
+- threads experts CPU sur **Prime** (+ Performance seulement si nécessaire) ;
+  threads I/O/prefetch sur Performance ou nice bas ;
+- `KMP_BLOCKTIME=0`, `OMP_WAIT_POLICY=PASSIVE`, `KMP_AFFINITY=disabled` déjà en
+  place pour éviter le spin pendant HTP/GPU ;
+- `PerformanceHintManager` (ADPF) pour les phases CPU critiques ;
+- changements de fréquence/cœurs avec **hystérésis** et prise en compte de la
+  latence DVFS ; grouper les lots GPU pour amortir montée en fréquence/OpenCL ;
+- thermique : budget partagé modélisé ; `thermal_status ≥ 2` → réduire le
+  split CPU, suspendre GPU/HX56 ; `≥ 3` → arrêt ;
+- root (diagnostic seulement, à restaurer) : `cpufreq`/`kgsl`/DDR ; sans root
+  ne piloter que threads/affinité/ADPF et mesurer les fréquences réelles ;
+- HTP : priorité FastRPC, autorité numérique, ne pas le concurrencer avec du
+  spin CPU ; réutiliser `NpuHardwareLock` pour les sessions.
 
-Le choix ne doit pas être global mais **par phase et par couche**, avec un
-budget thermique/puissance partagé :
-
-- **CPU** :
-  - threads experts CPU affinités aux **cœurs prime** (pas tous les cœurs) ;
-  - threads I/O/prélecture sur cœurs medium ou nice bas ;
-  - `KMP_BLOCKTIME=0`, `OMP_WAIT_POLICY=PASSIVE`, `KMP_AFFINITY=disabled` déjà
-    en place pour éviter le spin pendant HTP/GPU ;
-  - `PerformanceHintManager` (ADPF) pour les phases CPU critiques ;
-  - nombre de threads adapté à la phase (1–2 en phase HTP, plus en split CPU).
-- **GPU Adreno** :
-  - grouper les travaux en lots (draft/expert block) pour amortir la montée
-    en fréquence et les soumissions OpenCL ;
-  - ne pas lancer de micro-kernels isolés qui font osciller le DVFS ;
-  - mesurer la fréquence réelle (`kgsl`/sysfs) et la température ; sans root,
-    seulement la charge/le temps de queue sont pilotables.
-- **HTP** :
-  - autorité sur les tokens définitifs et le graphe cible ;
-  - prioriser ses soumissions FastRPC ; garder les cœurs prime peu chargés
-    pendant les phases HTP ;
-  - fréquence/power level pilotés par le driver CDSP (pas d'écriture directe
-    non-root).
-- **Thermique** :
-  - `thermal_status ≥ 2` → réduire le split CPU, suspendre GPU/HX56 ;
-  - `thermal_status ≥ 3` → arrêt de tout essai ;
-  - suivre température batterie, fréquences CPU/GPU/DDR, `MemAvailable`.
-- **Root (diagnostic seulement, à restaurer)** : paliers `cpufreq`/`msm_performance`,
-  fréquence GPU `kgsl` ; ne jamais laisser ces réglages en production.
-
-## 4. Matrice H0–H5 (réduite, après HX54/HX53)
+## 3. Matrice H0–H5 et gates
 
 | Étape | Configuration | But |
 |---|---|---|
 | H0 | HTP seul | référence tokens/débit |
-| H1 | HTP + CPU, split experts 6/2 | valider le split sans GPU |
-| H2 | HTP + GPU, split experts 6/2 | intégrer Adreno dans le même graphe |
-| H3 | HTP + CPU + GPU, split 4/2/2 adaptatif | utiliser tout le matériel |
+| H1 | HTP + CPU, split initial 6/2 | valider le split sans GPU |
+| H2 | HTP + GPU, split initial 6/2 | intégrer Adreno |
+| H3 | HTP + CPU + GPU, split initial 4/2/2 dynamique | utiliser tout le matériel |
 | H4 | H3 + prefetch UFS HX53 | attaquer les défauts froids |
 | H5 | H3/H4 + draft GPU | seulement si le draft reste un goulot |
 
-Ordre : **4 répétitions P4 par étape**, arrêt immédiat à toute divergence ;
-puis 10 prompts × 4 répétitions seulement si stable. Pas de 360 essais.
+Gates :
+- **G0** : HX54 clos (déterminisme du plan + garde de marge, référence greedy
+  P4 stable) et `docs/87` publié.
+- **G1/G2** : P4 ×4 est un **test éliminatoire** (pas une preuve de stabilité
+  générale) ; 100 % tokens identiques, zéro divergence, zéro erreur CRC ;
+  ensuite 10 prompts ×4 avant toute conclusion.
+- **G3** : gain marginal positif par moteur ajouté, **supérieur à la
+  variabilité naturelle des mesures** (pas un seuil de 3 % arbitraire sans
+  intervalle/dispersion) ; sinon retirer le moteur.
+- **G4** : vérifier UFS/lu une seule fois par expert, recouvrement réel par
+  intervalles horodatés (pas `before_demand_ns`), sans double comptage.
+- **G5** : aucun réglage de fréquence non reproductible/non restauré.
 
-## 5. Gates et critères
+## 4. Métriques
 
-- **G0** : HX54 clos (déterminisme du plan + garde de marge) et référence
-  greedy P4 stable.
-- **G1** : split HTP+CPU 6/2 : 100 % tokens identiques sur P4 ×4, gain ≥ 3 %
-  sans dégradation thermique (sinon revenir à H0).
-- **G2** : split HTP+GPU 6/2 : même critères + comparaison numérique des
-  sorties experts GPU vs référence (tolérance documentée).
-- **G3** : HTP+CPU+GPU : gain marginal positif par moteur ajouté ; sinon
-  retirer le moteur inutile.
-- **G4** : H4 UFS : vérifier les octets lus et le recouvrement réel (intervalles
-  horodatés HTP/UFS/GPU, pas `before_demand_ns`).
-- **G5** : aucun moteur ne doit dépendre d'un réglage de fréquence non
-  reproductible ou non restauré.
+Tokens validés, identité vs H0, premier index de divergence, marge top-1/top-2
+minimale ; temps par phase (HTP, GPU soumission→fin, CPU, I/O, attente,
+recouvrement réel) ; débit validé, ms/token, TTFT, acceptation DFlash2,
+rollback ; fréquences réelles CPU par cluster/GPU/HTP/DDR si exposée,
+température, puissance/énergie, `MemAvailable`, défauts/octets lus ; matrice
+rang d'expert → moteur et gain marginal.
 
-## 6. Métriques
+## 5. Risques Red Team
 
-- Tokens validés, identité vs H0, premier index de divergence, marge
-  top-1/top-2 minimale.
-- Temps par phase : HTP, GPU soumission→fin, CPU, I/O, attente, recouvrement
-  réel sans double comptage.
-- Débit validé, ms/token, TTFT, acceptation DFlash2, rollback.
-- Fréquence réelle CPU par cluster, GPU, HTP/DDR si exposée, température,
-  puissance/énergie si mesurable, `MemAvailable`, défauts/octets lus.
-- Matrice par moteur : quel moteur a traité quel rang d'expert, gain marginal.
+- LPDDR partagée et thermique zero-sum : mesurer le gain marginal, arrêter un
+  moteur s'il dégrade le pas ; ne pas confondre occupation et gain.
+- Précision inter-moteurs : Q8/Q4_0 GPU non bit-exact ; garde de marge et
+  recalcul de référence HTP obligatoires.
+- Doublons de lecture UFS/LPDDR ; synchronisation/DMA-BUF ; conflits sessions
+  HTP (`NpuHardwareLock`).
+- Changement de politique interdit au milieu d'un token/verify.
+- Ne jamais publier 34 tok/s (P0 chaud) ni le débit HX54 instrumenté comme
+  débit général.
 
-## 7. Risques Red Team
+## 6. Gouvernance et prochaine action
 
-- LPDDR partagée : ajouter des moteurs peut baisser le débit total ; mesurer
-  le gain marginal, pas seulement l'occupation.
-- Thermique : budget zero-sum ; surveillance et arrêt automatique.
-- Précision : divergence de logits entre Q4_0 HTP/OpenCL/CPU ; garde de marge
-  et fallback HTP de référence obligatoires.
-- Doublons de lecture : partitionner les experts pour ne pas lire deux fois le
-  même poids.
-- Complexité de synchronisation : double buffering, événements, pas de
-  changement de politique au milieu d'un token.
-- Ne jamais publier un débit mêlant cache chaud P0 répété, instrumentation
-  HX54 ou un seul prompt.
-
-## 8. Prérequis avant implémentation
-
-- HX54 clos et rapport publié.
-- HX53 Shadow S0–S5 validé (lecture async, CRC systématique, recouvrement réel).
-- Un seul axe modifié à la fois ; sauvegardes et configurations téléphone
-  restaurées après chaque campagne.
+**REVISE** : compléter/valider ce rapport avec les acquis `memoirMd` avant
+implémentation ; HX57 est la convergence Governor + STAIR + ORX + Tandem +
+HX53 + Hexora. Prochaine action : relire les 5 rapports historiques cités en
+section 0, mapper les composants Governor réutilisables dans Hexora, clôturer
+HX54, puis seulement H1 (HTP+CPU) avec mesure de gain réel et garde numérique.
