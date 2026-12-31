@@ -2760,9 +2760,12 @@ struct common_speculative_impl_draft_dflash : public common_speculative_impl {
                 io_step_active[seq_id]      = 0;
                 io_zero_step_active[seq_id] = 0;
             }
-            if (hx54::is("T7")) {
+            const char * fixed_plan_env = common_runtime_config::raw_env("LLAMA_SPEC_FIXED_PLAN");
+            const bool fixed_plan = hx54::is("T7") ||
+                    (fixed_plan_env != nullptr && common_runtime_config::parse_bool_env(fixed_plan_env, false));
+            if (fixed_plan) {
                 if (a4_armed || is_dspark || n_seq!=1 || dp.n_max<1 || params.n_max<1) {
-                    hx54::emit("ERROR unsupported fixed draft\n");
+                    if (hx54::is("T7")) hx54::emit("ERROR unsupported fixed draft\n");
                 } else {
                     plan.n_max=1;
                     plan.n_base_pos=1;
