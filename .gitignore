@@ -14,3 +14,9 @@ android-app/app/src/main/assets/nodelibs/
 android-app/app/src/main/jniLibs/
 android-app/app/src/main/assets/harness/
 .tmp/
+
+# Playwright E2E
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/
+e2e/blob-report/

@@ -58,10 +58,24 @@ notifications, puis utiliser l'UI servie par le backend local.
 
 ## Tests
 
+### Unitaires / intégration (backend)
+
 ```powershell
-cd I:\hexora\hexora-harness\backend
+cd backend
 node --test
 ```
+
+### E2E (Playwright — frontend + backend)
+
+```bash
+cd e2e
+npm install
+npx playwright install chromium
+npm test
+```
+
+Le serveur est démarré automatiquement avec un `completeImpl` factice (pas besoin de modèle ni d'adb).
+Voir `e2e/README.md` pour plus de détails.
 
 ## Documentation
 
