@@ -48,6 +48,13 @@ Six blocs de huit essais, soit 48 processus froids. Aucune purge du cache de pag
 Le code 2 accompagné du résumé final divergence=true signale un écart de tokens après les essais diagnostiques. Une erreur de télémétrie, de température ou de configuration interrompt le protocole. Conserver les traces même en cas d'erreur. Un écart de tokens n'autorise jamais une campagne de débit.
 
 - hx54.trace contient G (porte et contexte), E (époque), P (plan), D (propositions), L (logits top-16, empreinte et échantillon), V (vérification), R (restauration), C (émission), M (empreintes de copie HX47).
+- Vérification Blood indépendante (méthode du second oracle) :
+  `python3 tools/blood_oracle/hx54_replay.py <dossier>` ou
+  `--campaign <campagne>` ; elle n'importe ni `hx54.py` ni `cache_oracle.py`,
+  rejoue les lignes brutes et fait vérifier par `main.blood` les types 6–9
+  (copies `a == b`, arithmétique des propositions, appairage des
+  restaurations, agrégats `commits == tokens`, `checkpoints == restores`).
+  Tests : `python3 tools/blood_oracle/test_hx54_replay.py -v`.
 - diagnostic.json conserve les tentatives, les époques RT2, les routes top-8 par rang, les compteurs HX47W et Blood. Les positions KV sont celles observées au moment de l'émission dans le lot. Des positions différentes peuvent être normales si la largeur de vérification change.
 - Comparer vs_T0, vs_T1 et vs_first pour séparer configuration et répétabilité. Les rangs de tokens sont indexés à partir de zéro. Une première différence de logits ou de route est un indice. Elle ne prouve pas une corruption. Les empreintes de copie sont locales à un graphe.
 - Les lignes rejetées sur toutes les tentatives sont séparées du compteur historique des seules acceptations partielles. Les restaurations et les replay sont conservés. Une incohérence Blood doit rester visible et être examinée avant toute conclusion.

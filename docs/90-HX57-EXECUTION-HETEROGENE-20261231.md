@@ -141,10 +141,14 @@ Rapports historiques prioritaires à relire avant toute ligne de code :
   interfaces device (ex. `/dev/kgsl-3d0`, FastRPC/HAL) mais aucune valeur
   mesurée ne remplace une mesure CPH2747 actuelle.
 - **Outils d'observation à remettre à jour (Blood/profilers/oracles)** :
-  - Blood (`tools/blood_oracle`, Blood 0.0.28, oracle secondaire HX50) ne
-    connaît que HX47W/RT2/L/S/pager ; prévoir ses événements/invariants HX57
-    (split experts, provenance HTP/GPU/CPU, somme déterministe, garde de
-    marge, arrêts thermiques) avant toute campagne H1→H3.
+  - Blood (`tools/blood_oracle`, Blood 0.0.28, oracle secondaire HX50) :
+    étendu le 2026-12-31 aux types 6–9 (HX54 : copies `a == b`,
+    propositions/vérifications, restaurations appairées, agrégats) et au
+    type 10 (HX57 : bornes de split, thermique, GPU/cœurs CPU) ;
+    `hx54_replay.py` vérifie `hx54.trace` + `p4.json` sans import du parseur
+    de production (36/36 essais complets de la campagne 3 acceptés). Reste à
+    écrire l'adaptateur HX57 (décisions réelles de split, somme déterministe
+    des partiels, marge/arrêts thermiques) et à raccorder les profilers.
   - Profilers : réconcilier `profiler-v3` (`E:\memoirMd-main\rapports\profiler-v3-repo`,
     `profiler_v3_complet_2026-09-19`, Inkling `RAPPORT_SOC_PROFILER`) avec les
     traces HX54/HX53 ; garder une version auditée et non perturbante.

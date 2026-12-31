@@ -106,6 +106,31 @@ fn check(v: Vec<i64>) -> bool {
         4 => v.len() == 9 && v[1] == v[2] && v[3] < 40 &&
             v[5]+v[6]+v[7] <= 256 && v[8] == (1-v[2])*v[4],
         5 => v.len() == 5 && v[1] < 40 && v[2] < 4 && v[3] <= 40 && v[4] > 0,
+        // HX54 copy fingerprint equality, verification step, restore pairing,
+        // aggregate counters and HX57 split decision. The adapter still checks
+        // ordering; Blood checks the arithmetic and guards on raw fields.
+        6 => v.len() == 5 && v[1] >= 0 && v[1] <= 0xffffffff &&
+            v[2] >= 0 && v[2] <= 0xffffffff && v[3] >= 0 && v[3] <= 0xffffffff &&
+            v[4] >= 0 && v[4] <= 0xffffffff && v[1] == v[3] && v[2] == v[4],
+        7 => v.len() == 8 && v[1] > 0 && v[2] >= 0 && v[2] <= v[1] &&
+            v[3] == v[1] - v[2] && v[4] >= 0 && v[4] <= 1 &&
+            v[5] >= 0 && v[5] <= 1 && v[6] >= 0 && v[7] == v[2] + 1,
+        8 => v.len() == 4 && v[1] == 1 && v[2] >= 0 && v[3] >= 0,
+        9 => v.len() == 14 && v[1] > 0 && v[2] == v[1] &&
+            v[3] >= 0 && v[4] >= 0 && v[5] >= 0 && v[6] >= 0 &&
+            v[5] <= v[4] && v[5] + v[6] == v[4] &&
+            v[7] >= 0 && v[8] >= 0 && v[9] >= 0 &&
+            v[7] + v[8] + v[9] == v[3] && v[3] <= v[4] &&
+            v[6] >= v[7] + v[8] && v[5] >= v[8] + v[9] &&
+            (v[4] > 0 || v[3] == 0) &&
+            v[10] >= 0 && v[11] == v[10] &&
+            v[12] >= 0 && v[13] == 0 && v[13] <= v[12],
+        10 => v.len() == 8 && v[1] > 0 && v[2] >= 0 && v[3] >= 0 && v[4] >= 0 &&
+            v[2] + v[3] + v[4] == v[1] && v[5] >= 0 && v[5] <= 2 &&
+            v[6] >= 0 && v[6] <= 1 && v[7] >= 1 &&
+            (v[5] < 2 || v[6] == 0) &&
+            (v[6] == 1 || v[3] == 0) &&
+            (v[5] < 2 || v[7] == 1),
         _ => false,
     }
 }
@@ -159,4 +184,31 @@ test "replay evidence required when accepted credit is smaller" {
     let v: Vec<i64> = [2,3,3,3,2,2,1,1,0,0,1,0,2,2]
     assert check(v)
     assert !exact(v)
+}
+
+test "HX54 copy, step and restore invariants" {
+    assert check([6,123,0,123,0])
+    assert !check([6,123,0,124,0])
+    assert !check([6,1,2,1,3])
+    assert check([7,3,1,2,1,0,34,2])
+    assert !check([7,3,1,1,1,0,34,2])
+    assert !check([7,3,1,2,2,0,34,2])
+    assert check([8,1,34,40])
+    assert !check([8,0,34,40])
+}
+
+test "HX54 aggregate counters and HX57 split decision" {
+    let v: Vec<i64> = [9,32,32,4,8,4,4,1,1,2,2,2,3,0]
+    assert check(v)
+    v[13] = 1
+    assert !check(v)
+    v[13] = 0
+    v[11] = 1
+    assert !check(v)
+    assert check([10,8,4,2,2,0,1,2])
+    assert check([10,8,8,0,0,2,0,1])
+    assert !check([10,8,7,0,0,2,0,1])
+    assert !check([10,8,8,0,0,2,1,1])
+    assert !check([10,8,0,8,0,0,0,2])
+    assert !check([10,8,8,0,0,2,0,2])
 }

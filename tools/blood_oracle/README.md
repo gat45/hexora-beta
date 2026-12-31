@@ -56,6 +56,22 @@ isolé ne valide pas l'identité des tokens par rapport à C0.
   avec expert, opération, couche, chunk et génération corrélés à la requête.
   Un dossier persistant historique sans qwen.log ne reçoit aucun verdict C6.
 
+- Types 6–9 (HX54) : `hx54_replay.py` lit `hx54.trace` et `p4.json` sans
+  importer `hx54.py` ni `cache_oracle.py`. Type 6 compare les empreintes de
+  copie HX47 (deux limbes 32 bits, `a == b`) ; type 7 vérifie chaque
+  proposition (`n > 0`, `0 <= m <= n`, `r = n - m`, `ck/replay` booléens,
+  `logits = m + 1`) ; type 8 exige une restauration appairée ; type 9 vérifie
+  les agrégats (`commits == tokens`, `matched + rejected == propositions`,
+  `zero + partial + full == steps`, `checkpoints == restores`, zéro copie
+  divergente). L'adaptateur conserve le contrôle d'ordre, d'unicité et de
+  correspondance `C`/HTTP. `python3 hx54_replay.py <dossier>` ou
+  `--campaign <campagne>`.
+- Type 10 (HX57) : garde chaque décision de split (`n_htp + n_gpu + n_cpu ==
+  n_experts`, `thermal <= 2`, GPU interdit à `thermal >= 2` ou
+  `gpu_allowed = 0`, cœurs CPU = 1 en mode dégradé). Le futur adaptateur HX57
+  devra émettre une ligne par décision et vérifier séparément l'ordre
+  déterministe des sommes partielles.
+
 ## Contrôle effectué sur les archives
 
 Base hexora-oem 71cfcfc5, routes_pager_persistent. Sur les dix prompts,
