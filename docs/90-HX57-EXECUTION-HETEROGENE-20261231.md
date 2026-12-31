@@ -34,6 +34,47 @@ Rapports historiques prioritaires à relire avant toute ligne de code :
 - `SYNTHESE_PROFILAGE_V81_QAIRT_248.md` — runtime HTP v81 et erreurs connues ;
 - `plan_geniex_ameliore.md` — architecture GenieX.
 
+### Détails concrets extraits (valeurs historiques à recalibrer sur CPH2747)
+- **`governor/cost_model.py`** : modèle à deux termes —
+  `tps = 1 / (bytes_total_gb / bw_eff_gbs + n_ops * c_par_op_s)`.
+  Prefill/1er passage : termes bande passante (poids lus DDR) ; décodage :
+  poids résidents → KV/activations + **coût fixe par opération/RPC**
+  (`n_ops` ≈ 730 RPC/token, `c_par_op` ≈ 204 µs/op historique 9B D2 Q8 ;
+  `bw_eff` ≈ 32,4 GB/s) ; calibration EMA **par backend** (reset si driver ou
+  thermique change ; seuil de recalibration 20 %). Ne pas reprendre ces
+  constantes telles quelles : recalibrer Qwen4/HTP v81/OpenCL/cpus.
+- **`governor/state.py`** : snapshot reproductible — `trace_id`, modèle,
+  version harnais, backend, `device_map`, précision, `ngl`, seed,
+  `context_len`, `previous_decision`, `thermal_state` (`hot` > 70 °C,
+  `warm` > 55 °C, sinon `cool`), `hardware_summary` (soc, root, selinux,
+  `governor_crit`). À mapper sur l'état matériel HX57 (fréquences, files,
+  résidence, bande passante, thermal).
+- **Runtime Governor APK** : phases P1 métriques (`HardwareGovernor.kt` JSON
+  `/governor/state`), P2 modèles (quantize + alignement `ne[0] % 32`),
+  P3 sélecteur GGML-JZ / QAIRT-GenieX / MNN avec provenance md5 binaire +
+  skel + version, P4 boucle PC (orx A–L, `causal.json`, cost_model EMA).
+  Risques notés : SELinux enforcing, conflits sessions HTP
+  (`NpuHardwareLock.mutex`), ubatch > 31 historiquement risqué (v79),
+  thermique > 70 °C = run invalide.
+- **`orx_bridge.py`** : chaque variante devient un nœud d'expérience orx
+  (titre/description/parent, statut, runs, littérature) — modèle de traçabilité
+  pour HX57 (`causal.json` bloc attribution des gains).
+- **STAIR** (`stair_index.py`, `stair_query.py`, `stair_agent.py`) : index
+  hiérarchique des rapports (titres/breadcrumbs/lignes, ~1088 docs/10 139
+  sections), dossiers de preuves avec statuts confirmé/réfuté/hypothèse/
+  inconnu et dates/versions ; utile pour retrouver les acquis memoirMd sans
+  réinventer une mémoire documentaire.
+- **Profils Q4_0 vs Q5_K_M et synthèse v81 QAIRT** : Q4_0 retenu comme
+  meilleur compromis avec HTP 1024 Mio (Q5_K_M : 1,6 tok/s prefill / 0,44
+  décode), Qwen3-8B ≈ 17,2 tok/s via QAIRT ; erreurs historiques documentées
+  (`0x80000406` skel/ADSP_LIBRARY_PATH, patchs binaires SSM, SELinux,
+  `rpcmem`/DMA-BUF, deadlock dspqueue) — **limitations liées aux versions de
+  l'époque**, à re-vérifier avant toute conclusion v81 actuelle.
+- **Attention bugs/erreurs** : ces scripts et rapports contiennent des
+  hypothèses, valeurs d'un autre modèle/backend et des cas non résolus ;
+  réutiliser le schéma/la méthode, pas les constantes sans recalibration ni
+  tests (cf. `cost_model` isolation backend, TODO ToRc/Inkling).
+
 ### Briques Runtime Governor déjà identifiées
 | Brique | Fonction | Réutilisation HX57 |
 |---|---|---|
