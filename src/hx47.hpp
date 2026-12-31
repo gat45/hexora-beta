@@ -83,6 +83,12 @@ inline bool hvx_silu_probe(){
     static const char *s=std::getenv("HEXORA_HX47_HVX_SILU");
     return stages() && q8_oracle() && s && !std::strcmp(s,"1");
 }
+// Paired Gate/Up test only. Keep the original division for Down.
+inline bool hvx_gate_probe(){
+    static const char *s=std::getenv("HEXORA_HX47_HVX_GATE");
+    return stages() && q8_oracle() && s && !std::strcmp(s,"1");
+}
+inline size_t stage_planes(){return hvx_gate_probe()?12u:8u;}
 // The last Qwen4 MoE can see only the selected outputs of a larger
 // prefill. Never infer decode eligibility from the local tensor alone.
 // For a full sweep reject a projected final layer before opening layer 0.

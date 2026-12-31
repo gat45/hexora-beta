@@ -8953,7 +8953,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                         const float *ref=(const float*)dst->src[0]->data+8*width*row;
                         if(hx47::stages()){
                             const size_t hidden=dst->src[3]->ne[0];
-                            hx47::require(hidden && result.intermediate.size()==32*hidden,"oracle pair layout");
+                            hx47::require(hidden && result.intermediate.size()==4*hx47::stage_planes()*hidden,"oracle pair layout");
                             const char *names[]={"gate","up","silu_probe","swiglu","down"};
                             const size_t offsets[]={2,4,6,0};
                             for(int s=0;s<5;++s){
@@ -8963,6 +8963,7 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                                     t->nb[0]==sizeof(float) && size_t(t->ne[0])==len &&
                                     t->ne[1]==8 && t->ne[2]==n && t->ne[3]==1,"oracle stage shape");
                                 hx47::Diff total{};
+                                unsigned control=0,recovered=0,regressed=0;
                                 int first=-1;
                                 float a=0,b=0;
                                 // Same rank and lane as the first activation mismatch.
@@ -8971,8 +8972,18 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                                     auto *v=reinterpret_cast<const float*>(
                                         static_cast<const char*>(t->data)+row*t->nb[2]+rank*t->nb[1]);
                                     auto *g=s==4?out+rank*len:result.intermediate.data()+
-                                        (8*(rank/2)+offsets[s]+rank%2)*hidden;
+                                        (hx47::stage_planes()*(rank/2)+offsets[s]+rank%2)*hidden;
                                     auto d=hx47::compare(v,g,len);
+                                    if(s<2 && hx47::hvx_gate_probe()){
+                                        const float *old=g+6*hidden;
+                                        control+=unsigned(hx47::compare(v,old,len).unequal);
+                                        for(size_t j=0;j<len;++j){
+                                            const bool before=std::memcmp(v+j,old+j,sizeof(float))!=0;
+                                            const bool after=std::memcmp(v+j,g+j,sizeof(float))!=0;
+                                            recovered+=before && !after;
+                                            regressed+=!before && after;
+                                        }
+                                    }
                                     total.ulp=std::max(total.ulp,d.ulp);
                                     total.peak=std::max(total.peak,d.peak);
                                     total.unequal+=d.unequal;
@@ -8990,17 +9001,17 @@ ggml_tensor * llama_moe_slot_runtime::hx47_collect(ggml_context*ctx,int layer,gg
                                                 return reinterpret_cast<const float*>(
                                                     static_cast<const char*>(src->data)+row*src->nb[2]+rank*src->nb[1])[i];
                                             };
-                                            const auto *pair=result.intermediate.data()+(8*(rank/2)+rank%2)*hidden+i;
+                                            const auto *pair=result.intermediate.data()+(hx47::stage_planes()*(rank/2)+rank%2)*hidden+i;
                                             gate_ref=input(0); gate_gpu=pair[2*hidden];
                                             up_ref=input(1); up_gpu=pair[4*hidden];
                                         }
                                     }
                                 }
-                                report("HX47S epoch=%llu layer=%d row=%d q8=%d stage=%s unequal=%llu rank=%d index=%d ref=%.9g gpu=%.9g max_abs=%.9g rel_l2=%.9g ulp=%u nrel=%.9g hvx_silu=%d gate_ref=%.9g gate_gpu=%.9g up_ref=%.9g up_gpu=%.9g",
+                                report("HX47S epoch=%llu layer=%d row=%d q8=%d stage=%s unequal=%llu rank=%d index=%d ref=%.9g gpu=%.9g max_abs=%.9g rel_l2=%.9g ulp=%u nrel=%.9g hvx_silu=%d gate_ref=%.9g gate_gpu=%.9g up_ref=%.9g up_gpu=%.9g gate_nr=%d control=%u recovered=%u regressed=%u",
                                     (unsigned long long)p.graph_epoch,u.layer,row,int(hx47::q8_oracle()),names[s],
                                     (unsigned long long)total.unequal,first<0?-1:first/int(len),first<0?-1:first%int(len),
                                     a,b,total.max_abs,std::sqrt(total.err/std::max(total.norm,1.e-30)),unsigned(total.ulp),total.max_abs/total.peak,int(hx47::hvx_silu_probe()),
-                                    gate_ref,gate_gpu,up_ref,up_gpu);
+                                    gate_ref,gate_gpu,up_ref,up_gpu,int(hx47::hvx_gate_probe()),control,recovered,regressed);
                             }
                         }
                         auto diff=hx47::compare(ref,out,8*width);

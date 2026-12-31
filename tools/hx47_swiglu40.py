@@ -15,6 +15,7 @@ def audit(path):
     expected = []
     actual = []
     q8, variants = set(), set()
+    gate_modes, paired = set(), []
     layers = [dict(rows=0, exact_inputs=0, silu_after_exact_gate=0,
                    swiglu_after_exact_inputs=0, down_after_exact_inputs=0,
                    **dict.fromkeys(STAGES, 0)) for _ in range(40)]
@@ -34,6 +35,16 @@ def audit(path):
             q8.add(int(d['q8']))
             unequal = int(d['unequal'])
             variants.add(int(d.get('hvx_silu', '0')))
+            nr = int(d.get('gate_nr', '0'))
+            gate_modes.add(nr)
+            if nr and s in ('gate', 'up'):
+                check(all(k in d for k in ('control','recovered','regressed')), 'missing Gate/Up control')
+                old, fixed, new = (int(d[k]) for k in ('control','recovered','regressed'))
+                check(0 <= fixed <= old <= 4096 and 0 <= new <= 4096-old and
+                      old-fixed+new == unequal, 'inconsistent Gate/Up control')
+                if old or unequal:
+                    paired.append(dict(epoch=key[0], layer=key[1], row=key[2], stage=s,
+                                       control=old, recovered=fixed, regressed=new, remaining=unequal))
             layer = layers[key[1]]
             layer[s] += unequal
             if s == 'gate':
@@ -60,7 +71,8 @@ def audit(path):
     check(actual==expected and len(q8)==1 and q8 <= {0,1}, 'incomplete stages or mixed Q8')
     check(stats['down']['unequal']==capture['profile']['unequal'], 'down disagrees with HX47O')
     check(variants == {0} or (variants == {1} and q8 == {1}), 'invalid or mixed SiLU mode')
-    return dict(layers=layers, hvx_silu=variants.pop(), q8=q8.pop(), records=len(actual), stages=stats, first=first,
+    check(gate_modes == {0} or (gate_modes == {1} and q8 == {1}), 'invalid or mixed Gate mode')
+    return dict(gate_nr=gate_modes.pop(), paired=paired, layers=layers, hvx_silu=variants.pop(), q8=q8.pop(), records=len(actual), stages=stats, first=first,
                 profile=capture['profile'], exact=first is None)
 
 

@@ -31,7 +31,12 @@ class Oracle(unittest.TestCase):
                                          'stage=silu_probe unequal=1 rank=0 index=0',1))
             self.assertEqual(audit(p)['layers'][0]['silu_after_exact_gate'], 1)
             self.assertFalse(audit(p)['exact'])
-            for bad in [variant.replace('hvx_silu=1','hvx_silu=0',1),
+            paired = raw.replace('q8=1','q8=1 gate_nr=1 control=0 recovered=0 regressed=0')
+            fixed = paired.replace('control=0 recovered=0','control=2 recovered=2',1)
+            p.write_text(fixed)
+            self.assertEqual(audit(p)['paired'][0]['recovered'], 2)
+            for bad in [fixed.replace('recovered=2','recovered=1',1),
+                        paired.replace('gate_nr=1','gate_nr=0',1),variant.replace('hvx_silu=1','hvx_silu=0',1),
                         variant.replace('q8=1','q8=0'),raw.replace('HX47S','lost',1),raw.replace('q8=1','q8=0',1),
                         raw.replace('ulp=0','ulp=-1',1),raw[:-7]]:
                 p.write_text(bad)

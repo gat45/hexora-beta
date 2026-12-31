@@ -1,8 +1,22 @@
 R"hx45(
 // Q4_0 HTP 32x32, little-endian. One work item per output row.
 // The caller supplies three validated byte offsets relative to the record.
-inline float hx_dot(__global const uchar *w, uint k, uint row,
-                    __global const float *x) {
+#ifdef HX47_HVX_GATE
+#if !defined(HX47_Q8) || !defined(HX47_STAGES)
+#error paired gate requires staged Q8
+#endif
+// hvx-inverse.h:89. Round each product before subtraction. FP32 remains
+// an approximation of the final two QF32 refinements.
+inline float hx_gate_inverse(float scale) {
+#pragma OPENCL FP_CONTRACT OFF
+    if (scale<0x1p-100f) return 0.0f;
+    float r=as_float(0x7eeeebb3u-as_uint(scale));
+    for(int j=0;j<3;j++) r=r*(2.0f-r*scale);
+    return isfinite(r) ? r : 0.0f;
+}
+#endif
+inline float hx_dot_impl(__global const uchar *w, uint k, uint row,
+                    __global const float *x, int gate_nr) {
     float sum=0;
     for(uint t=0;t<k/32;t++){
         __global const uchar *p=w+576*((row/32)*(k/32)+t);
@@ -14,6 +28,12 @@ inline float hx_dot(__global const uchar *w, uint k, uint row,
         for(uint j=0;j<32;j++) peak=fmax(peak,fabs(x[32*t+j]));
         float scale=fmax(peak*(1.0f/127.0f),0x1p-100f);
         float inv=1.0f/scale;
+#ifdef HX47_HVX_GATE
+        if(gate_nr) {
+            if(peak*(1.0f/127.0f)<0x1p-100f) scale=0.0f;
+            inv=hx_gate_inverse(scale);
+        }
+#endif
         ushort bits;
         vstore_half_rte(scale,0,(__private half *)&bits);
         float da=vload_half(0,(const __private half *)&bits);
@@ -35,6 +55,9 @@ inline float hx_dot(__global const uchar *w, uint k, uint row,
 #endif
     }
     return sum;
+}
+inline float hx_dot(__global const uchar *w,uint k,uint row,__global const float *x) {
+    return hx_dot_impl(w,k,row,x,0);
 }
 __kernel void hx_gate(__global const uchar *w,__global const uchar *wu,uint gate,uint up,uint k,
                       __global const float *x,__global float *a) {
@@ -75,6 +98,13 @@ __kernel void hx_gate2(__global const uchar *w,uint gate,uint up,uint k,uint hid
     uint i=get_global_id(0), r=i%hidden, base=(i/hidden)?base1:base0;
     float g=hx_dot(w+base+gate,k,r,x);
     float u=hx_dot(w+base+up,k,r,x);
+#ifdef HX47_HVX_GATE
+    // Same pair, input, and weights for the division control.
+    a[i+8*hidden]=g;
+    a[i+10*hidden]=u;
+    g=hx_dot_impl(w+base+gate,k,r,x,1);
+    u=hx_dot_impl(w+base+up,k,r,x,1);
+#endif
 #ifdef HX47_HVX_SILU
     float sig=hx_sigmoid(g);
     // unary-ops.c probes SiLU separately. glu-ops.c multiplies gate by up first.
