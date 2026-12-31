@@ -22,6 +22,13 @@ inline bool is(const char *test) {
     const char *t = std::getenv("HEXORA_HX54_CASE");
     return path() && t && !std::strcmp(t,test);
 }
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wformat-security"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-security"
+#endif
 template<size_t N, class... A> inline void emit(const char (&fmt)[N],A... args) {
     if (!path()) return;
     if (FILE *f = std::fopen(path(),"a")) {
@@ -29,6 +36,11 @@ template<size_t N, class... A> inline void emit(const char (&fmt)[N],A... args) 
         std::fclose(f);
     }
 }
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 inline unsigned long long fingerprint(const void *p,size_t n) {
     auto b = static_cast<const unsigned char *>(p);
     unsigned long long v=14695981039346656037ULL;
