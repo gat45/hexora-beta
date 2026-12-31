@@ -267,6 +267,14 @@ rang d'expert → moteur et gain marginal.
 - Ne jamais publier 34 tok/s (P0 chaud) ni le débit HX54 instrumenté comme
   débit général.
 
+## 5bis. Prototype hors appareil
+
+Prototype Python parqué dans `tools/hx57/` : `scheduler.py` +
+`test_scheduler.py` (5 tests OK) — modèle de coût deux termes, calibration
+EMA par backend, garde thermique/mémoire, split dynamique avec hystérésis et
+dwell time, garde de marge (`reference_recompute`), somme déterministe des
+partiels. Non raccordé au moteur ; constantes à recalibrer sur CPH2747.
+
 ## 6. Gouvernance et prochaine action
 
 **REVISE** : compléter/valider ce rapport avec les acquis `memoirMd` avant
