@@ -1,117 +1,186 @@
-"""HX57 prototype: cost model, thermal/phase arbiter and expert split policy.
-
-Offline prototype only (not wired to the engine). Inspired by memoirMd
-governor/cost_model.py + state.py and ToRc predictive-moe-governor.md.
-Historical constants are examples to recalibrate on CPH2747.
-"""
+"""HX57 offline replay. Never dispatches work or changes device settings."""
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Sequence
+from itertools import product
+from math import isfinite
+from typing import Dict, Optional, Sequence
 
 MIN_MEM_KIB = 768 * 1024
+DEVICES = ("htp", "gpu", "cpu")
 
 
 class StopCampaign(RuntimeError):
-    """Thermal/memory guard: stop the current experiment."""
+    """No safe plan for this snapshot."""
+
+
+def number(x, *, positive=False):
+    if (type(x) not in (int, float) or not isfinite(x) or x < 0
+            or (positive and x == 0)):
+        raise ValueError(f"invalid measurement: {x!r}")
+    return x
+
+
+def count(x, limit=None):
+    if type(x) is not int or x < 0 or (limit is not None and x > limit):
+        raise ValueError(f"invalid count: {x!r}")
+    return x
+
+
+def check_ranks(ranks, expected):
+    if not 1 <= count(expected) <= 8:
+        raise ValueError("expected 1..8 ranks")
+    if sorted(count(r) for r in ranks) != list(range(expected)):
+        raise ValueError("missing, duplicate or invalid rank")
 
 
 @dataclass
 class HardwareState:
-    thermal_status: int = 0          # PowerManager.THERMAL_STATUS_*
+    thermal_status: int = 0
     peak_temp_c: float = 45.0
     prime_cores: int = 2
     performance_cores: int = 6
     prime_freq_mhz: float = 3000.0
     perf_freq_mhz: float = 2500.0
     gpu_available: bool = True
-    gpu_busy: float = 0.0            # 0..1
-    htp_busy: float = 0.0            # 0..1
+    gpu_busy: float = 0.0
+    htp_busy: float = 0.0
     ddr_gbs: float = 32.0
     ufs_latency_ms: float = 1.0
     mem_available_kib: int = 8_000_000
+    htp_available: bool = True
+    ufs_gbs: Optional[float] = None
+    io_ready_ms: float = 0.0
+    queue_ms: Dict[str, float] = field(default_factory=dict)
+    sync_ms: Dict[str, float] = field(default_factory=dict)
+    reduction_ms: float = 0.0
+    cpu_reference_mhz: Optional[float] = None
+    # Optional frequency scaling only for compute calibrated at a reference clock.
+    gpu_freq_mhz: Optional[float] = None
+    gpu_reference_mhz: Optional[float] = None
+    htp_freq_mhz: Optional[float] = None
+    htp_reference_mhz: Optional[float] = None
+    # Physical cache snapshot. Each chunk backs slots in ONE layer.
+    chunk_budget: Optional[int] = None
+    chunks_by_layer: Dict[int, int] = field(default_factory=dict)
+    slots_per_chunk: int = 40
 
-    def guard(self) -> None:
-        if self.thermal_status >= 3:
-            raise StopCampaign(f"thermal_status={self.thermal_status}")
-        if self.mem_available_kib < MIN_MEM_KIB:
-            raise StopCampaign(f"MemAvailable={self.mem_available_kib} KiB")
+    def guard(self):
+        if any(type(x) is not bool for x in (self.htp_available, self.gpu_available)):
+            raise ValueError("invalid backend availability")
+        if count(self.thermal_status) >= 3 or count(self.mem_available_kib) < MIN_MEM_KIB:
+            raise StopCampaign("thermal or memory limit")
+        count(self.prime_cores, 2)
+        count(self.performance_cores, 6)
+        for x in (self.peak_temp_c, self.prime_freq_mhz, self.perf_freq_mhz,
+                  self.ufs_latency_ms, self.io_ready_ms, self.reduction_ms):
+            number(x)
+        for busy in (self.gpu_busy, self.htp_busy):
+            if number(busy) > 1:
+                raise ValueError("busy outside [0,1]")
+        number(self.ddr_gbs, positive=True)
+        for x in (self.ufs_gbs, self.cpu_reference_mhz):
+            if x is not None:
+                number(x, positive=True)
+        for freq, ref in ((self.gpu_freq_mhz, self.gpu_reference_mhz),
+                          (self.htp_freq_mhz, self.htp_reference_mhz)):
+            if freq is not None:
+                number(freq, positive=True)
+            if ref is not None:
+                number(ref, positive=True)
+                number(freq, positive=True)
+        for times in (self.queue_ms, self.sync_ms):
+            for d, t in times.items():
+                if d not in DEVICES:
+                    raise ValueError(d)
+                number(t)
+        if not count(self.slots_per_chunk):
+            raise ValueError("empty chunk")
+        for layer, chunks in self.chunks_by_layer.items():
+            count(layer, 39)
+            count(chunks)
+        if self.chunk_budget is not None:
+            if sum(self.chunks_by_layer.values()) > count(self.chunk_budget):
+                raise StopCampaign("physical cache budget exceeded")
 
-    def allowed_cpu_cores(self) -> int:
+    def allowed_cpu_cores(self):
         self.guard()
-        if self.thermal_status >= 2:
-            return 1
-        return max(1, self.prime_cores)
+        if not self.prime_freq_mhz:
+            return 0
+        return min(self.prime_cores, 1) if self.thermal_status >= 2 else self.prime_cores
 
-    def gpu_allowed(self) -> bool:
+    def gpu_allowed(self):
         self.guard()
         return self.gpu_available and self.thermal_status < 2 and self.gpu_busy < 0.90
 
 
 @dataclass
 class BackendCalibration:
-    bw_gbs: float = 32.4
-    c_par_op_s: float = 204e-6
-    ops_per_token: float = 730.0
+    bw_gbs: Optional[float] = None
+    c_par_op_s: Optional[float] = None
+    ops_per_token: Optional[float] = None
     samples: int = 0
     driver: Optional[str] = None
     thermal: Optional[str] = None
+    profile: Optional[str] = None
+    independent_bw: bool = False
 
 
 class CostModel:
-    """Two-term model: tps = 1 / (bytes/bw_eff + n_ops*c_par_op).
-
-    Calibration is isolated per backend and reset when driver/thermal context
-    changes (memoirMd governor/cost_model.py). Values must be recalibrated on
-    CPH2747 before any prediction is trusted.
-    """
-
+    """Independent bandwidth and residual operation cost per backend/context."""
     ALPHA = 0.35
 
-    def __init__(self) -> None:
-        self.backends: Dict[str, BackendCalibration] = {}
+    def __init__(self):
+        self.backends = {}
 
-    def state(self, backend: str) -> BackendCalibration:
-        if backend not in self.backends:
-            self.backends[backend] = BackendCalibration()
-        return self.backends[backend]
+    def state(self, backend):
+        return self.backends.setdefault(backend, BackendCalibration())
 
-    def calibrate(self, backend: str, measured_tps: float, weight_gb: float,
-                  driver: Optional[str] = None, thermal: Optional[str] = None,
-                  n_ops: Optional[float] = None) -> BackendCalibration:
-        if measured_tps <= 0 or weight_gb <= 0:
-            raise ValueError("measured_tps and weight_gb must be > 0")
+    def calibrate(self, backend, measured_tps, weight_gb, driver=None, thermal=None,
+                  n_ops=None, *, profile=None, traffic_gb=None, measured_bw=None):
+        # Without a separate bandwidth observation only effective throughput
+        # is identifiable. Do not assign the whole latency to both terms.
+        seconds = 1 / number(measured_tps, positive=True)
+        number(weight_gb)
+        traffic = weight_gb if traffic_gb is None else number(traffic_gb)
+        prev = self.state(backend)
+        if (driver, thermal, profile) != (prev.driver, prev.thermal, prev.profile):
+            prev = BackendCalibration()
+
+        def ema(old, new):
+            number(new)
+            return new if old is None else old + self.ALPHA * (new - old)
+
+        bw, cost = prev.bw_gbs, prev.c_par_op_s
+        independent = prev.independent_bw or measured_bw is not None
+        if measured_bw is not None:
+            bw = ema(bw if prev.independent_bw else None, number(measured_bw, positive=True))
+        if n_ops is not None:
+            number(n_ops, positive=True)
+        if not independent or (n_ops is None and measured_bw is None):
+            independent = False
+            bw = ema(bw, number(traffic / seconds, positive=True))
+            cost = None
+        elif n_ops is not None:
+            residual = seconds - traffic / (measured_bw or bw)
+            if residual < -1e-12:
+                raise ValueError("traffic exceeds measured time budget")
+            cost = ema(cost, max(0.0, residual) / n_ops)
+        result = BackendCalibration(bw, cost, n_ops, prev.samples + 1,
+                                    driver, thermal, profile, independent)
+        self.backends[backend] = result
+        return result
+
+    def predict_tps(self, backend, weight_gb, kv_gb_per_token=0.0, ctx_tokens=4096,
+                    n_ops=None, *, traffic_gb=None):
         st = self.state(backend)
-        if ((driver is not None and st.driver is not None and driver != st.driver) or
-                (thermal is not None and st.thermal is not None and thermal != st.thermal)):
-            st.samples = 0
-            st.bw_gbs = BackendCalibration.bw_gbs
-            st.c_par_op_s = BackendCalibration.c_par_op_s
-        a = 1.0 if st.samples == 0 else self.ALPHA
-        implied_bw = measured_tps * weight_gb
-        st.bw_gbs = round((1 - a) * st.bw_gbs + a * implied_bw, 3)
-        if n_ops and n_ops > 0:
-            t_total = 1.0 / measured_tps
-            c_new = max(0.0, t_total / n_ops)
-            st.c_par_op_s = round((1 - a) * st.c_par_op_s + a * c_new, 12)
-            st.ops_per_token = float(n_ops)
-        st.samples += 1
-        if driver is not None:
-            st.driver = driver
-        if thermal is not None:
-            st.thermal = thermal
-        return st
-
-    def predict_tps(self, backend: str, weight_gb: float,
-                    kv_gb_per_token: float = 0.0, ctx_tokens: int = 4096,
-                    n_ops: Optional[float] = None) -> float:
-        st = self.state(backend)
-        if not st.bw_gbs or st.bw_gbs <= 0:
-            return 0.0
-        if n_ops is None:
-            total_gb = weight_gb + kv_gb_per_token * ctx_tokens
-            t = total_gb / st.bw_gbs if total_gb > 0 else 0.0
-        else:
-            t = (kv_gb_per_token * ctx_tokens / st.bw_gbs) + n_ops * st.c_par_op_s
-        return round(1.0 / t, 3) if t > 0 else 0.0
+        number(weight_gb)
+        total = weight_gb if traffic_gb is None else number(traffic_gb)
+        total += number(kv_gb_per_token) * count(ctx_tokens)
+        if not st.bw_gbs:
+            raise ValueError("uncalibrated backend")
+        t = total / st.bw_gbs
+        if n_ops is not None:
+            t += number(n_ops) * (st.c_par_op_s or 0.0)
+        return 1 / number(t, positive=True)
 
 
 @dataclass
@@ -121,106 +190,171 @@ class ExpertCost:
     compute_ms: Dict[str, float] = field(default_factory=dict)
     hot_on: Sequence[str] = ()
     transfer_ms: Dict[str, float] = field(default_factory=dict)
-
-    def time_ms(self, device: str, hw: HardwareState, model: CostModel) -> float:
-        cal = model.state(device)
-        read_ms = 0.0
-        if device not in self.hot_on:
-            gb = self.bytes / 1e9
-            bw = max(1.0, hw.ddr_gbs if device == "cpu" else cal.bw_gbs)
-            read_ms = gb / bw * 1000.0 + hw.ufs_latency_ms
-        transfer = self.transfer_ms.get(device, 0.0) if device in ("gpu", "cpu") else 0.0
-        compute = self.compute_ms.get(device, float("inf"))
-        wait = 0.0
-        if device == "htp":
-            wait = hw.htp_busy * 5.0
-        elif device == "gpu":
-            wait = hw.gpu_busy * 5.0
-        sync = 0.5 if device != "htp" else 0.0
-        return read_ms + transfer + compute + wait + sync
+    # None infers RAM residency from an existing mapping on ANY device.
+    resident: Optional[bool] = None
+    slot: Optional[int] = None
+    read_ms: Optional[float] = None
+    expert_id: Optional[int] = None
+    # Optional measured DDR traffic (including any staging) per backend.
+    ddr_bytes: Dict[str, int] = field(default_factory=dict)
+    # Optional fallback for kernels with a calibrated per-operation profile.
+    ops: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
 class Assignment:
-    devices: Dict[int, str]          # rank -> device
+    devices: Dict[int, str]
     estimated_ms: float
     changed: bool
+    read_bytes: int
+    io_ms: float
+    finish_ms: Dict[str, float]
+    ddr_floor_ms: float
 
 
 class Scheduler:
-    """Dynamic disjoint expert split with hysteresis/dwell time."""
+    """Enumerate disjoint assignments, with rank-order dispatch in each queue."""
 
-    def __init__(self, model: Optional[CostModel] = None,
-                 hysteresis: float = 0.04, min_dwell: int = 2,
-                 margin_tau: float = 0.05) -> None:
+    def __init__(self, model=None, hysteresis=0.04, min_dwell=2,
+                 margin_tau=None, *, expected_ranks=8):
         self.model = model or CostModel()
-        self.hysteresis = hysteresis
-        self.min_dwell = min_dwell
-        self.margin_tau = margin_tau
-        self.previous: Dict[int, str] = {}
-        self.dwell = 0
+        self.hysteresis = number(hysteresis)
+        if self.hysteresis >= 1:
+            raise ValueError("hysteresis must be below one")
+        self.min_dwell = count(min_dwell)
+        self.margin_tau = None if margin_tau is None else number(margin_tau)
+        check_ranks(range(count(expected_ranks, 8)), expected_ranks)
+        self.expected_ranks = expected_ranks
+        self._history = {}
+
+    def _prepare(self, experts, hw, layer, cores):
+        devices = {"htp": hw.htp_available, "gpu": hw.gpu_allowed(), "cpu": cores > 0}
+        clocks = {"cpu": (hw.cpu_reference_mhz, hw.prime_freq_mhz),
+                  "htp": (hw.htp_reference_mhz, hw.htp_freq_mhz),
+                  "gpu": (hw.gpu_reference_mhz, hw.gpu_freq_mhz)}
+        io = hw.io_ready_ms
+        reads = 0
+        jobs = []
+        slots, ids = set(), set()
+        for ex in experts:
+            count(ex.bytes)
+            if ex.expert_id is not None:
+                if count(ex.expert_id) in ids:
+                    raise ValueError("duplicate expert")
+                ids.add(ex.expert_id)
+            if ex.slot is not None:
+                capacity = hw.chunks_by_layer.get(layer, 0) * hw.slots_per_chunk
+                if count(ex.slot) >= capacity or ex.slot in slots:
+                    raise ValueError("duplicate or unbacked physical slot")
+                slots.add(ex.slot)
+            resident = bool(ex.hot_on) or ex.slot is not None
+            if ex.resident is not None and type(ex.resident) is not bool:
+                raise ValueError("invalid residency")
+            if ex.resident is False and resident:
+                raise ValueError("conflicting residency")
+            if not set(ex.hot_on) <= set(DEVICES):
+                raise ValueError("unknown device")
+            ready = 0.0
+            if not (resident or ex.resident):
+                if ex.read_ms is None:
+                    if hw.ufs_gbs is None:
+                        raise ValueError("cold expert needs read_ms or UFS bandwidth")
+                    duration = hw.ufs_latency_ms + ex.bytes / (hw.ufs_gbs * 1e6)
+                else:
+                    duration = number(ex.read_ms)
+                reads += ex.bytes
+                io += duration
+                ready = io
+            choices = []
+            for d in DEVICES:
+                if not devices[d]:
+                    continue
+                traffic = count(ex.ddr_bytes.get(d, ex.bytes))
+                if d in ex.compute_ms:
+                    compute = number(ex.compute_ms[d])
+                    reference, actual = clocks[d]
+                    if reference is not None:
+                        compute *= reference / actual
+                elif d in ex.ops and self.model.state(d).c_par_op_s is not None:
+                    if not count(ex.ops[d]):
+                        raise ValueError("empty operation count")
+                    compute = 1000 / self.model.predict_tps(d, traffic / 1e9, n_ops=ex.ops[d])
+                else:
+                    continue
+                transfer = number(ex.transfer_ms.get(d, 0.0))
+                choices.append((d, ready, number(compute + transfer), traffic))
+            if not choices:
+                raise StopCampaign(f"rank {ex.rank} has no eligible backend")
+            jobs.append(choices)
+        return jobs, reads, io - hw.io_ready_ms
 
     @staticmethod
-    def costs_for(expert: ExpertCost, hw: HardwareState, model: CostModel,
-                  allowed_cpu: int) -> Dict[str, float]:
-        devs = ["htp"]
-        if hw.gpu_allowed():
-            devs.append("gpu")
-        if allowed_cpu > 0:
-            devs.append("cpu")
-        return {d: expert.time_ms(d, hw, model) for d in devs}
+    def _timeline(plan, hw, cores):
+        end = {}
+        lanes = [hw.queue_ms.get("cpu", 0.0)] * cores
+        traffic = 0
+        for d, ready, work, size in plan:
+            traffic += size
+            if d == "cpu":
+                lane = lanes.index(min(lanes))
+                lanes[lane] = max(lanes[lane], ready) + work
+                end[d] = max(lanes)
+            else:
+                start = end.get(d, hw.queue_ms.get(d, 0.0))
+                end[d] = max(start, ready) + work
+        finish = {d: t + hw.sync_ms.get(d, 0.0) for d, t in end.items()}
+        floor = traffic / (hw.ddr_gbs * 1e6)
+        elapsed = max(max(finish.values()), floor) + hw.reduction_ms
+        return number(elapsed), finish, floor
 
-    def assign(self, experts: Sequence[ExpertCost], hw: HardwareState,
-               force: bool = False) -> Assignment:
-        hw.guard()
-        allowed_cpu = hw.allowed_cpu_cores()
-        ranked: List[tuple] = []
-        chosen: Dict[int, str] = {}
-        for ex in experts:
-            costs = self.costs_for(ex, hw, self.model, allowed_cpu)
-            dev = min(costs, key=lambda d: (costs[d], {"htp": 0, "gpu": 1, "cpu": 2}[d]))
-            chosen[ex.rank] = dev
-            ranked.append(costs[dev])
+    def assign(self, experts, hw, force=False, *, layer=0, phase="decode", profile=""):
+        count(layer, 39)
+        cores = hw.allowed_cpu_cores()
+        experts = sorted(experts, key=lambda e: e.rank)
+        check_ranks((e.rank for e in experts), self.expected_ranks)
+        jobs, reads, io = self._prepare(experts, hw, layer, cores)
+        key = (layer, phase, profile)
+        previous, dwell = self._history.get(key, (None, 0))
+        best = old = None
+        for plan in product(*jobs):
+            devices = tuple(job[0] for job in plan)
+            elapsed, finish, floor = self._timeline(plan, hw, cores)
+            candidate = (elapsed, devices, finish, floor)
+            if devices == previous:
+                old = candidate
+            # product preserves HTP / GPU / CPU tie preference.
+            if best is None or elapsed < best[0]:
+                best = candidate
+        # An unavailable device or missing kernel invalidates the old plan
+        # before hysteresis. Force overrides both dwell and improvement gates.
+        if old is not None and not force and hw.thermal_status < 2:
+            if dwell < self.min_dwell or best[0] >= old[0] * (1 - self.hysteresis):
+                best = old
+        elapsed, devices, finish, floor = best
+        changed = devices != previous
+        self._history[key] = (devices, 0 if changed else dwell + 1)
+        return Assignment(dict(enumerate(devices)), elapsed, changed, reads, io, finish, floor)
 
-        def total(sel: Dict[int, str]) -> float:
-            t = 0.0
-            for ex in experts:
-                c = self.costs_for(ex, hw, self.model, allowed_cpu)
-                t += c.get(sel.get(ex.rank, "htp"), float("inf"))
-            return t
-
-        new_total = total(chosen)
-        old_total = total(self.previous) if self.previous else float("inf")
-        changed = chosen != self.previous
-        emergency = hw.thermal_status >= 2
-        keep_old = (bool(self.previous) and not force and not emergency and
-                    self.dwell < self.min_dwell)
-        improve = new_total < old_total * (1.0 - self.hysteresis)
-        if keep_old or (self.previous and not emergency and not improve):
-            chosen, new_total, changed = dict(self.previous), old_total, False
-        if changed:
-            self.previous = dict(chosen)
-            self.dwell = 0
-        else:
-            self.dwell += 1
-        return Assignment(devices=chosen, estimated_ms=round(new_total, 3),
-                          changed=changed)
-
-    def margin_decision(self, margin: float) -> str:
-        """Below noise floor, recompute authoritative reference (never guess)."""
-        return "reference_recompute" if margin < self.margin_tau else "accept"
+    def margin_decision(self, margin):
+        if (self.margin_tau is None or type(margin) not in (int, float) or not isfinite(margin)
+                or margin <= self.margin_tau):
+            return "reference_recompute"
+        return "accept"
 
 
-def combine_partials(partials: Sequence[tuple]) -> List[float]:
-    """Deterministic fixed-order sum of (rank, values) expert partial outputs."""
+def combine_partials(partials, *, expected_ranks=8):
+    """Reduce already weighted outputs, strictly in target rank order."""
     ordered = sorted(partials, key=lambda p: p[0])
-    if not ordered:
-        return []
+    check_ranks((rank for rank, _ in ordered), expected_ranks)
     width = len(ordered[0][1])
+    if not width:
+        raise ValueError("empty partial")
     out = [0.0] * width
-    for _, vals in ordered:
-        if len(vals) != width:
+    for _, values in ordered:
+        if len(values) != width:
             raise ValueError("partial width mismatch")
-        for i, v in enumerate(vals):
+        for i, v in enumerate(values):
             out[i] += v
+            if not isfinite(out[i]):
+                raise ValueError("nonfinite partial or sum")
     return out
