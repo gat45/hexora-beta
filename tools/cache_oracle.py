@@ -829,6 +829,19 @@ def cmd_capture(args):
         return subprocess.run(adb + cmd, input=data, capture_output=True, timeout=timeout, check=check).stdout
     def app(cmd, data=None):
         return run(['shell', '-T', 'run-as ' + PKG + ' sh -c ' + shlex.quote(cmd)], data=data)
+    def retry(fn, *a, **k):
+        last = None
+        for attempt in range(5):
+            try:
+                return fn(*a, **k)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as e:
+                last = e
+                time.sleep(0.25 * (attempt + 1))
+        raise last
+    def app_read(cmd):
+        return retry(app, cmd)
+    def run_read(cmd, **k):
+        return retry(run, cmd, **k)
     def stop():
         run(['shell', 'am', 'force-stop', PKG])
     profile = getattr(args, 'profile', None) or (case.lower() if case else 'c0')
@@ -876,7 +889,7 @@ def cmd_capture(args):
             raise RuntimeError('unexpected config status ' + status)
         saved.append((rel, status))
         app(f'set -Ce; umask 077; cat > {rel}', data)
-        got = app('cat ' + rel)
+        got = app_read('cat ' + rel)
         if got.replace(b'\r\n', b'\n') != data.replace(b'\r\n', b'\n'):
             raise RuntimeError('config content mismatch for ' + rel + ': ' + repr(got[:200]))
         return status
@@ -916,7 +929,7 @@ def cmd_capture(args):
                 return value
 
             def send_prompt(pi, prev_route, prev_log, prev_pager):
-                actual_env = app('cat ' + ENV)
+                actual_env = app_read('cat ' + ENV)
                 (out / 'debug_env_actual.txt').write_bytes(actual_env)
                 if hx54 is not None:
                     # Drop the one-token warmup trace emitted before the measured request
@@ -926,10 +939,10 @@ def cmd_capture(args):
                     process = pid()
                     def logs():
                         require(pid() == process, 'qwen restarted')
-                        return run(['logcat', '-d', '--pid='+process, '-T', start_time,
+                        return run_read(['logcat', '-d', '--pid='+process, '-T', start_time,
                                     '-v', 'threadtime']).decode('utf-8', 'replace')
                     startup = logs()
-                key = app('cat files/backend/qwen_api.key').decode().strip().splitlines()[-1].strip()
+                key = app_read('cat files/backend/qwen_api.key').decode().strip().splitlines()[-1].strip()
                 body = dict(prompt=PROMPTS[pi], n_predict=args.n_predict, temperature=0, seed=42,
                             stream=False, return_tokens=True, cache_prompt=False)
                 req = urllib.request.Request(server + '/completion', data=json.dumps(body).encode(),
@@ -937,9 +950,9 @@ def cmd_capture(args):
                 raw = urllib.request.urlopen(req, timeout=300).read()
                 resp = json.loads(raw.decode('utf-8', 'replace'))
                 time.sleep(0.5)
-                route_full = app('cat ' + route_rel)
-                log_full = app('cat ' + log_rel)
-                pager_full = app('cat ' + pager_rel)
+                route_full = app_read('cat ' + route_rel)
+                log_full = app_read('cat ' + log_rel)
+                pager_full = app_read('cat ' + pager_rel)
                 route = route_full[prev_route:]
                 hxlog = log_full[prev_log:]
                 pager = pager_full[prev_pager:]
@@ -951,10 +964,10 @@ def cmd_capture(args):
                 base.with_suffix('.pagerlog').write_bytes(pager)
                 if hx52_table is not None:
                     # Normalize adb shell LF->CRLF translation; T4 mapped sink must stay exactly 512 KiB.
-                    raw_hx52 = app('cat ' + hx52_rel).replace(b'\r\n', b'\n')
+                    raw_hx52 = app_read('cat ' + hx52_rel).replace(b'\r\n', b'\n')
                     (out/'hx52.trace').write_bytes(raw_hx52)
                 if hx54 is not None:
-                    (out/'hx54.trace').write_bytes(app('cat '+hx54_rel))
+                    (out/'hx54.trace').write_bytes(app_read('cat ' + hx54_rel))
                 tokens = resp.get('tokens', [])
                 t = resp.get('timings', {})
                 if not verified['done'] and not case:
