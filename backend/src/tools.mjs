@@ -619,6 +619,46 @@ export class ToolRegistry {
     return list.map((t) => ({ id: t.id, type: t.type, title: String(t.title || '').slice(0, 120), url: String(t.url || '').slice(0, 300) }));
   }
 
+  async cdpEval(expression, { timeoutMs = 8000 } = {}) {
+    const p = this.policy();
+    if (!p.cdpEnabled) throw new Error('CDP Chrome desactive (opt-in dans Connecteurs)');
+    const expr = String(expression || '').trim();
+    if (!expr) throw new Error('expression JS requise');
+    const list = await this.cdpJson('/json/list');
+    const tab = (Array.isArray(list) ? list : []).find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (!tab) throw new Error('Aucun onglet Chrome debuggable (page) avec webSocketDebuggerUrl');
+    const WS = globalThis.WebSocket;
+    if (typeof WS !== 'function') throw new Error('WebSocket indisponible dans ce runtime Node (CDP eval requiert WebSocket)');
+    return await new Promise((resolve, reject) => {
+      let done = false;
+      const ws = new WS(tab.webSocketDebuggerUrl);
+      const timer = setTimeout(() => finish(new Error('CDP eval timeout')), Math.max(1000, Math.min(15000, timeoutMs)));
+      const finish = (err, val) => {
+        if (done) return; done = true; clearTimeout(timer);
+        try { ws.close(); } catch { /* ignore */ }
+        err ? reject(err) : resolve(val);
+      };
+      ws.addEventListener('open', () => {
+        try {
+          ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } }));
+        } catch (e) { finish(e); }
+      });
+      ws.addEventListener('message', (ev) => {
+        try {
+          const raw = typeof ev.data === 'string' ? ev.data : String(ev.data);
+          const d = JSON.parse(raw);
+          if (d.id !== 1) return;
+          if (d.error) return finish(new Error(`CDP : ${d.error.message || JSON.stringify(d.error)}`));
+          const r = d.result || {};
+          if (r.exceptionDetails) return finish(new Error(`JS exception : ${r.exceptionDetails.text || ''} ${r.exceptionDetails.exception?.description || ''}`.trim()));
+          finish(null, r.result?.value);
+        } catch (e) { finish(e); }
+      });
+      ws.addEventListener('error', () => finish(new Error('CDP WebSocket erreur')));
+      ws.addEventListener('close', () => { if (!done) finish(new Error('CDP WebSocket ferme avant reponse')); });
+    });
+  }
+
   async cdpOpen(url) {
     const u = String(url || '').trim();
     if (!/^https?:\/\//i.test(u)) throw new Error('URL http(s) requise');
@@ -1678,6 +1718,17 @@ export class ToolRegistry {
       execute: async ({ url }) => JSON.stringify(await this.cdpOpen(url)),
     });
     this.register({
+      id: 'chrome_cdp_eval',
+      description: 'Execute une expression JavaScript dans l onglet Chrome actif via CDP Runtime.evaluate (DOM, clics, lecture page). Necessite CDP opt-in + WebSocket. Confirmation requise.',
+      kind: 'web', actionClass: 'act_consequential', confirm: true,
+      params: { expression: { type: 'string', required: true, description: 'Expression JS (ex: document.title)' } },
+      available: cdpAvail,
+      execute: async ({ expression }) => {
+        const v = await this.cdpEval(expression);
+        return JSON.stringify({ ok: true, value: v === undefined ? null : v });
+      },
+    });
+    this.register({
       id: 'avc_audit',
       description: 'Audit SELinux en lecture seule : etat Enforcing/Permissive + dernieres refus AVC (dmesg | grep avc). Primitive fixe, sans shell libre.',
       kind: 'forensics', actionClass: 'read', confirm: false,
@@ -2719,6 +2770,7 @@ const TOOL_KEYWORDS = {
   cli_run: ['cli', 'argv', 'commande', 'terminal', 'getprop', 'dumpsys', 'logcat', 'shell borne'],
   chrome_cdp_tabs: ['cdp', 'chrome', 'onglets', 'navigateur', 'debug'],
   chrome_cdp_open: ['cdp', 'chrome', 'ouvre', 'url', 'onglet', 'navigateur'],
+  chrome_cdp_eval: ['cdp', 'chrome', 'javascript', 'dom', 'eval', 'page', 'navigateur'],
   avc_audit: ['selinux', 'avc', 'denied', 'audit', 'enforcing'],
   engine_restart: ['moteur', 'qwen', 'redemarre', 'restart', 'self-care'],
   root_status: ['root', 'su', 'magisk', 'rooter'],

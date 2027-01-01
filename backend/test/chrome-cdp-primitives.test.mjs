@@ -40,7 +40,7 @@ test('CDP Chrome opt-in + audit AVC + engine_restart enregistre', async () => {
     const u = new URL(req.url, 'http://x');
     if (u.pathname === '/json/list') {
       res.setHeader('Content-Type', 'application/json');
-      return res.end(JSON.stringify([{ id: 't1', type: 'page', title: 'Exemple', url: 'https://example.com' }]));
+      return res.end(JSON.stringify([{ id: 't1', type: 'page', title: 'Exemple', url: 'https://example.com', webSocketDebuggerUrl: 'ws://mock/t1' }]));
     }
     if (u.pathname === '/json/new') {
       newCalls++;
@@ -82,5 +82,22 @@ test('CDP Chrome opt-in + audit AVC + engine_restart enregistre', async () => {
     const rows = await h.tools.list();
     assert.equal(rows.find((r) => r.id === 'engine_restart').confirm, true);
     assert.equal(rows.find((r) => r.id === 'chrome_cdp_tabs').actionClass, 'read');
+    // CDP eval via WebSocket mocke (Runtime.evaluate)
+    const prevWS = globalThis.WebSocket;
+    try {
+      globalThis.WebSocket = class FakeWS {
+        constructor(url) { this.url = url; this.listeners = {}; queueMicrotask(() => this.emit('open', {})); }
+        addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+        emit(type, ev) { for (const fn of (this.listeners[type] || [])) fn(ev); }
+        send(raw) {
+          const m = JSON.parse(raw);
+          queueMicrotask(() => this.emit('message', { data: JSON.stringify({ id: m.id, result: { result: { value: `eval:${m.method}:${m.params.expression}` } } }) }));
+        }
+        close() {}
+      };
+      const evalRes = await h.tools.execute('chrome_cdp_eval', { expression: 'document.title' });
+      assert.equal(evalRes.ok, true);
+      assert.match(evalRes.text, /Runtime\.evaluate:document\.title/);
+    } finally { globalThis.WebSocket = prevWS; }
   } finally { h.server.close(); cdp.close(); }
 });

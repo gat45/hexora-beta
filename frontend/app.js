@@ -53,6 +53,7 @@ const state = {
   skills: [],
   activeSkillIds: [],
   connectors: [],
+  editingSkillId: null,
 };
 
 // ---------- utilitaires ----------
@@ -2164,7 +2165,22 @@ function renderAgentsLists() {
           <div class="meta">${escapeHtml((s.systemAddendum || s.instructions || '').slice(0, 160))}</div>
         </div>
         <button class="btn ghost sm" data-use title="Activer ce skill dans le chat">Utiliser</button>
+        <button class="btn ghost sm" data-edit title="Modifier">✎</button>
         <button class="btn ghost sm" data-del title="Supprimer">✕</button>`;
+      card.querySelector('[data-edit]').onclick = () => {
+        state.editingSkillId = s.id;
+        $('#skill-name').value = s.name || '';
+        $('#skill-desc').value = s.description || '';
+        $('#skill-when').value = s.whenToUse || '';
+        $('#skill-instructions').value = s.systemAddendum || s.instructions || '';
+        $('#skill-tools').value = (s.allowedTools || []).join(', ');
+        $('#skill-connectors').value = (s.connectors || []).join(', ');
+        $('#skill-steps').value = s.policy?.maxSteps || '';
+        $('#skill-mode').value = s.policy?.mode || '';
+        const submit = $('#skill-form button[type="submit"]');
+        if (submit) submit.textContent = 'Mettre à jour';
+        $('#skill-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
       card.querySelector('[data-use]').onclick = async () => {
         try {
           const next = [...new Set([...(state.activeSkillIds || []), s.id])];
@@ -2241,7 +2257,7 @@ function initAgentsUI() {
       const mode = ($('#skill-mode')?.value || '').trim();
       const connectors = ($('#skill-connectors')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
       const allowedTools = ($('#skill-tools')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
-      await api('/api/skills', { method: 'POST', body: JSON.stringify({
+      const body = {
         name,
         description: ($('#skill-desc')?.value || '').trim(),
         whenToUse: ($('#skill-when')?.value || '').trim(),
@@ -2250,7 +2266,15 @@ function initAgentsUI() {
         allowedTools,
         connectors,
         policy: { maxSteps: Number.isFinite(steps) && steps > 0 ? steps : null, mode: mode || null, confirm: 'inherit' },
-      }) });
+      };
+      if (state.editingSkillId) {
+        await api(`/api/skills/${encodeURIComponent(state.editingSkillId)}`, { method: 'PATCH', body: JSON.stringify(body) });
+        state.editingSkillId = null;
+      } else {
+        await api('/api/skills', { method: 'POST', body: JSON.stringify(body) });
+      }
+      const submit = skillForm.querySelector('button[type="submit"]');
+      if (submit) submit.textContent = 'Créer la compétence';
       skillForm.reset();
       await loadAgents();
     } catch (e) { alert(e.message); }
