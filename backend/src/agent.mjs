@@ -573,10 +573,15 @@ export class Agent {
   recordProcedure(session) {
     try {
       const task = this.ensureTask(session);
-      // Une macro ne rejoue que les actions non sensibles (jamais de contournement de confirmation).
-      const okSteps = (task.steps || []).filter((s) => s && s.ok && s.status === 'done' && !this.tools.get(s.toolId)?.confirm);
+      // Macro = trace rejouable ; les etapes sensibles sont marquees et exigent une
+      // confirmation assistee au moment du rejeu (jamais de contournement silencieux).
+      const okSteps = (task.steps || []).filter((s) => s && s.ok && s.status === 'done');
       if (okSteps.length < 2) return;
-      const seq = okSteps.map((s) => ({ toolId: s.toolId, args: s.args || {} }));
+      const seq = okSteps.map((s) => {
+        const tool = this.tools.get(s.toolId);
+        const sensitive = Boolean(tool && (tool.confirm || toolActionClass(tool) === 'act_consequential'));
+        return { toolId: s.toolId, args: s.args || {}, ...(sensitive ? { sensitive: true } : {}) };
+      });
       const sig = stableStringify(seq.map((s) => s.toolId));
       const procedures = Array.isArray(this.store.read('procedures', [])) ? this.store.read('procedures', []) : [];
       const existing = procedures.find((p) => p && p.signature === sig);
@@ -941,7 +946,16 @@ export class Agent {
       const call = calls[i++];
       const tool = this.tools.get(call.toolId);
       emit({ type: 'tool_start', id: call.id, toolId: call.toolId, args: call.args });
-      if (tool?.confirm) {
+      const pkgGate = await this.tools.checkPackageAction?.(call, { consume: false }).catch(() => ({})) || {};
+      if (pkgGate.blocked) {
+        const msg = pkgGate.blocked;
+        session.messages.push({ role: 'tool', tool_call_id: call.id, content: `ERREUR: ${msg}` });
+        this.save(session);
+        emit({ type: 'tool_end', id: call.id, toolId: call.toolId, ok: false, text: msg, durationMs: 0 });
+        anyFailed = true;
+        continue;
+      }
+      if (tool?.confirm || pkgGate.requiresConfirm) {
         const task = this.ensureTask(session);
         const key = this.actionKey(call);
         let step = this.taskStep(session, call);
@@ -982,6 +996,8 @@ export class Agent {
           actionClass: confTool ? toolActionClass(confTool) : 'act_reversible',
           skills: confCtx.skills.map((s) => s.name),
           mcpServerName: confTool?.mcpServerName || '',
+          packageName: pkgGate.pkg || '',
+          policyConfirm: !tool?.confirm && Boolean(pkgGate.requiresConfirm),
           expiresAt: session.pending.expiresAt,
           taskId: task.id,
           revision: task.revision,
@@ -1007,6 +1023,19 @@ export class Agent {
   async runProcedure(procedureId, emit, opts = {}) {
     const proc = (this.store.read('procedures', []) || []).find((p) => p && p.id === procedureId);
     if (!proc) { emit({ type: 'error', message: 'Macro introuvable.' }); return null; }
+    const sensitiveSteps = [];
+    for (let i = 0; i < (proc.steps || []).length; i++) {
+      const st = proc.steps[i] || {};
+      const tool = this.tools.get(st.toolId);
+      if (!tool) { emit({ type: 'error', message: `Macro invalide : etape ${i + 1} (${st.toolId}) absente du registre.` }); return { ok: false }; }
+      if (st.sensitive || tool.confirm || toolActionClass(tool) === 'act_consequential') {
+        sensitiveSteps.push({ index: i, toolId: st.toolId, description: this.tools.describe(st.toolId, st.args || {}) });
+      }
+    }
+    if (sensitiveSteps.length && opts.confirmSensitive !== true) {
+      emit({ type: 'macro_confirm_required', procedureId: proc.id, steps: sensitiveSteps });
+      return { ok: false, needsConfirm: true, procedureId: proc.id, sensitive: sensitiveSteps };
+    }
     const providers = loadProviders(this.store);
     const session = opts.sessionId && this.getSession(opts.sessionId)
       ? this.getSession(opts.sessionId)
@@ -1019,8 +1048,8 @@ export class Agent {
     for (let i = 0; i < proc.steps.length; i++) {
       const st = proc.steps[i] || {};
       const tool = this.tools.get(st.toolId);
-      if (!tool || tool.confirm) {
-        emit({ type: 'error', message: `Macro refusee : etape ${i + 1} (${st.toolId}) absente ou sensible.` });
+      if (!tool) {
+        emit({ type: 'error', message: `Macro refusee : etape ${i + 1} (${st.toolId}) absente.` });
         failed = true; break;
       }
       const call = { id: `macro_${i}_${Date.now().toString(36)}`, toolId: st.toolId, args: st.args || {} };
@@ -1068,6 +1097,7 @@ export class Agent {
     let actionRetries = 0;
     let actionNote = '';
     let transientRetries = 0;
+    const toolCallCounts = new Map();
     const transientError = (msg) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|temporar|HTTP 503|HTTP 502|Moteur injoignable|fetch failed|socket|network/i.test(String(msg || ''));
     const loopCtx = agentContext(this.store, session.agentId, session.activeSkillIds);
     const loopSkills = loopCtx.skills.filter((s) => skillConnectorsAvailable(this.store, s, { bridge: this.tools?.useBridge !== false }).length === 0);
@@ -1197,6 +1227,16 @@ export class Agent {
       truncationNote = '';
       const calls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
       if (calls.length) {
+        // Quota anti-boucle : un meme outil appele plus de 8 fois dans un meme tour est bloque.
+        for (const c of calls) {
+          const n = (toolCallCounts.get(c.toolId) || 0) + 1;
+          toolCallCounts.set(c.toolId, n);
+          if (n > 8) {
+            emit({ type: 'error', message: `Boucle d outils detectee : ${c.toolId} appele ${n} fois — arret (quota anti-boucle).` });
+            this.blockTask(session, `boucle d outils : ${c.toolId}`);
+            return;
+          }
+        }
         const badArgs = calls.filter((c) => c && (c.argsError || c.invalidArgs));
         if (badArgs.length) {
           invalidArgsRetries += 1;

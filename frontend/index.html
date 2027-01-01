@@ -288,6 +288,8 @@
                 <button type="submit" class="btn primary">Créer la compétence</button>
               </form>
               <div id="skills-list" class="cards"></div>
+              <div class="panel-head"><h2>Macros / procédures</h2><button id="procedures-refresh" class="btn ghost sm">Rafraîchir</button></div>
+              <div id="procedures-list" class="cards"></div>
             </div>
           </section>
 
@@ -325,6 +327,7 @@
                 <div class="mcp-form">
                   <label class="field row"><span>N'autoriser que les packages listés (lancement / actions)</span><input id="pkg-allow-enabled" type="checkbox" /></label>
                   <input id="pkg-allow-list" type="text" placeholder="com.android.settings, com.android.chrome" />
+                  <textarea id="pkg-rules" rows="2" placeholder='Règles par package JSON : {"com.instagram.android":{"maxActionsPerHour":30,"confirmOn":["tap","input"]}}'></textarea>
                   <button type="button" id="pkg-allow-save" class="btn primary sm">Enregistrer</button>
                   <div id="pkg-allow-status" class="muted"></div>
                 </div>

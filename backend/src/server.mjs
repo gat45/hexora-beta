@@ -656,7 +656,19 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   const procRunMatch = pathname.match(/^\/api\/procedures\/([A-Za-z0-9_-]+)\/run$/);
   if (method === 'POST' && procRunMatch) {
     const body = await readJson(req).catch(() => ({}));
-    return sseRun((emit, signal) => agent.runProcedure(procRunMatch[1], emit, { sessionId: body.sessionId, provider: body.provider, signal }));
+    return sseRun((emit, signal) => agent.runProcedure(procRunMatch[1], emit, { sessionId: body.sessionId, provider: body.provider, confirmSensitive: body.approve === true, signal }));
+  }
+  const procReplayMatch = pathname.match(/^\/api\/procedures\/([A-Za-z0-9_-]+)\/replay$/);
+  if (method === 'POST' && procReplayMatch) {
+    const body = await readJson(req).catch(() => ({}));
+    const events = [];
+    try {
+      const result = await agent.runProcedure(procReplayMatch[1], (e) => events.push(e), { sessionId: body.sessionId, provider: body.provider, confirmSensitive: body.approve === true });
+      if (!result) return sendJson(res, 404, { ok: false, error: 'macro introuvable', events: events.slice(-30) });
+      return sendJson(res, 200, { ...result, events: events.slice(-30) });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: String(e?.message || e), events: events.slice(-30) });
+    }
   }
 
   // --- policy allowlist packages ---
@@ -665,7 +677,8 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   }
   if (method === 'POST' && pathname === '/api/policy/packages') {
     const body = await readJson(req);
-    return sendJson(res, 200, tools.setPolicy(body));
+    try { return sendJson(res, 200, tools.setPolicy(body)); }
+    catch (e) { return sendJson(res, 400, { error: e.message }); }
   }
   if (method === 'POST' && pathname === '/api/policy/cdp/test') {
     try { return sendJson(res, 200, { ok: true, url: tools.policy().cdpUrl, tabs: await tools.cdpTabs() }); }

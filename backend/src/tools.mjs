@@ -581,15 +581,26 @@ export class ToolRegistry {
 
   policy() {
     const p = this.store.read('policy', {});
+    const rules = (p.packageRules && typeof p.packageRules === 'object' && !Array.isArray(p.packageRules)) ? p.packageRules : {};
+    const cleanRules = {};
+    for (const [pkg, r] of Object.entries(rules)) {
+      if (!/^[A-Za-z0-9_.*]+$/.test(pkg) || !r || typeof r !== 'object') continue;
+      const max = Number(r.maxActionsPerHour);
+      cleanRules[pkg] = {
+        maxActionsPerHour: Number.isFinite(max) && max > 0 ? Math.max(1, Math.min(10000, Math.floor(max))) : null,
+        confirmOn: Array.isArray(r.confirmOn) ? r.confirmOn.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 30) : [],
+      };
+    }
     return {
       allowlistEnabled: Boolean(p.allowlistEnabled),
       allowedPackages: Array.isArray(p.allowedPackages) ? p.allowedPackages.filter((x) => typeof x === 'string') : [],
       cdpEnabled: Boolean(p.cdpEnabled),
       cdpUrl: /^https?:\/\//i.test(String(p.cdpUrl || '')) ? String(p.cdpUrl) : 'http://127.0.0.1:9222',
+      packageRules: cleanRules,
     };
   }
 
-  setPolicy({ allowlistEnabled, allowedPackages, cdpEnabled, cdpUrl } = {}) {
+  setPolicy({ allowlistEnabled, allowedPackages, cdpEnabled, cdpUrl, packageRules } = {}) {
     const prev = this.policy();
     let list = prev.allowedPackages;
     if (allowedPackages !== undefined) {
@@ -599,9 +610,70 @@ export class ToolRegistry {
     const enabled = allowlistEnabled !== undefined ? (allowlistEnabled === true || allowlistEnabled === 'true') : prev.allowlistEnabled;
     const cdp = cdpEnabled !== undefined ? (cdpEnabled === true || cdpEnabled === 'true') : prev.cdpEnabled;
     const url = cdpUrl !== undefined && /^https?:\/\//i.test(String(cdpUrl).trim()) ? String(cdpUrl).trim().replace(/\/+$/, '') : prev.cdpUrl;
-    const p = { allowlistEnabled: enabled, allowedPackages: list, cdpEnabled: cdp, cdpUrl: url };
-    this.store.write('policy', p);
-    return p;
+    let rules = prev.packageRules;
+    if (packageRules !== undefined) {
+      let obj = packageRules;
+      if (typeof obj === 'string') { try { obj = JSON.parse(obj || '{}'); } catch { obj = null; } }
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw new Error('packageRules doit etre un objet JSON { package: { maxActionsPerHour, confirmOn } }');
+      rules = obj;
+    }
+    this.store.write('policy', { allowlistEnabled: enabled, allowedPackages: list, cdpEnabled: cdp, cdpUrl: url, packageRules: rules });
+    return this.policy();
+  }
+
+  async foregroundPackage() {
+    const now = Date.now();
+    if (this._fgCache && now - this._fgCache.at < 1500) return this._fgCache.pkg;
+    let pkg = '';
+    try {
+      const out = String(await this.adb.foreground?.() || '');
+      const m = out.match(/([A-Za-z0-9_.]+)\/[A-Za-z0-9_.$]+/);
+      if (m) pkg = m[1];
+      else if (/^[A-Za-z0-9_.]+$/.test(out.trim())) pkg = out.trim();
+    } catch { /* ignore */ }
+    this._fgCache = { at: now, pkg };
+    return pkg;
+  }
+
+  /** Regles par package : quota horaire + confirmOn. consume=true enregistre une action autorisee. */
+  async checkPackageAction(call, { consume = false } = {}) {
+    const rules = this.policy().packageRules || {};
+    if (!Object.keys(rules).length) return { pkg: '', rule: null, requiresConfirm: false, blocked: '' };
+    const tool = this.get(call?.toolId);
+    const cls = toolActionClass(tool);
+    if (!tool || cls === 'read' || cls === 'draft') return { pkg: '', rule: null, requiresConfirm: false, blocked: '' };
+    const args = call?.args || {};
+    let pkg = (typeof args.package === 'string' && /^[A-Za-z0-9_.]+$/.test(args.package)) ? args.package : '';
+    if (!pkg) pkg = await this.foregroundPackage();
+    const rule = rules[pkg] || rules['*'] || null;
+    if (!rule) return { pkg, rule: null, requiresConfirm: false, blocked: '' };
+    const now = Date.now();
+    const store = this.store.read('package_actions', {}) || {};
+    const key = pkg || '*';
+    const recent = (Array.isArray(store[key]) ? store[key] : []).filter((t) => Number(t) > now - 3600000);
+    const max = rule.maxActionsPerHour;
+    if (max && recent.length >= max) {
+      return { pkg, rule, requiresConfirm: false, blocked: `quota horaire atteint pour ${pkg || '*'} (${max} actions/h) : action refusee (anti-boucle)` };
+    }
+    const words = new Set([String(call.toolId), cls, String(tool.kind || '')]);
+    const id = String(call.toolId || '');
+    if (/tap/.test(id)) words.add('tap');
+    if (/input|text/.test(id)) { words.add('input'); words.add('text'); }
+    if (/key/.test(id)) words.add('key');
+    if (/launch|open_app/.test(id)) words.add('launch');
+    if (/url/.test(id)) words.add('url');
+    const patterns = Array.isArray(rule.confirmOn) ? rule.confirmOn : [];
+    const requiresConfirm = patterns.some((p) => {
+      if (p === '*') return true;
+      for (const w of words) if (w === p || w.includes(p) || p.includes(w)) return true;
+      return false;
+    });
+    if (consume) {
+      const next = [...recent, now];
+      store[key] = next;
+      this.store.write('package_actions', store);
+    }
+    return { pkg, rule, requiresConfirm, blocked: '' };
   }
 
   async cdpJson(pathname, method = 'GET') {
@@ -793,6 +865,10 @@ export class ToolRegistry {
     const invalid = this.validate(tool, args || {});
     if (invalid) return fail(invalid);
     try {
+      if (!ctx.internal) {
+        const gate = await this.checkPackageAction({ toolId, args: args || {} }, { consume: true });
+        if (gate.blocked) return fail(gate.blocked);
+      }
       const text = truncate(String((await tool.execute(args || {}, ctx)) ?? ''));
       const res = { ok: true, text, durationMs: Date.now() - started };
       this.record({ time: Date.now(), toolId, ok: true, durationMs: res.durationMs, summary: truncate(text.replace(/\s+/g, ' '), 200) });

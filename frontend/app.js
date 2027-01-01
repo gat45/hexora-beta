@@ -54,6 +54,7 @@ const state = {
   activeSkillIds: [],
   connectors: [],
   editingSkillId: null,
+  editingAgentId: null,
 };
 
 // ---------- utilitaires ----------
@@ -444,6 +445,8 @@ function renderConfirm() {
         p.actionClass ? `classe ${p.actionClass}` : '',
         p.skills && p.skills.length ? `skills: ${p.skills.join(', ')}` : '',
         p.mcpServerName ? `MCP · ${p.mcpServerName}` : '',
+        p.packageName ? `package ${p.packageName}` : '',
+        p.policyConfirm ? 'confirmation imposée par règle package' : '',
       ].filter(Boolean).join(' · '))}</span>
     </div>
     <div class="actions">
@@ -1038,15 +1041,24 @@ async function loadPolicyPackages() {
     if (cdpEn) cdpEn.checked = Boolean(p.cdpEnabled);
     if (cdpUrl && document.activeElement !== cdpUrl) cdpUrl.value = p.cdpUrl || 'http://127.0.0.1:9222';
     if (cdpSt) cdpSt.textContent = p.cdpEnabled ? `CDP actif sur ${p.cdpUrl || 'http://127.0.0.1:9222'}` : 'CDP désactivé (opt-in)';
+    const rulesEl = $('#pkg-rules');
+    if (rulesEl && document.activeElement !== rulesEl) rulesEl.value = Object.keys(p.packageRules || {}).length ? JSON.stringify(p.packageRules, null, 0) : '';
   } catch { /* ignore */ }
 }
 
 async function savePolicyPackages() {
+  let packageRules = {};
+  const rawRules = ($('#pkg-rules')?.value || '').trim();
+  if (rawRules) {
+    try { packageRules = JSON.parse(rawRules); } catch { alert('Règles par package : JSON invalide'); return; }
+    if (!packageRules || typeof packageRules !== 'object' || Array.isArray(packageRules)) { alert('Règles par package : objet JSON attendu'); return; }
+  }
   const body = {
     allowlistEnabled: Boolean($('#pkg-allow-enabled')?.checked),
     allowedPackages: ($('#pkg-allow-list')?.value || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
     cdpEnabled: Boolean($('#cdp-enabled')?.checked),
     cdpUrl: ($('#cdp-url')?.value || '').trim() || 'http://127.0.0.1:9222',
+    packageRules,
   };
   try {
     const p = await api('/api/policy/packages', { method: 'POST', body: JSON.stringify(body) });
@@ -2127,7 +2139,22 @@ function renderAgentsLists() {
           ${skills ? `<div class="meta">Compétences : ${escapeHtml(skills)}</div>` : ''}
         </div>
         <button class="btn ghost sm" data-use title="Utiliser cet agent dans le chat">Utiliser</button>
+        <button class="btn ghost sm" data-edit title="Modifier">✎</button>
         ${a.builtin ? '' : '<button class="btn ghost sm" data-del title="Supprimer">✕</button>'}`;
+      card.querySelector('[data-edit]').onclick = () => {
+        state.editingAgentId = a.id;
+        $('#agent-name').value = a.name || '';
+        $('#agent-desc').value = a.description || '';
+        $('#agent-provider').value = a.provider || 'qwen4';
+        $('#agent-mode').value = a.mode || 'LOCAL';
+        $('#agent-prompt').value = a.systemPrompt || '';
+        $('#agent-tools').value = (a.allowedTools || []).join(', ');
+        const wanted = new Set(a.skills || []);
+        [...($('#agent-skills')?.options || [])].forEach((o) => { o.selected = wanted.has(o.value); });
+        const submit = $('#agent-form button[type="submit"]');
+        if (submit) submit.textContent = "Mettre à jour l'agent";
+        $('#agent-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      };
       card.querySelector('[data-use]').onclick = async () => {
         state.agentId = a.id;
         localStorage.setItem('hexora.agent', state.agentId);
@@ -2201,7 +2228,40 @@ function renderAgentsLists() {
   }
 }
 
+async function loadProcedures() {
+  const list = $('#procedures-list');
+  if (!list) return;
+  const procs = await api('/api/procedures');
+  list.innerHTML = '';
+  if (!procs.length) { list.innerHTML = '<div class="muted">Aucune macro enregistrée (une macro est créée après une tâche réussie avec ≥ 2 étapes).</div>'; return; }
+  for (const p of procs) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="grow">
+        <div class="summary">${escapeHtml(p.goal || p.id)}</div>
+        <div class="meta">${p.steps.length} étapes · ${p.uses || 1} utilisation(s)${p.steps.some((s) => s.sensitive) ? ' · étapes sensibles (confirmation requise)' : ''}</div>
+        <div class="meta">${escapeHtml(p.steps.map((s) => s.toolId).join(' → '))}</div>
+      </div>
+      <button class="btn ghost sm" data-replay title="Rejouer la macro sans LLM">Rejouer</button>`;
+    card.querySelector('[data-replay]').onclick = async () => {
+      try {
+        let r = await api(`/api/procedures/${encodeURIComponent(p.id)}/replay`, { method: 'POST', body: JSON.stringify({}) });
+        if (r.needsConfirm) {
+          const listTxt = (r.sensitive || []).map((x) => `${x.index + 1}. ${x.description}`).join('\n');
+          if (!confirm(`Cette macro contient ${r.sensitive.length} étape(s) sensible(s) :\n${listTxt}\n\nConfirmer leur exécution ?`)) return;
+          r = await api(`/api/procedures/${encodeURIComponent(p.id)}/replay`, { method: 'POST', body: JSON.stringify({ approve: true }) });
+        }
+        if (r.sessionId) await openSession(r.sessionId);
+        if (!r.ok && r.error) alert(r.error);
+      } catch (e) { alert(e.message); }
+    };
+    list.appendChild(card);
+  }
+}
+
 async function loadAgents() {
+  loadProcedures().catch(() => {});
   const [agents, skills] = await Promise.all([api('/api/agents'), api('/api/skills')]);
   state.agents = Array.isArray(agents) ? agents : [];
   state.skills = Array.isArray(skills) ? skills : [];
@@ -2232,7 +2292,7 @@ function initAgentsUI() {
     const skillIds = [...($('#agent-skills')?.selectedOptions || [])].map((o) => o.value);
     const tools = ($('#agent-tools')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
     try {
-      const a = await api('/api/agents', { method: 'POST', body: JSON.stringify({
+      const payload = {
         name,
         description: ($('#agent-desc')?.value || '').trim(),
         provider: $('#agent-provider')?.value || state.provider,
@@ -2240,10 +2300,19 @@ function initAgentsUI() {
         systemPrompt: ($('#agent-prompt')?.value || '').trim(),
         allowedTools: tools,
         skills: skillIds,
-      }) });
+      };
+      let a;
+      if (state.editingAgentId) {
+        a = await api(`/api/agents/${encodeURIComponent(state.editingAgentId)}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        state.editingAgentId = null;
+      } else {
+        a = await api('/api/agents', { method: 'POST', body: JSON.stringify(payload) });
+        state.agentId = a.id;
+        localStorage.setItem('hexora.agent', state.agentId);
+      }
       agentForm.reset();
-      state.agentId = a.id;
-      localStorage.setItem('hexora.agent', state.agentId);
+      const submit = agentForm.querySelector('button[type="submit"]');
+      if (submit) submit.textContent = "Créer l'agent";
       await loadAgents();
     } catch (e) { alert(e.message); }
   };
@@ -2281,7 +2350,10 @@ function initAgentsUI() {
   };
   const refresh = $('#agents-refresh');
   if (refresh) refresh.onclick = () => loadAgents().catch((e) => alert(e.message));
+  const procRefresh = $('#procedures-refresh');
+  if (procRefresh) procRefresh.onclick = () => loadProcedures().catch((e) => alert(e.message));
   loadAgents().catch(() => {});
+  loadProcedures().catch(() => {});
 }
 
 function init() {
