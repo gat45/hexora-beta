@@ -329,21 +329,32 @@ class OverlayService : Service() {
 
     private fun api(method: String, path: String, json: String? = null, readTimeoutMs: Int = 120000): String {
         val token = BridgeService.getOrCreateToken(this)
-        val conn = (URL("http://127.0.0.1:4317$path").openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 4000
-            readTimeout = readTimeoutMs
-            setRequestProperty("Authorization", "Bearer $token")
-            if (json != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-            }
-        }
+        val conn = (URL("http://127.0.0.1:4317$path").openConnection() as HttpURLConnection)
         try {
+            conn.apply {
+                requestMethod = method
+                connectTimeout = 4000
+                readTimeout = readTimeoutMs
+                setRequestProperty("Authorization", "Bearer $token")
+                if (json != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                }
+            }
             val code = conn.responseCode
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val body = StringBuilder()
+                val buffer = CharArray(4096)
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    if (body.length + count > 2_000_000) throw IOException("Réponse trop volumineuse")
+                    body.append(buffer, 0, count)
+                }
+                body.toString()
+            } ?: ""
             if (code >= 400) throw IOException("HTTP $code ${text.take(180)}")
             return text
         } finally {
@@ -374,7 +385,7 @@ class OverlayService : Service() {
         onUi {
             val rv = responseView ?: return@onUi
             val old = rv.text?.toString().orEmpty()
-            rv.text = if (old.isBlank()) line else "$old\n\n$line"
+            rv.text = (if (old.isBlank()) line else "$old\n\n$line").takeLast(32768)
             scrollView?.post { scrollView?.fullScroll(View.FOCUS_DOWN) }
         }
     }
@@ -415,29 +426,39 @@ class OverlayService : Service() {
                     } else throw e
                 }
                 var answer = ""
-                var streamed = ""
+                val streamed = StringBuilder()
+                var complete = false
+                var receivedAnswer = false
                 var error = ""
                 var pending = false
                 for (line in raw.lineSequence()) {
                     val l = line.trim()
                     if (!l.startsWith("data:")) continue
                     val payload = l.removePrefix("data:").trim()
-                    if (payload == "[DONE]" || payload.isEmpty()) continue
+                    if (payload == "[DONE]") { complete = true; break }
+                    if (payload.isEmpty()) continue
                     try {
                         val o = JSONObject(payload)
                         when (o.optString("type")) {
-                            "text" -> streamed += o.optString("text", "")
-                            "done" -> answer = o.optString("message", streamed)
+                            "text" -> streamed.append(o.optString("text", ""))
+                            "done" -> {
+                                receivedAnswer = true
+                                answer = o.optString("message", streamed.toString())
+                            }
                             "error" -> error = o.optString("message", "erreur agent")
                             "confirmation" -> pending = true
                         }
-                    } catch (_: Exception) {}
+                    } catch (e: org.json.JSONException) {
+                        throw IOException("Événement SSE invalide", e)
+                    }
                 }
+                if (!complete) throw IOException("Flux interrompu avant [DONE]")
+                if (!receivedAnswer && !pending && error.isEmpty()) throw IOException("Réponse sans événement final")
                 val finalText = when {
                     pending -> "Action sensible en attente de confirmation : ouvre l'application Hexora pour valider ou refuser."
                     error.isNotEmpty() -> "Erreur : $error"
                     answer.isNotBlank() -> answer
-                    streamed.isNotBlank() -> streamed
+                    streamed.isNotBlank() -> streamed.toString()
                     else -> "Réponse vide."
                 }
                 appendLine("Hexora : $finalText")
