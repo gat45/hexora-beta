@@ -1,50 +1,35 @@
-#!/usr/bin/env python3
-"""HX64 : campagne debit/tokens Qwen4 + profilage de la verification HTP.
-
-Sous-commandes :
-  profile  : un prompt, 128 jetons, profiler natif officiel active
-             (LLAMA_MOE_DECODE_SPLIT_PROFILE=1 + LLAMA_MOE_LOG_EVERY_STEP=1 +
-             LLAMA_Q4_IO_TIMING=1), decompte par etape verifiee (tok=2..4),
-             resume decode-split, attente UFS exposee, tokens.
-  campaign : matrice n_max x p_min a W=76 constant (budget 10000 Mo),
-             10 prompts differents x N repetitions, 128 jetons, temperature 0,
-             checkpoint JSON apres chaque requete, empreinte des tokens pour
-             verifier l'identite entre configs/repetitions.
-
-Exemples :
-  python tools/hx64_campaign.py profile --n-max 3 --p-min 0.70 --prompt-index 0
-  python tools/hx64_campaign.py campaign --out E:/temp/opencode/hx64_campaign.json --reps 6
-  python tools/hx64_campaign.py campaign --out ... --reps 6 --nmax 3 --pmin 0.60,0.65,0.70,0.75,0.80
-
-Le profiler est OFF pendant campaign (retire debug_env.properties au besoin).
+"""HX64 CPH2747. Profiler counters belong to one engine lifetime.
+Run profile or campaign, or parse a saved PID-filtered log with offline.
+No discovery, cleanup or rewriting of backups.
 """
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
+import math
 import os
+from pathlib import Path
 import re
+import shlex
 import statistics
 import subprocess
-import sys
+import tempfile
 import time
 import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
 
-ADB = r"C:\Android\adb.exe"
+from hx64_window import expected_window
+import cache_oracle as oracle
+
+ADB = r"C:\Android\adb.exe" if os.name == "nt" else "adb"
 SERIAL = "3B15BK0067A00000"
 PKG = "com.hexora.harness"
 FILES = f"/data/user/0/{PKG}/files"
 MODELS = FILES + "/models/qwen4-35b-a3b-q40/models"
 CFG = MODELS + "/runtime.json"
-LOG = MODELS + "/runtime.log"
-KEYFILE = FILES + "/backend/qwen_api.key"
 DEBUG_ENV = FILES + "/debug_env.properties"
-BASE = "http://127.0.0.1:18080"
-BRIDGE = "http://127.0.0.1:8790"
-TOKEN_PREFS = f"/data/user/0/{PKG}/shared_prefs/hexora_auth.xml"
-MODEL = "qwen4-les-hexagon.gguf"
-
-# 10 prompts varies (meme base que cache_oracle, francais/anglais/code/maths).
 PROMPTS = [
     "Compte de 1 a 20 en francais, separes par des virgules.",
     "Explique le cycle de l'eau en cinq phrases détaillées.",
@@ -65,311 +50,440 @@ PROFILE_ENV = (
 )
 
 
-def adb(args, timeout=60):
-    r = subprocess.run([ADB, "-s", SERIAL] + args, capture_output=True, text=True,
-                       timeout=timeout, errors="replace")
-    return (r.stdout + r.stderr).strip()
+TRACE = ("HEXORA_ROUTE_TRACE", "HEXORA_HX47_TRACE_FILE", "HEXORA_PAGER_TRACE")
+PF = ("pf_pub", "pf_used", "pf_wasted")
 
 
-def su(cmd, timeout=60):
-    return adb(["shell", f"su -c '{cmd}'"], timeout=timeout)
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
 
 
-def write_file(path, content, append_newline=False):
-    data = content.encode() + (b"\n" if append_newline else b"")
-    b64 = base64.b64encode(data).decode()
-    su(f"echo {b64} | base64 -d > {path}")
+def fields(line):
+    return {k: float(v) for k, v in re.findall(
+        r"(?:^|\s)([\w/]+)=(-?\d+(?:\.\d+)?)(?=ms|MiB|\s|$|/|%)", line)}
 
 
-def set_runtime(n_max, p_min):
-    write_file(CFG, json.dumps({"draft_n_max": int(n_max), "draft_p_min": float(p_min)},
-                               separators=(",", ":")))
+def fit(rows):
+    # Center variables. A zero determinant is not a zero slope.
+    data = [(r["tok"], r["miss"], r["interval_ms"]) for r in rows
+            if r.get("span") == 1 and r["kind"] == "verify_candidate"]
+    if len(data) < 4:
+        return {"error": "insufficient single-span samples"}
+    x, y, z = [statistics.mean(col) for col in zip(*data)]
+    a, b, c = zip(*[(i-x, j-y, k-z) for i,j,k in data])
+
+    def dot(u,v):
+        return math.fsum(i*j for i,j in zip(u,v))
+
+    aa, bb, ab = dot(a,a), dot(b,b), dot(a,b)
+    det = aa*bb - ab*ab
+    if det <= 1e-10*aa*bb:
+        return {"error": "singular or ill-conditioned fit"}
+    u = (dot(a,c)*bb - dot(b,c)*ab)/det
+    v = (dot(b,c)*aa - dot(a,c)*ab)/det
+    return dict(n=len(data), const=z-u*x-v*y, per_tok=u, per_miss=v,
+                rmse=math.sqrt(statistics.mean((k-u*i-v*j)**2 for i,j,k in zip(a,b,c))))
 
 
-def wait_health(limit=150):
-    t0 = time.time()
-    while time.time() - t0 < limit:
-        try:
-            with urllib.request.urlopen(BASE + "/health", timeout=2) as f:
-                if f.status == 200:
-                    return True, round(time.time() - t0, 1)
-        except Exception:
-            pass
-        time.sleep(1)
-    return False, "timeout"
-
-
-def restart_app():
-    adb(["shell", "am", "force-stop", PKG])
-    time.sleep(1)
-    adb(["shell", "am", "start", "-n", PKG + "/.MainActivity"])
-    adb(["forward", "tcp:18080", "tcp:8080"])
-    adb(["forward", "tcp:8790", "tcp:8790"])
-    return wait_health()
-
-
-def api_key():
-    return su(f"cat {KEYFILE}").splitlines()[-1].strip()
-
-
-def bridge_token():
-    txt = su(f"cat {TOKEN_PREFS}")
-    m = re.search(r'name="device_token">([0-9a-f]+)<', txt)
-    return m.group(1) if m else ""
-
-
-def chat(key, prompt, max_tokens=128, temperature=0.0):
-    body = {"model": MODEL, "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": max_tokens, "temperature": temperature, "stream": False}
-    req = urllib.request.Request(BASE + "/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          "Authorization": "Bearer " + key}, method="POST")
-    t0 = time.time()
-    with urllib.request.urlopen(req, timeout=300) as f:
-        d = json.loads(f.read().decode("utf-8", "replace"))
-    content = (d.get("choices", [{}])[0].get("message", {}) or {}).get("content", "")
-    return {"wall_s": round(time.time() - t0, 3), "timings": d.get("timings", {}),
-            "usage": d.get("usage", {}), "content": content,
-            "content_sha256": hashlib.sha256(content.encode()).hexdigest()[:16],
-            "content_chars": len(content)}
-
-
-def startup_config():
-    log = su(f"cat {LOG}")
-    out = {}
-    for line in log.splitlines()[:20]:
-        if "n_max=" in line and "draft_dflash" in line:
-            out["spec"] = line.strip()
-        if "io-adaptive spec enabled" in line:
-            out["io_adaptive"] = line.strip()
-    return out
-
-
-def enable_profile_env():
-    b = su(f"base64 {DEBUG_ENV} 2>/dev/null")
-    backup = b.strip() if b and "No such file" not in b and "base64:" not in b else None
-    write_file(DEBUG_ENV, PROFILE_ENV)
-    return backup
-
-
-def restore_profile_env(backup):
-    if backup:
-        b64 = backup.strip()
-        su(f"echo {b64} | base64 -d > {DEBUG_ENV}")
-    else:
-        su(f"rm -f {DEBUG_ENV}")
-
-
-def stop_engine():
-    tok = bridge_token()
-    req = urllib.request.Request(BRIDGE + "/qwen/stop", data=json.dumps({"wait_ms": 15000}).encode(),
-                                 headers={"X-Hexora-Token": tok, "Content-Type": "application/json"},
-                                 method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=30) as f:
-            return f.read().decode("utf-8", "replace")[:200]
-    except Exception as e:
-        return f"ERR {e}"
-
-
-def parse_profile_logcat(text):
-    steps = []
-    summary = None
-    prof = None
+def parse_profile_logcat(text, n_max=3):
+    records, summaries, warnings = {}, {}, []
+    duplicates = 0
     for line in text.splitlines():
         if "[moe-ssd]" not in line:
             continue
-        body = line.split("[moe-ssd] ", 1)[1]
-        if "decode-split-summary" in body:
-            summary = body
-        elif "decode-split-profile" in body:
-            prof = body
-        elif "q4io-round" in body:
-            pass
-        else:
-            m = re.match(r"(prefill|decode) #(\d+) tok=(\d+).*", body)
-            if not m:
-                continue
-            tok = int(m.group(3))
-            # n_tokens <= 1 est classe "decode" ; les lots de verification
-            # speculative (1 + k lignes) sont classes "prefill" avec tok=2..8.
-            if m.group(1) != "prefill" or tok <= 1:
-                continue
-            def get(name):
-                mm = re.search(r"\b" + name + r"=(-?[0-9.]+)", body)
-                return float(mm.group(1)) if mm else 0.0
-            steps.append({k: get(k) for k in (
-                "tok", "interval_ms", "miss", "hit", "bytes", "pread_wall", "pread_sum",
-                "install", "readids", "writeids", "pmgmt", "pmgmt_other", "unique/l",
-                "pfread", "pfpub", "pfhit", "pfpredict", "usedpf", "pfcached")})
-    return steps, summary, prof
+        body = line.partition("[moe-ssd]")[2].strip()
+        if not body:
+            warnings.append("empty marker")
+            continue
+        data = fields(body)
+        for tag in ("adaptive-lookahead-summary", "decode-split-summary", "decode-split-profile"):
+            if body.startswith(tag + ":"):
+                require(tag not in summaries or summaries[tag] == body, "multiple sessions: "+tag)
+                summaries[tag] = body
+                break
+        m = re.match(r"(prefill|decode) #(\d+)\s", body)
+        if not m:
+            continue
+        key = (m[1], int(m[2]))
+        if key in records:
+            require(records[key]["raw"] == body, "conflicting step "+str(key))
+            duplicates += 1
+            continue
+        if not all(k in data for k in ("tok","interval_ms","hit","miss","bytes","layers","span")):
+            warnings.append("incomplete step "+str(key))
+            continue
+        if data["layers"] != 40 or data["tok"] < 1:
+            warnings.append("invalid layer count or width "+str(key))
+            continue
+        kind = ("single" if data["tok"] == 1 else
+                "verify_candidate" if data["tok"] <= n_max+1 else "prompt")
+        records[key] = dict(data, kind=kind, index=key[1], raw=body)
+    steps = list(records.values())
+    for name in ("prefill", "decode"):
+        indexes = sorted(i for k,i in records if k == name)
+        if indexes and indexes[-1]-indexes[0]+1 != len(indexes):
+            warnings.append("gap in "+name)
+    pf_line = summaries.get("adaptive-lookahead-summary", "")
+    counters = {}
+    for key in PF:
+        match = re.search(r"\b"+key+r"=(\d+)\b",pf_line)
+        counters[key] = int(match[1]) if match else None
+    if None in counters.values():
+        warnings.append("missing lookahead summary or counters")
+    if counters["pf_pub"] and counters["pf_used"] is not None:
+        counters["pf_hit_pct"] = 100*min(counters["pf_used"],counters["pf_pub"])/counters["pf_pub"]
+    split = fields(summaries.get("decode-split-summary",""))
+    if not all(k in split for k in ("io","wait_b","hidden")):
+        warnings.append("missing decode split counters")
+    if not steps:
+        warnings.append("missing step telemetry")
+    groups = {}
+    for kind in ("single","verify_candidate","prompt"):
+        group = [r for r in steps if r["kind"] == kind]
+        hits = sum(r["hit"] for r in group)
+        misses = sum(r["miss"] for r in group)
+        groups[kind] = dict(count=len(group), hits=hits, misses=misses,
+                            cache_hit_pct=100*hits/(hits+misses) if hits+misses else None,
+                            demand_mib_rounded=sum(r["bytes"] for r in group))
+    return dict(scope="engine lifetime including warmup", groups=groups, lookahead=counters, split=split,
+                summaries=summaries, steps=steps, duplicates=duplicates, warnings=warnings,
+                fit_ms=fit(steps))
 
 
-def summarize_profile(steps, summary, prof, timings):
-    agg = {}
-    if steps:
-        for k in ("interval_ms", "miss", "hit", "bytes", "pread_wall", "pread_sum", "install", "pmgmt"):
-            vals = [s[k] for s in steps]
-            agg[k] = {"sum": round(sum(vals), 1), "median": round(statistics.median(vals), 2)}
-        from collections import Counter
-        agg["steps"] = len(steps)
-        agg["tok_hist"] = dict(Counter(int(s["tok"]) for s in steps))
-        agg["ms_per_step_median"] = round(statistics.median(s["interval_ms"] for s in steps), 1)
-        # ajustement lineaire interval_ms ~ c0 + c1*tok + c2*miss
-        try:
-            X = [[1.0, s["tok"], s["miss"]] for s in steps]
-            Y = [s["interval_ms"] for s in steps]
-            n = 3
-            A = [[sum(X[i][a] * X[i][b] for i in range(len(X))) for b in range(n)] for a in range(n)]
-            B = [sum(X[i][a] * Y[i] for i in range(len(X))) for a in range(n)]
-            M = [A[i] + [B[i]] for i in range(n)]
-            for i in range(n):
-                p = max(range(i, n), key=lambda r: abs(M[r][i]))
-                M[i], M[p] = M[p], M[i]
-                for r in range(i + 1, n):
-                    f = M[r][i] / M[i][i]
-                    for c in range(i, n + 1):
-                        M[r][c] -= f * M[i][c]
-            co = [0.0] * n
-            for i in reversed(range(n)):
-                co[i] = (M[i][n] - sum(M[i][c] * co[c] for c in range(i + 1, n))) / M[i][i]
-            agg["fit_ms"] = {"const": round(co[0], 2), "per_tok": round(co[1], 2),
-                             "per_miss": round(co[2], 2)}
-        except Exception:
-            pass
-    out = {"timings": {k: timings.get(k) for k in (
-        "prompt_n", "prompt_ms", "prompt_per_second", "predicted_n", "predicted_ms",
-        "predicted_per_second", "draft_n", "draft_n_accepted")},
-        "steps": agg, "decode_split_summary": summary, "decode_split_profile": prof}
-    if summary:
-        mm = re.search(r"io=([0-9.]+)ms wait_b=([0-9.]+)ms hidden=([0-9.]+)ms", summary)
-        if mm and timings.get("predicted_ms"):
-            out["share_of_predicted"] = {
-                "io_pct": round(100 * float(mm.group(1)) / timings["predicted_ms"], 1),
-                "wait_b_pct": round(100 * float(mm.group(2)) / timings["predicted_ms"], 1),
-                "hidden_pct": round(100 * float(mm.group(3)) / timings["predicted_ms"], 1)}
-    return out
+def token_metrics(resp, count):
+    t = resp["timings"]
+    ids = resp["tokens"]
+    require(len(ids) == t["predicted_n"] == resp["tokens_predicted"] == count and
+            all(type(i) is int and i >= 0 for i in ids) and resp["stop_type"] == "limit"
+            and not resp["truncated"] and resp["stop"], "incomplete generation")
+    cfg = resp["generation_settings"]
+    require(cfg["temperature"] == 0 and cfg["seed"] == 42 and t["cache_n"] == 0,
+            "non-reproducible request")
+    ms = t["predicted_ms"]
+    require(math.isfinite(ms) and ms > 0, "invalid timing")
+    if t.get("draft_accounting_version") == 2:
+        oracle.validate_accounting(t)
+    digest = hashlib.sha256(json.dumps(ids, separators=(",",":")).encode()).hexdigest()
+    return dict(model=resp["model"], tokens_sha256=digest, timings=t,
+                native_tps=count*1000/ms, validated_tps=(count-1)*1000/ms,
+                draft_steps=t.get("draft_steps"), draft_step_ms_avg=t.get("draft_step_ms_avg"))
 
 
-def cmd_profile(args):
-    prompt = PROMPTS[args.prompt_index % len(PROMPTS)]
-    set_runtime(args.n_max, args.p_min)
-    backup = enable_profile_env()
+def adb(*args, timeout=90):
+    # Do not echo commands, config data or authentication material on failure.
+    r = subprocess.run([ADB,"-s",SERIAL,*args],capture_output=True,timeout=timeout)
+    if r.returncode:
+        raise RuntimeError(f"ADB {args[0]} failed (rc={r.returncode})")
+    return r.stdout.decode("utf-8","replace").strip()
+
+
+def app(command):
+    return adb("shell","run-as "+PKG+" sh -c "+shlex.quote(command))
+
+
+def read(path):
+    raw = app(f"set -e; test ! -L {path}; if test -f {path}; then base64 {path}; "
+              f"else test ! -e {path}; echo ABSENT; fi")
+    return None if raw == "ABSENT" else base64.b64decode("".join(raw.split()),validate=True)
+
+
+def install(path, data, expected):
+    require(read(path) == expected, "config changed: "+path)
+    if data is None:
+        app("rm -- "+path)
+    else:
+        tmp = path+".hx64-"+uuid.uuid4().hex
+        b64 = base64.b64encode(data).decode()
+        require(len(b64) < 32000,"config too large")
+        app(f"set -Ce; umask 077; printf %s '{b64}' | base64 -d > {tmp} && mv {tmp} {path}")
+    require(read(path) == data,"config readback failed")
+
+
+@contextlib.contextmanager
+def temporary(path, value):
+    old = read(path)
+    if old == value:
+        yield
+        return
     try:
-        ok, info = restart_app()
-        print("ready", ok, info)
-        if not ok:
-            return 1
-        print("startup", json.dumps(startup_config(), ensure_ascii=False))
-        adb(["shell", "logcat", "-c"])
-        key = api_key()
-        chat(key, "Reply with OK", 1)
-        adb(["shell", "logcat", "-c"])
-        res = chat(key, prompt, args.max_tokens)
-        time.sleep(0.5)
-        logcat = subprocess.run([ADB, "-s", SERIAL, "logcat", "-d"], capture_output=True,
-                                text=True, timeout=60, errors="replace").stdout
-        stop_res = stop_engine()
-        time.sleep(1)
-        logcat2 = subprocess.run([ADB, "-s", SERIAL, "logcat", "-d"], capture_output=True,
-                                 text=True, timeout=60, errors="replace").stdout
-        steps, summary, prof = parse_profile_logcat(logcat2 if "decode-split-summary" in logcat2 else logcat)
-        report = {"config": {"n_max": args.n_max, "p_min": args.p_min},
-                  "prompt_index": args.prompt_index, "prompt": prompt,
-                  "response": {k: res[k] for k in ("wall_s", "content_sha256", "content_chars")},
-                  "stop": stop_res,
-                  "profile": summarize_profile(steps, summary, prof, res["timings"])}
-        text = json.dumps(report, ensure_ascii=False, indent=1)
-        print(text)
-        if args.out:
-            open(args.out, "w", encoding="utf-8").write(text)
+        install(path,value,old)
+        yield
     finally:
-        restore_profile_env(backup)
-        # laisse l'app pleinement operationnelle et sans profiler
-        restart_app()
-    return 0
+        if read(path) != old:
+            install(path,old,value)
 
 
-def cmd_campaign(args):
-    out = args.out
-    results = {"meta": {"n_max_list": args.nmax, "p_min_list": args.pmin, "reps": args.reps,
-                        "prompts": len(PROMPTS), "max_tokens": args.max_tokens,
-                        "budget_mb": 10000, "context": 16384},
-               "requests": []}
-    if os.path.exists(out):
+def stop():
+    adb("shell","am","force-stop",PKG)
+
+
+def start(url):
+    adb("shell","am","start","-n",PKG+"/.MainActivity")
+    for _ in range(150):
         try:
-            results = json.load(open(out, encoding="utf-8"))
-        except Exception:
+            with urllib.request.urlopen(url+"/health",timeout=2) as res:
+                if res.status == 200:
+                    return
+        except OSError:
             pass
-    done = {(r["n_max"], r["p_min"], r["prompt_index"], r["rep"]) for r in results.get("requests", [])}
-    # s'assure qu'aucun debug_env ne fausse la mesure de debit
-    su(f"rm -f {DEBUG_ENV}")
-    configs = [(n, p) for n in args.nmax for p in args.pmin]
-    print(f"{len(configs)} configs x {len(PROMPTS)} prompts x {args.reps} reps", flush=True)
-    for n, p in configs:
-        pending = [(i, r) for i in range(len(PROMPTS)) for r in range(args.reps)
-                   if (n, p, i, r) not in done]
-        if not pending:
-            continue
-        set_runtime(n, p)
-        ok, info = restart_app()
-        if not ok:
-            print("ECHEC demarrage", n, p, info, flush=True)
-            continue
-        startup = startup_config()
-        print(f"[{n}/{p}] ready={info} {startup}", flush=True)
-        key = api_key()
-        chat(key, "Reply with OK", 1)  # warmup hors mesure
-        for (i, r) in pending:
+        time.sleep(1)
+    raise TimeoutError("engine startup")
+
+
+def pid():
+    result = adb("shell","pidof",PKG+":qwen")
+    require(result.isdigit(),"single engine required")
+    return result
+
+
+def post(url,body,headers):
+    req = urllib.request.Request(url,json.dumps(body).encode(),{"Content-Type":"application/json",**headers})
+    with urllib.request.urlopen(req,timeout=300) as r:
+        return r.read()
+
+
+@contextlib.contextmanager
+def ports():
+    with contextlib.ExitStack() as stack:
+        urls = []
+        for port in (8080,8790):
+            local = adb("forward","tcp:0","tcp:"+str(port))
+            require(local.isdigit(),"forward failed")
+            stack.callback(adb,"forward","--remove","tcp:"+local)
+            urls.append("http://127.0.0.1:"+local)
+        yield urls
+
+
+def startup(log, k, p, window):
+    specs = re.findall(r"\bn_max=(\d+)\s+p_min=([\d.]+)",log)
+    windows = re.findall(r"\bW=(\d+)\b",log)
+    require(specs and windows and int(specs[-1][0]) == k and
+            abs(float(specs[-1][1])-p) < 1e-5 and int(windows[-1]) == window,
+            "missing or inconsistent effective K, p_min or W")
+    return dict(n_max=k,p_min=p,window=window)
+
+
+def trace_chunk(path, offset):
+    raw = app(f"set -e; test -f {path}; tail -c +{offset+1} {path} | base64")
+    data = base64.b64decode("".join(raw.split()),validate=True)
+    return data.decode(), offset+len(data)
+
+
+def session(urls, args, phase, rep, k, p, indexes, reference):
+    url, bridge = urls
+    profiling = phase == "profile"
+    stop()
+    original = read(CFG)
+    cfg = json.loads(original) if original is not None else {}
+    new = dict(cfg,draft_n_max=k,draft_p_min=p)
+    runtime = original if cfg == new else json.dumps(new,separators=(",",":")).encode()
+    env = PROFILE_ENV if profiling else ""
+    paths = []
+    if profiling and args.oracle:
+        tag = uuid.uuid4().hex
+        for key in TRACE:
+            path = FILES+"/hx64-"+tag+"-"+key
+            require(read(path) is None,"trace collision")
+            paths.append(path)
+            env += f"{key}={path}\n"
+        env += "HEXORA_WARM_PROFILE=1\nLLAMA_MOE_CHUNK_TRACE=1\n"
+    require(read(DEBUG_ENV) is None,"existing debug_env.properties preserved; use isolated test app")
+    with temporary(CFG,runtime), temporary(DEBUG_ENV,env.encode() if env else None):
+        try:
+            since = adb("shell","date","+%s.%3N")
+            require(re.fullmatch(r"\d+\.\d{3}",since),"device timestamp")
+            start(url)
+            process = pid()
+
+            def logs():
+                return adb("logcat","-d","--pid="+process,"-T",since,"-v","raw")
+
+            config = startup(app("cat "+MODELS+"/runtime.log")+"\n"+logs(),k,p,expected_window(k,args.window))
+            auth = {"Authorization":"Bearer "+app("cat "+FILES+"/backend/qwen_api.key").splitlines()[-1]}
+            post(url+"/completion",dict(prompt="Reply with OK",n_predict=1,stream=False,cache_prompt=False),auth)
+            offsets = [int(app(f"if test -f {path}; then wc -c < {path}; else echo 0; fi")) for path in paths]
+            rows = []
+            captured = []
+            for index in indexes:
+                body = dict(prompt=PROMPTS[index], n_predict=args.max_tokens, temperature=0,
+                            seed=42, stream=False, cache_prompt=False, return_tokens=True, ignore_eos=True)
+                t0 = time.monotonic()
+                resp = json.loads(post(url+"/completion",body,auth))
+                wall = time.monotonic()-t0
+                require(pid()==process and resp["prompt"] == body["prompt"],"PID or prompt changed")
+                row = token_metrics(resp,args.max_tokens)
+                native = row["timings"].get("hx64")
+                if native is not None:
+                    require(native["window"] == config["window"] and native["cap"] == k
+                            and abs(native["p_min"]-p) < 1e-5, "native geometry mismatch")
+                check_reference(reference,index,row)
+                row.update(prompt_index=index,wall_s=wall)
+                if paths:
+                    chunks = []
+                    for j,path in enumerate(paths):
+                        chunk, offsets[j] = trace_chunk(path,offsets[j])
+                        chunks.append(chunk)
+                    row["oracle"] = oracle.audit(*chunks,cold=False)
+                if profiling:
+                    # Drain only MoE lines. Overlapping snapshots are deduplicated by native ID.
+                    captured.extend(line for line in logs().splitlines() if "[moe-ssd]" in line)
+                rows.append(row)
+                print(phase,rep,k,p,index,row["validated_tps"],flush=True)
+            result = dict(phase=phase,rep=rep,startup=config,requests=rows)
+            if profiling:
+                prefs = ET.fromstring(app("cat /data/user/0/"+PKG+"/shared_prefs/hexora_auth.xml"))
+                token = prefs.findtext("./string[@name='device_token']")
+                require(token,"missing bridge token")
+                post(bridge+"/qwen/stop",{"wait_ms":15000},{"X-Hexora-Token":token})
+                for _ in range(20):
+                    tail = logs()
+                    if "adaptive-lookahead-summary:" in tail and "decode-split-summary:" in tail:
+                        break
+                    time.sleep(.25)
+                captured.extend(line for line in tail.splitlines() if "[moe-ssd]" in line)
+                result["profile"] = parse_profile_logcat("\n".join(dict.fromkeys(captured)),k)
+                print("lookahead",rep,k,p,result["profile"]["lookahead"],flush=True)
+            return result
+        finally:
+            stop()
+            for path in paths:
+                app("rm -f -- "+path)
+
+
+def check_reference(reference,index,row):
+    sig = (row["model"],row["tokens_sha256"])
+    require(reference.setdefault(index,sig) == sig,f"token/model divergence P{index}")
+
+
+def schedule(modes, phases, reps, indexes):
+    for phase in phases:
+        for rep in range(reps):
+            for k,p in (modes if rep%2 == 0 else modes[::-1]):
+                yield phase,rep,k,p,indexes[rep%len(indexes):]+indexes[:rep%len(indexes)]
+
+
+def save(path,data):
+    with tempfile.NamedTemporaryFile(mode="w",dir=path.parent,delete=False,encoding="utf-8") as f:
+        json.dump(data,f,ensure_ascii=False,allow_nan=False)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,path)
+
+
+def restore_state(path,meta,plan):
+    doc = {"meta":meta,"sessions":[]}
+    refs = {}
+    if path.exists():
+        require(meta.get("build") != "unspecified", "resume requires explicit --build identity")
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        require(doc["meta"] == meta,"checkpoint mismatch; choose a fresh output")
+        require(len(doc["sessions"]) <= len(plan),"too many sessions")
+        for sess,(phase,rep,k,p,ids) in zip(doc["sessions"],plan):
+            require((sess["phase"],sess["rep"],sess["startup"]) ==
+                    (phase,rep,dict(n_max=k,p_min=p,window=expected_window(k,meta["window"]))) and
+                    [r["prompt_index"] for r in sess["requests"]] == ids,"bad checkpoint order")
+            if phase == "profile":
+                require(not sess["profile"]["warnings"],"invalid saved profile")
+            for row in sess["requests"]:
+                check_reference(refs,row["prompt_index"],row)
+                if phase == "profile" and meta["oracle"]:
+                    require(len(row["oracle"]["layers"])==40,"incomplete saved oracle")
+    return doc,refs
+
+
+def run(args):
+    if args.cmd == "offline":
+        report = parse_profile_logcat(Path(args.log).read_text(encoding="utf-8"),args.n_max)
+        print(json.dumps(report,indent=2))
+        return int(bool(report["warnings"]))
+    single = args.cmd == "profile"
+    indexes = [args.prompt_index] if single else list(range(10))
+    modes = [(args.n_max,args.p_min)] if single else [(k,p) for k in args.nmax for p in args.pmin]
+    modes.sort(key=lambda m:m!=(3,.70))
+    phases = ["profile"] if single else (["profile","speed"] if args.phase=="both" else [args.phase])
+    reps = 1 if single else args.reps
+    require(all(i in range(10) for i in indexes) and reps>0 and args.max_tokens>=2,"invalid dimensions")
+    require(len(set(modes))==len(modes) and all(2<=k<=5 and 0<=p<=1 for k,p in modes),"invalid modes")
+    require(not args.oracle or "profile" in phases,"oracle requires profile phase")
+    plan = list(schedule(modes,phases,reps,indexes))
+    meta = dict(schema=4,serial=SERIAL,modes=[list(m) for m in modes],phases=phases,reps=reps,
+                prompts=PROMPTS,indexes=indexes,max_tokens=args.max_tokens,window=args.window,
+                oracle=args.oracle,build=args.build,endpoint="/completion")
+    path = Path(args.out) if args.out else None
+    if path:
+        require(not path.is_symlink(),"output symlink refused")
+        path.parent.mkdir(parents=True,exist_ok=True)
+        doc,reference = restore_state(path,meta,plan)
+    else:
+        doc,reference = dict(meta=meta,sessions=[]),{}
+    pending = plan[len(doc["sessions"]):]
+    if pending:
+        require(adb("shell","getprop","ro.product.model")=="CPH2747","wrong device")
+        require(read(DEBUG_ENV) is None,"existing debug_env.properties preserved")
+        with ports() as urls:
             try:
-                res = chat(key, PROMPTS[i], args.max_tokens)
-            except Exception as e:
-                print("ERR requete", n, p, i, r, e, flush=True)
-                continue
-            tm = res["timings"]
-            steps = None
-            if tm.get("draft_n_accepted") is not None and tm.get("predicted_n"):
-                steps = tm["predicted_n"] - tm.get("draft_n_accepted", 0)
-            rec = {"n_max": n, "p_min": p, "prompt_index": i, "rep": r,
-                   "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-                   "content": res["content"], "content_sha256": res["content_sha256"],
-                   "timings": tm, "wall_s": res["wall_s"],
-                   "validated_tps": tm.get("predicted_per_second"),
-                   "step_ms": round(tm["predicted_ms"] / steps, 1) if steps else None,
-                   "accepted_per_step": round(tm["draft_n_accepted"] / steps, 2) if steps else None,
-                   "accepted_ratio": round(tm["draft_n_accepted"] / tm["draft_n"], 4) if tm.get("draft_n") else None}
-            results["requests"].append(rec)
-            results["startup_" + f"{n}_{p}"] = startup
-            tmp = out + ".tmp"
-            json.dump(results, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-            os.replace(tmp, out)
-            print(f"[{n}/{p}] p{i} r{r} {rec['validated_tps']:.2f} tok/s "
-                  f"step={rec['step_ms']}ms acc={rec['accepted_per_step']}/step", flush=True)
+                for step in pending:
+                    result = session(urls,args,*step,reference)
+                    if result.get("profile",{}).get("warnings"):
+                        if path:
+                            save(path.with_name(path.name+".rejected-"+uuid.uuid4().hex),result)
+                        raise ValueError(result["profile"]["warnings"])
+                    doc["sessions"].append(result)
+                    if path:
+                        save(path,doc)
+            finally:
+                start(urls[0])
+    summary = {}
+    for phase in phases:
+        for k,p in modes:
+            rows = [r for s in doc["sessions"] if s["phase"]==phase and
+                    (s["startup"]["n_max"],s["startup"]["p_min"])==(k,p) for r in s["requests"]]
+            summary[f"{phase}/{k}/{p}"] = dict(window=expected_window(k,args.window),n=len(rows),**{
+                key:statistics.median(r[key] for r in rows) for key in ("native_tps","validated_tps")})
+            if phase == "profile":
+                profiles = [s["profile"]["lookahead"] for s in doc["sessions"]
+                            if s["phase"] == phase and s["startup"]["n_max"] == k
+                            and s["startup"]["p_min"] == p]
+                totals = {field:sum(v[field] for v in profiles) for field in PF}
+                totals["pf_hit_pct"] = (100*min(totals["pf_pub"],totals["pf_used"])/totals["pf_pub"]
+                                        if totals["pf_pub"] else None)
+                summary[f"{phase}/{k}/{p}"]["session_totals_including_warmup"] = totals
+    doc["summary"] = summary
+    if path:
+        save(path,doc)
+    print(json.dumps(doc if single else summary,indent=2))
 
 
 def main():
+    global ADB,SERIAL
     ap = argparse.ArgumentParser()
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap.add_argument("--adb",default=ADB)
+    ap.add_argument("--serial",default=SERIAL)
+    sub = ap.add_subparsers(dest="cmd",required=True)
+    offline = sub.add_parser("offline")
+    offline.add_argument("log",help="one PID and one session only")
+    offline.add_argument("--n-max",type=int,default=3)
     p = sub.add_parser("profile")
-    p.add_argument("--n-max", type=int, default=3)
-    p.add_argument("--p-min", type=float, default=0.70)
-    p.add_argument("--prompt-index", type=int, default=0)
-    p.add_argument("--max-tokens", type=int, default=128)
-    p.add_argument("--out", default="")
-    p.set_defaults(fn=cmd_profile)
+    p.add_argument("--n-max",type=int,default=3)
+    p.add_argument("--p-min",type=float,default=.70)
+    p.add_argument("--prompt-index",type=int,default=0)
+    p.add_argument("--out")
     c = sub.add_parser("campaign")
-    c.add_argument("--out", default=r"E:\temp\opencode\hx64_campaign.json")
-    c.add_argument("--nmax", default="2,3,4,5")
-    c.add_argument("--pmin", default="0.60,0.65,0.70,0.75,0.80")
-    c.add_argument("--reps", type=int, default=6)
-    c.add_argument("--max-tokens", type=int, default=128)
-    c.set_defaults(fn=cmd_campaign)
+    c.add_argument("--out",required=True)
+    c.add_argument("--nmax",type=lambda s:list(map(int,s.split(","))),default="2,3,4,5")
+    c.add_argument("--pmin",type=lambda s:list(map(float,s.split(","))),default="0.60,0.65,0.70,0.75,0.80")
+    c.add_argument("--phase",choices=["profile","speed","both"],default="both")
+    c.add_argument("--reps",type=int,default=6)
+    for parser in (c,p):
+        parser.add_argument("--oracle",action="store_true")
+        parser.add_argument("--max-tokens",type=int,default=128)
+        parser.add_argument("--window",type=int,default=None,help="Require fixed W instead of K2=80, K3-5=76")
+        parser.add_argument("--build",default="unspecified",help="build/model fingerprint for resume")
     args = ap.parse_args()
-    if args.cmd == "campaign":
-        args.nmax = [int(x) for x in args.nmax.split(",")]
-        args.pmin = [float(x) for x in args.pmin.split(",")]
-    sys.exit(args.fn(args) or 0)
+    ADB,SERIAL = args.adb,args.serial
+    return run(args)
 
 
-if __name__ == "__main__":
-    main()
+if __name__=="__main__":
+    raise SystemExit(main())
