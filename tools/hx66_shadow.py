@@ -1,24 +1,23 @@
 #!/usr/bin/env python3
-"""HX66-A1 corrected shadow CPU models (offline, no engine change).
+"""HX66-A1 shadow CPU models (offline; no engine change).
 
-Fixes: explicit DFlash2 verify phase vs single decode vs prompt prefill; EMA computed
-on complete chronology and reset per request; explicit ema_ready; train-only outlier
-thresholds, outliers removed from train only (test kept intact); temporal holdout,
-leave-one-prompt-out (LOPO), leak test helpers, naive causal baselines; optional RT2
-route-trace analysis.
+A1-R fixes: explicit native label retained + inferred phase; causal EMA over complete
+chronology before phase filter; robust outliers computed and removed on train only
+(never test); LOPO uses the same robust train per fold and per-fold P90 thresholds;
+request boundaries only on index reset (unless --split-gaps), never on a simple gap;
+RT2 identities are (layer, expert) pairs (40x256), never merged across layers.
 
 Usage: hx66_shadow.py <logcat> [--json] [--phase verify|single|prompt|all]
-                      [--robust] [--slow-ms N] [--route-trace FILE]
+                      [--robust] [--slow-ms N] [--route-trace FILE] [--split-gaps]
 """
 import json, math, re, statistics, sys
 
 
-def parse(path):
+def parse(path, split_gaps=False):
     rows = []
     with open(path, encoding="utf-8", errors="ignore") as fh:
         lines = fh.readlines()
-    last_prefill = None
-    last_decode = None
+    last = {}
     request = 0
     order = 0
     for line in lines:
@@ -35,45 +34,50 @@ def parse(path):
         span, miss, iv = f("span"), f("miss"), f("interval_ms")
         if span != 1 or miss is None or iv is None or tok < 1:
             continue
-        if label == "prefill":
-            if last_prefill is not None and idx != last_prefill + 1:
+        prev = last.get(label)
+        if prev is not None:
+            reset = idx <= prev
+            gap = idx != prev + 1
+            if reset or (split_gaps and gap):
                 request += 1
-            last_prefill = idx
-        else:
-            if last_decode is not None and idx != last_decode + 1:
-                request += 1
-            last_decode = idx
+        last[label] = idx
+        # native label is authoritative; phase is inferred (logcat has no explicit phase)
         phase = "prompt" if tok > 4 else ("verify" if tok > 1 else "single")
         rows.append({"order": order, "request": request, "kind": phase,
-                     "native_label": label, "index": idx, "tok": tok,
-                     "miss": miss, "interval_ms": iv})
+                     "native_label": label, "phase_source": "inferred(tok+native_label)",
+                     "index": idx, "tok": tok, "miss": miss, "interval_ms": iv})
         order += 1
     return rows
 
 
 def causal_rows(rows):
-    """Features known BEFORE each step; EMA over full chronology, reset per request."""
-    out = []
-    for req in sorted({r["request"] for r in rows}):
+    """Features before each step; EMA over full chronology, reset per request."""
+    by_req = {}
+    for r in rows:
+        by_req.setdefault(r["request"], []).append(r)
+    feats = {}
+    for req, seq in by_req.items():
         ema = None
         prev_miss = 0.0
         prev_iv = None
-        for r in [x for x in rows if x["request"] == req]:
-            out.append({"row": r, "tok": r["tok"], "ema": ema if ema is not None else 0.0,
-                        "ema_ready": 1.0 if ema is not None else 0.0,
-                        "prev_miss": prev_miss,
-                        "prev_iv": prev_iv if prev_iv is not None else 0.0,
-                        "prev_iv_ready": 1.0 if prev_iv is not None else 0.0})
+        for r in sorted(seq, key=lambda x: x["order"]):
+            feats[id(r)] = {"row": r, "tok": r["tok"],
+                            "ema": ema if ema is not None else 0.0,
+                            "ema_ready": 1.0 if ema is not None else 0.0,
+                            "prev_miss": prev_miss,
+                            "prev_iv": prev_iv if prev_iv is not None else 0.0,
+                            "prev_iv_ready": 1.0 if prev_iv is not None else 0.0}
             prev_miss = r["miss"]
             prev_iv = r["interval_ms"]
             ema = r["miss"] if ema is None else 0.75 * ema + 0.25 * r["miss"]
-    return sorted(out, key=lambda x: x["row"]["order"])
+    return [feats[id(r)] for r in sorted(rows, key=lambda x: x["order"])]
 
 
 def _solve(X, Y):
-    n, p = len(X), len(X[0]) + 1
-    if n < p + 2:
+    n = len(X)
+    if n < len(X[0]) + 3:
         return None
+    p = len(X[0]) + 1
     A = [[1.0] + list(x) for x in X]
     M = [[math.fsum(A[i][a] * A[i][b] for i in range(n)) for b in range(p)] for a in range(p)]
     v = [math.fsum(A[i][a] * Y[i] for i in range(n)) for a in range(p)]
@@ -102,10 +106,8 @@ def metrics(err):
     ae = sorted(abs(e) for e in err)
     if not ae:
         return {"n": 0}
-    return {"n": len(ae),
-            "rmse": math.sqrt(statistics.mean(e * e for e in err)),
-            "mae": statistics.mean(ae),
-            "p95": ae[min(len(ae) - 1, int(0.95 * len(ae)))]}
+    return {"n": len(ae), "rmse": math.sqrt(statistics.mean(e * e for e in err)),
+            "mae": statistics.mean(ae), "p95": ae[min(len(ae) - 1, int(0.95 * len(ae)))]}
 
 
 def detect(actual, pred, threshold):
@@ -122,122 +124,119 @@ def detect(actual, pred, threshold):
     prec = tp / (tp + fp) if tp + fp else None
     rec = tp / (tp + fn) if tp + fn else None
     spec = tn / (tn + fp) if tn + fp else None
-    f1 = 2 * prec * rec / (prec + rec) if prec is not None and rec is not None and prec + rec else None
+    f1 = 2 * prec * rec / (prec + rec) if prec and rec else None
     return {"threshold_ms": threshold, "tp": tp, "fp": fp, "fn": fn, "tn": tn,
             "precision": prec, "recall": rec, "specificity": spec, "f1": f1}
 
 
-def fit_eval(rows, train_mask, test_mask, slow_ms=None):
-    train = [r for r in rows if train_mask(r)]
-    test = [r for r in rows if test_mask(r)]
+def _outlier_hi(train_rows):
+    if len(train_rows) < 4:
+        return None
+    ivs = sorted(r["interval_ms"] for r in train_rows)
+    q1, q3 = ivs[len(ivs) // 4], ivs[(3 * len(ivs)) // 4]
+    return q3 + 3 * (q3 - q1)
+
+
+def fit_eval(all_rows, train_pred, test_pred, target_pred, robust=False, slow_ms=None):
+    """Returns metrics + _test predictions; robust filtering applies to train only."""
+    feats = {id(f["row"]): f for f in causal_rows(all_rows)}
+    target_rows = [r for r in all_rows if target_pred(r)]
+    train_all = [r for r in target_rows if train_pred(r)]
+    test_rows = [r for r in target_rows if test_pred(r)]
+    hi = _outlier_hi(train_all) if robust else None
+    outliers_train = [r for r in train_all if hi is not None and r["interval_ms"] > hi]
+    ot = {id(r) for r in outliers_train}
+    train = [r for r in train_all if id(r) not in ot]
+    test = test_rows  # test outliers are NEVER removed
     ytr = [r["interval_ms"] for r in train]
-    yte = [r["interval_ms"] for r in test]
-    out = {"n_train": len(train), "n_test": len(test)}
-    # explain model: tok + miss observed
-    X = [(r["tok"], r["miss"]) for r in train]
-    co = _solve(X, ytr) if train else None
-    if co is None:
-        out["explain"] = {"error": "insufficient or singular train"}
-    else:
-        out["explain"] = {"coef": {"const": co[0], "per_tok": co[1], "per_miss": co[2]},
-                          "train_error": metrics([_pred(co, x) - y for x, y in zip(X, ytr)]),
-                          "holdout_error": metrics([_pred(co, (r["tok"], r["miss"])) - r["interval_ms"] for r in test])}
-    # causal features
-    feats = causal_rows(rows)
-    train_f = [f for f in feats if train_mask(f["row"])]
-    test_f = [f for f in feats if test_mask(f["row"])]
-    def cx(f):
-        return (f["tok"], f["ema"], f["prev_miss"], f["prev_iv"])
+    out = {"n_train": len(train), "n_test": len(test), "n_train_outliers": len(outliers_train)}
+    co = _solve([(r["tok"], r["miss"]) for r in train], ytr)
+    out["explain"] = ({"error": "insufficient or singular train"} if co is None else
+                      {"coef": {"const": co[0], "per_tok": co[1], "per_miss": co[2]},
+                       "holdout_error": metrics([_pred(co, (r["tok"], r["miss"])) - r["interval_ms"] for r in test])})
     names = ["tok", "prev_miss_ema", "prev_miss", "prev_interval"]
-    co = _solve([cx(f) for f in train_f], [f["row"]["interval_ms"] for f in train_f]) if train_f else None
+    def cx(r):
+        f = feats[id(r)]
+        return (f["tok"], f["ema"], f["prev_miss"], f["prev_iv"])
+    co = _solve([cx(r) for r in train], ytr)
+    pred_te = None
     if co is None:
         out["causal"] = {"error": "insufficient or singular train"}
+        out["baselines"] = {}
     else:
-        pred_tr = [_pred(co, cx(f)) for f in train_f]
-        pred_te = [_pred(co, cx(f)) for f in test_f]
-        out["causal"] = {
-            "features": names,
-            "coef": {k: v for k, v in zip(["const"] + names, co)},
-            "train_error": metrics([p - f["row"]["interval_ms"] for p, f in zip(pred_tr, train_f)]),
-            "holdout_error": metrics([p - f["row"]["interval_ms"] for p, f in zip(pred_te, test_f)]),
-        }
-        if test_f:
-            thr = slow_ms if slow_ms is not None else sorted(ytr)[min(len(ytr) - 1, int(0.90 * len(ytr)))]
-            out["causal"]["slow_detection"] = detect([f["row"]["interval_ms"] for f in test_f], pred_te, thr)
-    # naive causal baselines
+        out["causal"] = {"features": names,
+                         "coef": {k: v for k, v in zip(["const"] + names, co)},
+                         "holdout_error": metrics([_pred(co, cx(r)) - r["interval_ms"] for r in test])}
+        pred_te = [_pred(co, cx(r)) for r in test]
+        thr = slow_ms if slow_ms is not None else (sorted(ytr)[min(len(ytr) - 1, int(0.90 * len(ytr)))] if ytr else 0.0)
+        out["causal"]["slow_detection"] = detect([r["interval_ms"] for r in test], pred_te, thr)
     med = statistics.median(ytr) if ytr else 0.0
-    baselines = {"median": [med] * len(test_f)}
-    # persistence / interval EMA (known before step; first step fallback train median)
+    # causal baselines computed from full chronology feats (only past info)
     pers, ivema = [], []
-    prev_map = {}
-    for f in feats:
-        r = f["row"]
-        key = r["request"]
-        p = prev_map.get(key)
-        pers.append(p["iv"] if p else med)
-        ivema.append(p["ema"] if p else med)
-        e = r["interval_ms"] if not p else 0.75 * p["ema"] + 0.25 * r["interval_ms"]
-        prev_map[key] = {"iv": r["interval_ms"], "ema": e}
-    tf_set = {id(f["row"]) for f in test_f}
-    p_map = {id(f["row"]): (pers[i], ivema[i]) for i, f in enumerate(feats)}
-    actual_te = [f["row"]["interval_ms"] for f in test_f]
-    for name, vals in (("persistence", [p_map[id(f["row"])][0] for f in test_f]),
-                       ("interval_ema", [p_map[id(f["row"])][1] for f in test_f])):
-        out.setdefault("baselines", {})[name] = {"holdout_error": metrics([p - a for p, a in zip(vals, actual_te)])}
-    out.setdefault("baselines", {})["median"] = {"value": med, "holdout_error": metrics([b - a for b, a in zip(baselines["median"], actual_te)])}
-    # persistent state for leak test API
+    for req in {r["request"] for r in test}:
+        seq = sorted([f for f in feats.values() if f["row"]["request"] == req], key=lambda f: f["row"]["order"])
+        p_iv, p_ema = None, None
+        for f in seq:
+            pers.append(p_iv if p_iv is not None else med)
+            ivema.append(p_ema if p_ema is not None else med)
+            p_iv = f["row"]["interval_ms"]
+            p_ema = p_iv if p_ema is None else 0.75 * p_ema + 0.25 * p_iv
+    # map baseline predictions by row id to test rows
+    base_map = {}
+    for req in sorted({r["request"] for r in all_rows}):
+        seq = sorted([f for f in feats.values() if f["row"]["request"] == req], key=lambda f: f["row"]["order"])
+        p_iv, p_ema = None, None
+        for f in seq:
+            base_map[id(f["row"])] = (p_iv if p_iv is not None else med,
+                                      p_ema if p_ema is not None else med)
+            p_iv = f["row"]["interval_ms"]
+            p_ema = p_iv if p_ema is None else 0.75 * p_ema + 0.25 * p_iv
+    actual = [r["interval_ms"] for r in test]
+    out["baselines"] = {
+        "median": {"value": med, "holdout_error": metrics([med - a for a in actual])},
+        "persistence": {"holdout_error": metrics([base_map[id(r)][0] - r["interval_ms"] for r in test])},
+        "interval_ema": {"holdout_error": metrics([base_map[id(r)][1] - r["interval_ms"] for r in test])},
+    }
+    out["_test"] = {"rows": [r["order"] for r in test], "actual": actual,
+                    "pred": pred_te, "threshold": (slow_ms if slow_ms is not None else
+                                                   (sorted(ytr)[min(len(ytr) - 1, int(0.90 * len(ytr)))] if ytr else 0.0))}
     return out
 
 
-def make_splits(rows, train_mask, test_mask, robust=False, slow_ms=None):
-    """Outliers computed on train only; removed from train only when robust."""
-    train = [r for r in rows if train_mask(r)]
-    if robust and len(train) >= 4:
-        ivs = sorted(r["interval_ms"] for r in train)
-        q1, q3 = ivs[len(ivs) // 4], ivs[(3 * len(ivs)) // 4]
-        hi = q3 + 3 * (q3 - q1)
-        outliers = [r for r in train if r["interval_ms"] > hi]
-    else:
-        outliers = []
-    kept_out = {id(r) for r in outliers}
-    return fit_eval(rows, lambda r: train_mask(r) and id(r) not in kept_out,
-                    test_mask, slow_ms), len(outliers)
-
-
-def leave_one_prompt_out(rows, robust=False, slow_ms=None):
-    reqs = sorted({r["request"] for r in rows})
+def leave_one_prompt_out(all_rows, target_pred, robust=False, slow_ms=None):
+    reqs = sorted({r["request"] for r in all_rows if target_pred(r)})
     if len(reqs) < 2:
         return {"error": "need at least 2 requests"}
-    errs, actual, pred, slow = [], [], [], []
-    per = []
+    errs, folds, all_tp = [], [], None
+    tp = fp = fn = tn = 0
     for q in reqs:
-        rep, _ = make_splits(rows, lambda r, q=q: r["request"] != q, lambda r, q=q: r["request"] == q,
-                             robust=robust, slow_ms=slow_ms)
+        rep = fit_eval(all_rows, lambda r, q=q: r["request"] != q, lambda r, q=q: r["request"] == q,
+                       target_pred, robust=robust, slow_ms=slow_ms)
         if "holdout_error" not in rep.get("causal", {}):
             continue
-        per.append({"request": q, "n": rep["n_test"], "mae": rep["causal"]["holdout_error"]["mae"],
-                    "rmse": rep["causal"]["holdout_error"]["rmse"]})
-        # recompute predicted values for aggregation
-        tr = [r for r in rows if r["request"] != q]
-        te = [r for r in rows if r["request"] == q]
-        feats = causal_rows(rows)
-        tf = [f for f in feats if f["row"]["request"] != q]
-        tef = [f for f in feats if f["row"]["request"] == q]
-        co = _solve([(f["tok"], f["ema"], f["prev_miss"], f["prev_iv"]) for f in tf],
-                    [f["row"]["interval_ms"] for f in tf]) if tf else None
-        if co is None:
-            continue
-        for f in tef:
-            p = _pred(co, (f["tok"], f["ema"], f["prev_miss"], f["prev_iv"]))
-            pred.append(p); actual.append(f["row"]["interval_ms"]); errs.append(p - f["row"]["interval_ms"])
-    if not actual:
+        folds.append({"request": q, "n": rep["n_test"], "mae": rep["causal"]["holdout_error"]["mae"],
+                      "rmse": rep["causal"]["holdout_error"]["rmse"],
+                      "threshold_ms": rep["_test"]["threshold"]})
+        for a, p in zip(rep["_test"]["actual"], rep["_test"]["pred"]):
+            thr = rep["_test"]["threshold"] if slow_ms is None else slow_ms
+            errs.append(p - a)
+            if p >= thr and a >= thr: tp += 1
+            elif p >= thr: fp += 1
+            elif a >= thr: fn += 1
+            else: tn += 1
+    if not errs:
         return {"error": "insufficient LOPO folds"}
-    ytr = [r["interval_ms"] for r in rows]
-    thr = slow_ms if slow_ms is not None else sorted(ytr)[min(len(ytr) - 1, int(0.90 * len(ytr)))]
-    return {"folds": per, "error": metrics(errs), "slow_detection": detect(actual, pred, thr)}
+    prec = tp / (tp + fp) if tp + fp else None
+    rec = tp / (tp + fn) if tp + fn else None
+    spec = tn / (tn + fp) if tn + fp else None
+    f1 = 2 * prec * rec / (prec + rec) if prec and rec else None
+    return {"folds": folds, "error": metrics(errs),
+            "slow_detection": {"tp": tp, "fp": fp, "fn": fn, "tn": tn,
+                               "precision": prec, "recall": rec, "specificity": spec, "f1": f1}}
 
 
 def parse_rt2(path):
+    """Return {(epoch, layer): {'phase': str, 'experts': set[int]}} keyed per layer."""
     epochs = {}
     with open(path, encoding="utf-8", errors="ignore") as fh:
         for line in fh:
@@ -252,23 +251,30 @@ def parse_rt2(path):
                 continue
             if rows_n * nused != len(ids) or any(e < 0 or e >= 256 for e in ids):
                 continue
-            epochs.setdefault((ep, phase), []).append(set(ids))
+            epochs[(ep, layer)] = {"phase": phase, "experts": set(ids)}
     return epochs
 
 
 def rt2_report(path):
     ep = parse_rt2(path)
-    verify = sorted((k, v) for k, v in ep.items() if k[1] == "VERIFY")
+    by_epoch = {}
+    for (e, layer), v in ep.items():
+        if v["phase"] == "VERIFY":
+            by_epoch.setdefault(e, {})[layer] = v["experts"]
     stats = []
     prev = None
-    for (ep, phase), layers in verify:
-        all_ids = set().union(*layers)
-        new = len(all_ids - prev) if prev is not None else len(all_ids)
-        stats.append({"epoch": ep, "layers": len(layers), "unique": len(all_ids), "new_vs_prev": new})
-        prev = all_ids
+    for e in sorted(by_epoch):
+        layers = by_epoch[e]
+        pairs = {(l, x) for l, s in layers.items() for x in s}
+        new = len(pairs - prev) if prev is not None else len(pairs)
+        stats.append({"epoch": e, "layers": len(layers), "unique_pairs": len(pairs),
+                      "per_layer_unique": sum(len(s) for s in layers.values()),
+                      "new_pairs_vs_prev": new})
+        prev = pairs
     return {"verify_epochs": len(stats), "stats": stats[:50],
-            "mean_unique": statistics.mean(s["unique"] for s in stats) if stats else None,
-            "mean_new": statistics.mean(s["new_vs_prev"] for s in stats) if stats else None}
+            "mean_unique_pairs": statistics.mean(s["unique_pairs"] for s in stats) if stats else None,
+            "mean_new_pairs": statistics.mean(s["new_pairs_vs_prev"] for s in stats) if stats else None,
+            "different_layers_are_distinct_pairs": True}
 
 
 def main():
@@ -279,26 +285,29 @@ def main():
     phase = args[args.index("--phase") + 1] if "--phase" in args else "verify"
     slow_ms = float(args[args.index("--slow-ms") + 1]) if "--slow-ms" in args else None
     robust = "--robust" in args
+    split_gaps = "--split-gaps" in args
     route = args[args.index("--route-trace") + 1] if "--route-trace" in args else None
-    all_rows = parse(path)
-    rows = [r for r in all_rows if phase == "all" or r["kind"] == phase]
+    all_rows = parse(path, split_gaps=split_gaps)
+    target = lambda r: phase == "all" or r["kind"] == phase
+    rows = [r for r in all_rows if target(r)]
     if len(rows) < 4:
         raise SystemExit("insufficient steps")
-    # temporal split by order (middle half)
     half = len(rows) // 2
-    idx = {id(r): i for i, r in enumerate(rows)}
-    temporal, n_out = make_splits(rows, lambda r: idx[id(r)] < half, lambda r: idx[id(r)] >= half,
-                                  robust=robust, slow_ms=slow_ms)
-    rep = {"steps": len(rows), "phase": phase, "requests": len({r["request"] for r in rows}),
-           "classes": sorted({r["kind"] for r in rows}), "tok_range": [min(r["tok"] for r in rows), max(r["tok"] for r in rows)],
-           "outliers_train": n_out, "temporal": temporal,
-           "lopo": leave_one_prompt_out(rows, robust=robust, slow_ms=slow_ms)}
+    test_ids = {id(r) for r in rows[half:]}
+    temporal = fit_eval(all_rows, lambda r: target(r) and id(r) not in test_ids,
+                        lambda r: id(r) in test_ids, target, robust=robust, slow_ms=slow_ms)
+    lopo = leave_one_prompt_out(all_rows, target, robust=robust, slow_ms=slow_ms)
+    temporal.pop("_test", None)
+    rep = {"steps": len(rows), "phase": phase,
+           "requests": len({r["request"] for r in rows}),
+           "request_detection": "index-reset" + ("+gaps" if split_gaps else " (gaps ignored: use --split-gaps or explicit markers)"),
+           "phase_source": "native label + tok inference (logcat has no explicit phase)",
+           "classes": sorted({r["kind"] for r in rows}),
+           "tok_range": [min(r["tok"] for r in rows), max(r["tok"] for r in rows)],
+           "outliers_train": temporal.get("n_train_outliers"), "temporal": temporal, "lopo": lopo}
     if route:
         rep["route_trace"] = rt2_report(route)
-    if "--json" in args:
-        print(json.dumps(rep, indent=2))
-    else:
-        print(json.dumps(rep, indent=2))
+    print(json.dumps(rep, indent=2))
 
 
 if __name__ == "__main__":
