@@ -165,7 +165,56 @@ export class ToolRegistry {
     return cfg.map((s) => ({
       id: s.id, name: s.name, url: s.url, error: s.error || '',
       tools: [...this.tools.values()].filter((t) => t.kind === 'mcp' && t.mcpServerId === s.id).map((t) => t.id),
+      details: [...this.tools.values()].filter((t) => t.kind === 'mcp' && t.mcpServerId === s.id).map((t) => ({
+        id: t.id, name: t.mcpToolName || t.id, description: t.description || '',
+        confirm: Boolean(t.confirm), actionClass: toolActionClass(t),
+      })),
     }));
+  }
+
+  async mcpRefreshServer(id) {
+    const servers = this.mcpConfig();
+    const server = servers.find((s) => s.id === id);
+    if (!server) return null;
+    try {
+      const count = await this.registerMcpTools(server);
+      server.error = '';
+      server.toolsCount = count;
+    } catch (e) {
+      server.error = e.message;
+      for (const [tid, t] of [...this.tools.entries()]) {
+        if (t.mcpServerId === server.id) this.tools.delete(tid);
+      }
+    }
+    const all = servers.map((s) => (s.id === server.id ? server : s));
+    this.store.write('mcp_servers', all);
+    this.mcpLastAttempt = Date.now();
+    return this.mcpServersStatus().find((s) => s.id === id) || null;
+  }
+
+  mcpServerDetails(id) {
+    const s = this.mcpConfig().find((x) => x.id === id);
+    if (!s) return null;
+    return {
+      id: s.id, name: s.name, url: s.url, error: s.error || '',
+      tools: [...this.tools.values()].filter((t) => t.kind === 'mcp' && t.mcpServerId === s.id).map((t) => ({
+        id: t.id, name: t.mcpToolName || t.id, description: t.description || '',
+        confirm: Boolean(t.confirm), actionClass: toolActionClass(t), params: t.params || {},
+        schema: t.mcpInputSchema || null,
+      })),
+    };
+  }
+
+  async testMcpTool(serverId, toolName, args = {}) {
+    const s = this.mcpConfig().find((x) => x.id === serverId);
+    if (!s) throw new Error('serveur MCP inconnu');
+    const reg = [...this.tools.values()].find((t) => t.mcpServerId === serverId && (t.mcpToolName === toolName || t.id === toolName));
+    if (reg?.confirm) throw new Error('outil sensible (confirmation requise) : test refuse via API, utiliser l UI Hexora');
+    const name = reg?.mcpToolName || String(toolName || '').trim();
+    if (!name) throw new Error('outil MCP requis');
+    const started = Date.now();
+    const text = await this.invokeMcp(s, name, (args && typeof args === 'object') ? args : {});
+    return { ok: true, serverId, tool: name, text: String(text || '').slice(0, 2000), durationMs: Date.now() - started };
   }
 
   async mcpRpc(server, method, params, { notification = false } = {}) {
@@ -251,6 +300,7 @@ export class ToolRegistry {
         params,
         mcpServerId: server.id,
         mcpToolName: t.name,
+        mcpInputSchema: t.inputSchema || null,
         available: async () => {
           const cur = this.mcpConfig().find((s) => s.id === server.id);
           return cur ? { ok: true, reason: '' } : { ok: false, reason: 'serveur MCP supprime' };

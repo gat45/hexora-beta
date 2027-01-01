@@ -25,6 +25,9 @@
             <div id="view-title" class="app-name">Hexora</div>
             <div id="session-title" class="sub"></div>
           </div>
+          <button id="conn-health" class="engine-pill" title="Connecteurs">
+            <span class="dot ok"></span><span id="conn-health-text">🔌 …</span>
+          </button>
           <button id="engine-pill" class="engine-pill" title="Moteurs &amp; IA">
             <span id="health-dot" class="dot"></span>
             <span id="engine-label">moteur…</span>
@@ -37,6 +40,7 @@
           <section id="view-chat" class="view active">
             <div id="messages" class="messages"></div>
             <div id="confirm-slot" class="confirm-slot"></div>
+            <div id="active-skills" class="quick-row skill-row" hidden></div>
             <form id="composer" class="composer">
               <div class="quick-row">
                 <select id="agent-select" class="chip" title="Agent actif" aria-label="Agent actif"></select>
@@ -275,7 +279,12 @@
               <form id="skill-form" class="memory-form">
                 <input id="skill-name" type="text" placeholder="Nom de la compétence" required />
                 <input id="skill-desc" type="text" placeholder="Description courte" />
-                <textarea id="skill-instructions" rows="2" placeholder="Instructions de la compétence…"></textarea>
+                <input id="skill-when" type="text" placeholder="Quand l'utiliser (ex: avant toute action UI)" />
+                <textarea id="skill-instructions" rows="2" placeholder="Instructions / addendum système (court, 800 car. max)…"></textarea>
+                <input id="skill-tools" type="text" placeholder="Outils autorisés (ex: android_ui, app_card ; vide = tous)" />
+                <input id="skill-connectors" type="text" placeholder="Connecteurs requis (ex: bridge, mcp:m123 ; optionnel)" />
+                <input id="skill-steps" type="number" min="1" max="20" placeholder="maxSteps (optionnel)" />
+                <select id="skill-mode" title="Mode imposé"><option value="">Mode libre</option><option value="LOCAL">LOCAL</option><option value="INTERNET">INTERNET</option><option value="AUTO">AUTO</option></select>
                 <button type="submit" class="btn primary">Créer la compétence</button>
               </form>
               <div id="skills-list" class="cards"></div>
@@ -300,37 +309,27 @@
               </div>
             </div>
           </section>
-          <section id="view-engines" class="view">
+          <section id="view-connectors" class="view">
             <div class="panel-scroll">
               <div class="panel-head">
                 <div>
-                  <h2>Moteurs &amp; IA</h2>
-                  <p class="muted">État réel des moteurs locaux et des ponts IA / OEM de l'appareil.</p>
+                  <h2>Connecteurs</h2>
+                  <p class="muted">Surface unique des entr?es/sorties : bridge Android, moteur local, Gmail, serveurs MCP sortants.</p>
                 </div>
-                <button id="engines-refresh" class="btn ghost">Rafraîchir</button>
+                <button id="connectors-refresh" class="btn ghost">Rafra?chir</button>
               </div>
-              <div id="engines-list" class="cards"></div>
+              <div id="connectors-list" class="cards"></div>
 
-              <div class="panel-head">
-                <div>
-                  <h2>Télécharger un modèle MobiInfer</h2>
-                  <p class="muted">Dépôts publics MobiInfer (ModelScope / HuggingFace), vérification SHA-256, reprise HTTP Range. Enregistrés dans <code>/sdcard/HexoraModels</code> puis détectés automatiquement comme modèles partagés.</p>
+              <div class="panel-head"><h2>Serveurs MCP sortants</h2></div>
+              <div class="dash-card">
+                <div class="mcp-form">
+                  <input id="mcp-name" type="text" placeholder="Nom (ex: tools)" />
+                  <input id="mcp-url" type="text" placeholder="URL MCP Streamable HTTP (ex: http://127.0.0.1:9000/mcp)" />
+                  <input id="mcp-headers" type="text" placeholder='Headers JSON optionnel : {"Authorization":"Bearer ..."}' />
+                  <button type="button" id="mcp-add" class="btn primary sm">Ajouter le serveur</button>
                 </div>
-                <button id="models-refresh" class="btn ghost">Actualiser</button>
+                <div id="mcp-list" class="cards"></div>
               </div>
-              <div id="models-storage-info" class="muted note"></div>
-              <div id="models-job" class="card model-job" style="display:none"></div>
-              <div id="models-catalog" class="cards"></div>
-
-              <div class="panel-head"><h2>Fournisseur du chat</h2></div>
-              <div class="engine-config">
-                <select id="provider-select" class="select"></select>
-                <button id="btn-settings" class="btn ghost">⚙ Régler</button>
-              </div>
-              <p class="muted note">
-                MobiInfer Qwen4 (8080) et OP15 HTP (8899) sont joints via <code>adb forward</code> ou l'app Android.
-                AICore / Gemini Nano et AI Unit passent par le pont natif s'il existe, sinon par l'API OP15 Toolkit.
-              </p>
 
               <div class="panel-head"><h2>Gmail (OAuth 2.0)</h2></div>
               <div class="dash-card">
@@ -345,22 +344,45 @@
                   <div class="row">
                     <button type="button" id="gmail-save" class="btn ghost sm">Enregistrer</button>
                     <button type="button" id="gmail-connect" class="btn primary sm">Connecter Gmail</button>
-                    <button type="button" id="gmail-disconnect" class="btn ghost sm">Déconnecter</button>
+                    <button type="button" id="gmail-disconnect" class="btn ghost sm">D?connecter</button>
                   </div>
                   <div id="gmail-status" class="muted"></div>
                 </div>
               </div>
+            </div>
+          </section>
 
-              <div class="panel-head"><h2>Serveurs MCP sortants</h2></div>
-              <div class="dash-card">
-                <div class="mcp-form">
-                  <input id="mcp-name" type="text" placeholder="Nom (ex: tools)" />
-                  <input id="mcp-url" type="text" placeholder="URL MCP Streamable HTTP (ex: http://127.0.0.1:9000/mcp)" />
-                  <input id="mcp-headers" type="text" placeholder='Headers JSON optionnel : {"Authorization":"Bearer ..."}' />
-                  <button type="button" id="mcp-add" class="btn primary sm">Ajouter le serveur</button>
+          <section id="view-engines" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Moteurs &amp; IA</h2>
+                  <p class="muted">?tat r?el des moteurs locaux et des ponts IA / OEM de l'appareil.</p>
                 </div>
-                <div id="mcp-list" class="cards"></div>
+                <button id="engines-refresh" class="btn ghost">Rafra?chir</button>
               </div>
+              <div id="engines-list" class="cards"></div>
+
+              <div class="panel-head">
+                <div>
+                  <h2>T?l?charger un mod?le MobiInfer</h2>
+                  <p class="muted">D?p?ts publics MobiInfer (ModelScope / HuggingFace), v?rification SHA-256, reprise HTTP Range. Enregistr?s dans <code>/sdcard/HexoraModels</code> puis d?tect?s automatiquement comme mod?les partag?s.</p>
+                </div>
+                <button id="models-refresh" class="btn ghost">Actualiser</button>
+              </div>
+              <div id="models-storage-info" class="muted note"></div>
+              <div id="models-job" class="card model-job" style="display:none"></div>
+              <div id="models-catalog" class="cards"></div>
+
+              <div class="panel-head"><h2>Fournisseur du chat</h2></div>
+              <div class="engine-config">
+                <select id="provider-select" class="select"></select>
+                <button id="btn-settings" class="btn ghost">? R?gler</button>
+              </div>
+              <p class="muted note">
+                MobiInfer Qwen4 (8080) et OP15 HTP (8899) sont joints via <code>adb forward</code> ou l'app Android.
+                AICore / Gemini Nano et AI Unit passent par le pont natif s'il existe, sinon par l'API OP15 Toolkit.
+              </p>
             </div>
           </section>
         </main>
@@ -398,6 +420,7 @@
               <div class="nav-label">Configuration</div>
               <button class="nav-item tab" data-view="performance"><span>▥</span> Performances</button>
               <button class="nav-item tab" data-view="engines"><span>🧠</span> Moteurs &amp; IA</button>
+              <button class="nav-item tab" data-view="connectors"><span>🔌</span> Connecteurs</button>
               <button class="nav-item tab" data-view="agents"><span>🤖</span> Agents &amp; compétences</button>
               <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
               <button class="nav-item tab" data-view="memory"><span>📌</span> Mémoire</button>

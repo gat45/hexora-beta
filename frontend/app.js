@@ -51,6 +51,8 @@ const state = {
   agentId: localStorage.getItem('hexora.agent') || 'agent_default',
   agents: [],
   skills: [],
+  activeSkillIds: [],
+  connectors: [],
 };
 
 // ---------- utilitaires ----------
@@ -276,13 +278,22 @@ function addError(text) {
   scrollBottom();
 }
 
+function toolDisplayName(toolId) {
+  const id = String(toolId || '');
+  if (id.startsWith('mcp_')) {
+    const rest = id.replace(/^mcp_m[^_]*_/, '');
+    return `MCP · ${rest}`;
+  }
+  return id;
+}
+
 function makeToolCard(toolId, args, status = 'running', result = '', durationMs = null) {
   const card = document.createElement('div');
   card.className = 'tool-card';
   const statusLabel = { running: 'en cours', ok: 'ok', err: 'échec', cancelled: 'annulé' }[status] || status;
   card.innerHTML = `
     <div class="tool-head">
-      <span class="tool-id">${escapeHtml(toolId)}</span>
+      <span class="tool-id">${escapeHtml(toolDisplayName(toolId))}</span>
       <span class="tool-status ${status}">${statusLabel}${durationMs != null ? ` · ${durationMs} ms` : ''}</span>
     </div>
     <div class="tool-args"></div>
@@ -470,6 +481,8 @@ async function refreshSession() {
   try {
     const s = await api(`/api/sessions/${state.sessionId}`);
     state.session = s;
+    state.activeSkillIds = Array.isArray(s.activeSkillIds) ? s.activeSkillIds : [];
+    renderActiveSkills();
     if (state.view === 'chat') renderSessionMessages(s);
     return true;
   } catch { return false; }
@@ -561,6 +574,8 @@ async function ensureSession() {
   const created = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ provider: state.provider, agentId: state.agentId }) });
   state.sessionId = created.id;
   state.session = created;
+  state.activeSkillIds = Array.isArray(created.activeSkillIds) ? created.activeSkillIds : [];
+  renderActiveSkills();
   return created.id;
 }
 
@@ -781,6 +796,8 @@ async function openSession(id) {
   const session = await api(`/api/sessions/${id}`);
   state.sessionId = session.id;
   state.session = session;
+  state.activeSkillIds = Array.isArray(session.activeSkillIds) ? session.activeSkillIds : [];
+  renderActiveSkills();
   if (session.provider && state.providers[session.provider]) {
     state.provider = session.provider;
     $('#provider-select').value = session.provider;
@@ -797,6 +814,8 @@ function newChat() {
   state.sessionId = null;
   state.session = null;
   state.pending = null;
+  state.activeSkillIds = [];
+  renderActiveSkills();
   renderConfirm();
   $('#session-title').textContent = '';
   renderEmptyState();
@@ -822,7 +841,7 @@ function switchView(view) {
     t.classList.toggle('active', mainTabs.includes(view) ? t.dataset.tab === view : t.dataset.tab === 'more');
   });
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { performance: 'Performances', chat: 'Hexora', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Missions', engines: 'Moteurs & IA', agents: 'Agents & compétences', screen: 'Écran du téléphone' }[view] || view;
+  $('#view-title').textContent = { performance: 'Performances', chat: 'Hexora', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Missions', engines: 'Moteurs & IA', connectors: 'Connecteurs', agents: 'Agents & compétences', screen: 'Écran du téléphone' }[view] || view;
   if (view === 'screen') startMirror(); else stopMirror();
   if (view === 'op15') startOp15(); else stopOp15();
   if (view === 'notes') loadNotes().catch((e) => alert(e.message));
@@ -830,11 +849,14 @@ function switchView(view) {
   if (view === 'memory') { loadMemory().catch((e) => alert(e.message)); loadAppCards().catch((e) => alert(e.message)); }
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
   if (view === 'agents') loadAgents().catch((e) => alert(e.message));
+  if (view === 'connectors') {
+    loadConnectors().catch((e) => alert(e.message));
+    loadGmailStatus().catch(() => {});
+    loadMcpServers().catch(() => {});
+  }
   if (view === 'engines') {
     loadEngines().catch((e) => alert(e.message));
     loadModelsView().catch((e) => alert(e.message));
-    loadGmailStatus().catch(() => {});
-    loadMcpServers().catch(() => {});
   } else {
     stopModelPolling();
   }
@@ -997,6 +1019,67 @@ async function connectGmail() {
   } catch (e) { alert(e.message); }
 }
 
+async function loadConnectors() {
+  const data = await api('/api/connectors');
+  state.connectors = Array.isArray(data.connectors) ? data.connectors : [];
+  const okCount = state.connectors.filter((c) => c.ok).length;
+  const total = state.connectors.length;
+  const pill = $('#conn-health-text');
+  if (pill) pill.textContent = `🔌 ${okCount}/${total}`;
+  const list = $('#connectors-list');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!state.connectors.length) list.innerHTML = '<div class="muted">Aucun connecteur détecté.</div>';
+  for (const c of state.connectors) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const caps = (c.capabilities || []).slice(0, 6).join(', ');
+    card.innerHTML = `
+      <div class="grow">
+        <div class="summary">${c.ok ? '●' : '○'} ${escapeHtml(c.label)} <span class="pill">${escapeHtml(c.kind || '')}</span></div>
+        <div class="meta${c.ok ? ' ok' : ' err'}">${escapeHtml(c.state || '')}${c.detail ? ` · ${escapeHtml(String(c.detail).slice(0, 160))}` : ''}</div>
+        ${caps ? `<div class="meta">${escapeHtml(caps)}</div>` : ''}
+      </div>`;
+    list.appendChild(card);
+  }
+}
+
+async function toggleMcpToolsDetail(card, s, box) {
+  if (!box.hidden) { box.hidden = true; return; }
+  box.hidden = false;
+  box.textContent = 'Chargement…';
+  try {
+    const d = await api(`/api/mcp/servers/${encodeURIComponent(s.id)}/tools`);
+    box.innerHTML = '';
+    if (!d.tools || !d.tools.length) { box.textContent = 'Aucun outil enregistré.'; return; }
+    for (const t of d.tools) {
+      const row = document.createElement('div');
+      row.className = 'meta';
+      row.textContent = `${t.actionClass || 'read'} · ${t.name}${t.confirm ? ' · confirmation' : ''}`;
+      if (!t.confirm) {
+        const btn = document.createElement('button');
+        btn.className = 'btn ghost sm';
+        btn.textContent = 'Tester';
+        btn.onclick = async () => {
+          const raw = prompt(`Arguments JSON pour ${t.name}`, '{}');
+          if (raw === null) return;
+          let args = {};
+          try { args = JSON.parse(raw || '{}'); } catch { alert('JSON invalide'); return; }
+          btn.disabled = true;
+          try {
+            const r = await api(`/api/mcp/servers/${encodeURIComponent(s.id)}/test`, { method: 'POST', body: JSON.stringify({ tool: t.name, args }) });
+            alert(`${r.ok ? 'OK' : 'ERREUR'} (${r.durationMs ?? '?'} ms) :\n${String(r.text || r.error || '').slice(0, 1200)}`);
+          } catch (e) { alert(e.message); }
+          finally { btn.disabled = false; }
+        };
+        row.appendChild(document.createTextNode(' '));
+        row.appendChild(btn);
+      }
+      box.appendChild(row);
+    }
+  } catch (e) { box.textContent = `Erreur : ${e.message}`; }
+}
+
 async function loadMcpServers() {
   const servers = await api('/api/mcp/servers');
   const list = $('#mcp-list');
@@ -1006,17 +1089,65 @@ async function loadMcpServers() {
   for (const s of servers) {
     const card = document.createElement('div');
     card.className = 'card';
+    card.style.flexDirection = 'column';
     card.innerHTML = `
-      <div class="grow">
-        <div class="title">${escapeHtml(s.name)} <span class="muted">${escapeHtml(s.url)}</span></div>
-        <div class="meta${s.error ? ' err' : ' ok'}">${s.tools.length} outil(s)${s.error ? ` · erreur : ${escapeHtml(s.error)}` : ' · connecté'}</div>
+      <div style="display:flex;width:100%;gap:8px;align-items:center">
+        <div class="grow">
+          <div class="title">${escapeHtml(s.name)} <span class="muted">${escapeHtml(s.url)}</span></div>
+          <div class="meta${s.error ? ' err' : ' ok'}">${s.tools.length} outil(s)${s.error ? ` · erreur : ${escapeHtml(s.error)}` : ' · connecté'}</div>
+        </div>
+        <button class="btn ghost sm" data-act="refresh" title="Rafraîchir">↻</button>
+        <button class="btn ghost sm" data-act="detail" title="Détail outils">▾</button>
+        <button class="btn ghost sm" data-act="del" title="Supprimer">✕</button>
       </div>
-      <button class="btn ghost sm">✕</button>`;
-    card.querySelector('button').onclick = async () => {
+      <div class="mcp-tools-detail" hidden style="width:100%"></div>`;
+    const box = card.querySelector('.mcp-tools-detail');
+    card.querySelector('[data-act="detail"]').onclick = () => toggleMcpToolsDetail(card, s, box);
+    card.querySelector('[data-act="refresh"]').onclick = async () => {
+      try { await api(`/api/mcp/servers/${encodeURIComponent(s.id)}/refresh`, { method: 'POST' }); await loadMcpServers(); await loadConnectors().catch(() => {}); }
+      catch (e) { alert(e.message); }
+    };
+    card.querySelector('[data-act="del"]').onclick = async () => {
       await api(`/api/mcp/servers/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
       loadMcpServers().catch(() => {});
+      loadConnectors().catch(() => {});
     };
     list.appendChild(card);
+  }
+}
+
+function renderActiveSkills() {
+  const el = $('#active-skills');
+  if (!el) return;
+  el.innerHTML = '';
+  const ids = Array.isArray(state.activeSkillIds) ? state.activeSkillIds : [];
+  el.hidden = ids.length === 0;
+  for (const id of ids) {
+    const sk = state.skills.find((s) => s.id === id);
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'chip skill-chip active';
+    chip.title = 'Retirer ce skill de la session';
+    chip.textContent = `Skill · ${sk ? sk.name : id} ×`;
+    chip.onclick = async () => {
+      const next = ids.filter((x) => x !== id);
+      try {
+        if (state.sessionId) {
+          const r = await api(`/api/sessions/${state.sessionId}/skills`, { method: 'POST', body: JSON.stringify({ ids: next }) });
+          state.activeSkillIds = r.activeSkillIds || next;
+        } else state.activeSkillIds = next;
+        renderActiveSkills();
+      } catch (e) { alert(e.message); }
+    };
+    el.appendChild(chip);
+  }
+  if (ids.length) {
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'chip';
+    add.textContent = '＋ Skill';
+    add.onclick = () => switchView('agents');
+    el.appendChild(add);
   }
 }
 
@@ -1979,13 +2110,31 @@ function renderAgentsLists() {
     for (const s of state.skills) {
       const card = document.createElement('div');
       card.className = 'card';
+      const tools = (s.allowedTools || []).slice(0, 6).join(', ');
+      const conns = (s.connectors || []).join(', ');
       card.innerHTML = `
         <div class="grow">
-          <div class="summary">${escapeHtml(s.name)}</div>
+          <div class="summary">${escapeHtml(s.name)} ${s.enabled === false ? '<span class="pill">off</span>' : ''}</div>
           <div class="meta">${escapeHtml(s.description || '')}</div>
-          <div class="meta">${escapeHtml((s.instructions || '').slice(0, 200))}</div>
+          ${s.whenToUse ? `<div class="meta">Quand : ${escapeHtml(s.whenToUse)}</div>` : ''}
+          ${tools ? `<div class="meta">Outils : ${escapeHtml(tools)}</div>` : ''}
+          ${conns ? `<div class="meta">Connecteurs : ${escapeHtml(conns)}</div>` : ''}
+          ${s.policy && (s.policy.maxSteps || s.policy.mode) ? `<div class="meta">Policy : ${s.policy.maxSteps ? `max ${s.policy.maxSteps} étapes` : ''}${s.policy.mode ? ` · ${s.policy.mode}` : ''}</div>` : ''}
+          <div class="meta">${escapeHtml((s.systemAddendum || s.instructions || '').slice(0, 160))}</div>
         </div>
+        <button class="btn ghost sm" data-use title="Activer ce skill dans le chat">Utiliser</button>
         <button class="btn ghost sm" data-del title="Supprimer">✕</button>`;
+      card.querySelector('[data-use]').onclick = async () => {
+        try {
+          const next = [...new Set([...(state.activeSkillIds || []), s.id])];
+          if (!state.sessionId) await ensureSession();
+          const r = await api(`/api/sessions/${state.sessionId}/skills`, { method: 'POST', body: JSON.stringify({ ids: next }) });
+          state.activeSkillIds = r.activeSkillIds || next;
+          if (r.warnings && r.warnings.length) alert(`Skill activé avec avertissements connecteurs : ${r.warnings.map((w) => `${w.skill}: ${w.connector}`).join(', ')}`);
+          renderActiveSkills();
+          switchView('chat');
+        } catch (e) { alert(e.message); }
+      };
       card.querySelector('[data-del]').onclick = async () => {
         try { await api(`/api/skills/${encodeURIComponent(s.id)}`, { method: 'DELETE' }); await loadAgents(); }
         catch (e) { alert(e.message); }
@@ -2047,10 +2196,19 @@ function initAgentsUI() {
     const name = ($('#skill-name')?.value || '').trim();
     if (!name) return;
     try {
+      const steps = Number($('#skill-steps')?.value);
+      const mode = ($('#skill-mode')?.value || '').trim();
+      const connectors = ($('#skill-connectors')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
+      const allowedTools = ($('#skill-tools')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
       await api('/api/skills', { method: 'POST', body: JSON.stringify({
         name,
         description: ($('#skill-desc')?.value || '').trim(),
+        whenToUse: ($('#skill-when')?.value || '').trim(),
         instructions: ($('#skill-instructions')?.value || '').trim(),
+        systemAddendum: ($('#skill-instructions')?.value || '').trim(),
+        allowedTools,
+        connectors,
+        policy: { maxSteps: Number.isFinite(steps) && steps > 0 ? steps : null, mode: mode || null, confirm: 'inherit' },
       }) });
       skillForm.reset();
       await loadAgents();
@@ -2091,6 +2249,11 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   $('#mode-btn').onclick = cycleMode;
   updateModeBtn();
   initAgentsUI();
+  const connRefresh = $('#connectors-refresh');
+  if (connRefresh) connRefresh.onclick = () => { loadConnectors().catch((e) => alert(e.message)); loadMcpServers().catch(() => {}); loadGmailStatus().catch(() => {}); };
+  const connPill = $('#conn-health');
+  if (connPill) connPill.onclick = () => switchView('connectors');
+  loadConnectors().catch(() => {});
   document.querySelectorAll('.chip[data-quick]').forEach((c) => {
     c.onclick = () => {
       const q = c.dataset.quick === 'screen'
@@ -2347,7 +2510,7 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
   setupProfiler();
   const startView = new URLSearchParams(location.search).get('view');
-  if (startView && ['performance', 'chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'agents', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);
+  if (startView && ['performance', 'chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'connectors', 'agents', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);
 }
 
 init();

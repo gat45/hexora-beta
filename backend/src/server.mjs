@@ -13,7 +13,7 @@ import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs'
 import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
 import { addMemory, searchMemory, formatMemoryHits, memoryCoverage, normalizeMemoryItems } from './memory.mjs';
 import { samplePlatform, tickPlatform, clearPlatformCache } from './platform.mjs';
-import { listAgents, createAgent, updateAgent, deleteAgent, listSkills, createSkill, updateSkill, deleteSkill, getAgent, DEFAULT_AGENT_ID } from './agents.mjs';
+import { listAgents, createAgent, updateAgent, deleteAgent, listSkills, createSkill, updateSkill, deleteSkill, getAgent, DEFAULT_AGENT_ID, skillConnectorsAvailable } from './agents.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -462,6 +462,18 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     return agent.setAgent(agentSessionMatch[1], body.agentId)
       ? sendJson(res, 200, { ok: true, agentId: body.agentId })
       : sendJson(res, 400, { error: 'session ou agent invalide' });
+  }
+  const skillsSessionMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/skills$/);
+  if (skillsSessionMatch) {
+    if (method === 'GET') {
+      const s = agent.getSession(skillsSessionMatch[1]);
+      return s ? sendJson(res, 200, { activeSkillIds: Array.isArray(s.activeSkillIds) ? s.activeSkillIds : [] }) : sendJson(res, 404, { error: 'session introuvable' });
+    }
+    if (method === 'POST') {
+      const body = await readJson(req);
+      const r = agent.setSkills(skillsSessionMatch[1], body.ids ?? body.activeSkillIds ?? []);
+      return r ? sendJson(res, 200, { ok: true, ...r }) : sendJson(res, 404, { error: 'session introuvable' });
+    }
   }
   const sessionMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)$/);
   if (sessionMatch) {
@@ -913,6 +925,36 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     return sendJson(res, 200, tools.gmail.disconnect());
   }
 
+  // --- Connecteurs (surface unifiee : bridge, qwen4, gmail, MCP) ---
+  if (method === 'GET' && pathname === '/api/connectors') {
+    const list = [];
+    const bridgeUrl = (process.env.NATIVE_BRIDGE_URL || 'http://127.0.0.1:8790').replace(/\/+$/, '');
+    const bridgeH = process.env.NATIVE_BRIDGE_TOKEN ? { 'X-Hexora-Token': process.env.NATIVE_BRIDGE_TOKEN } : {};
+    let bridgeOk = false, bridgeDetail = '';
+    if (tools.useBridge) {
+      try {
+        const r = await fetch(`${bridgeUrl}/health`, { headers: bridgeH, signal: AbortSignal.timeout(1200) });
+        bridgeOk = r.ok;
+        bridgeDetail = bridgeOk ? 'pont natif 8790 joignable' : `HTTP ${r.status}`;
+      } catch (e) { bridgeDetail = String(e?.cause?.code || e?.message || e).slice(0, 120); }
+    } else bridgeDetail = 'pont natif desactive (mode test)';
+    list.push({ id: 'bridge', label: 'Bridge natif Android', kind: 'device', ok: bridgeOk, state: bridgeOk ? 'ok' : 'down', detail: bridgeDetail, capabilities: ['android_ui', 'oem', 'root', 'ui_marks'] });
+    let qwenOk = false; let qwenDetail = '';
+    try {
+      const r = await fetch('http://127.0.0.1:8080/health', { signal: AbortSignal.timeout(1200) });
+      qwenOk = r.ok && /"status"\s*:\s*"ok"/i.test(await r.text());
+      qwenDetail = qwenOk ? 'Qwen4 8080 pret' : `HTTP ${r.status}`;
+    } catch (e) { qwenDetail = String(e?.cause?.code || e?.message || e).slice(0, 120); }
+    list.push({ id: 'qwen4', label: 'Moteur Qwen4 local', kind: 'engine', ok: qwenOk, state: qwenOk ? 'ok' : 'down', detail: qwenDetail, capabilities: ['chat', 'vision'] });
+    let gmail = { connected: false, configured: false };
+    try { gmail = tools.gmail.status(); } catch { /* ignore */ }
+    list.push({ id: 'gmail', label: 'Connecteur Gmail', kind: 'oauth', ok: Boolean(gmail.connected), state: gmail.connected ? 'connected' : (gmail.configured ? 'configured' : 'off'), detail: gmail.connected ? (gmail.email || 'connecte') : (gmail.configured ? 'configure, non connecte' : 'non configure'), capabilities: ['gmail_search', 'gmail_send'] });
+    for (const s of tools.mcpServersStatus()) {
+      list.push({ id: `mcp:${s.id}`, label: `MCP · ${s.name}`, kind: 'mcp', ok: !s.error && s.tools.length > 0, state: s.error ? 'error' : (s.tools.length ? 'ok' : 'empty'), detail: s.error || `${s.tools.length} outil(s)`, capabilities: s.tools, serverId: s.id });
+    }
+    return sendJson(res, 200, { ok: list.every((c) => c.ok || c.kind === 'oauth'), at: Date.now(), connectors: list });
+  }
+
   // --- MCP sortant (serveurs externes) ---
   if (method === 'GET' && pathname === '/api/mcp/servers') {
     await tools.refreshMcp().catch(() => {});
@@ -930,6 +972,22 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   const mcpSrvMatch = pathname.match(/^\/api\/mcp\/servers\/([A-Za-z0-9_-]+)$/);
   if (method === 'DELETE' && mcpSrvMatch) {
     return tools.removeMcpServer(mcpSrvMatch[1]) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: 'serveur MCP inconnu' });
+  }
+  const mcpRefreshMatch = pathname.match(/^\/api\/mcp\/servers\/([A-Za-z0-9_-]+)\/refresh$/);
+  if (method === 'POST' && mcpRefreshMatch) {
+    const r = await tools.mcpRefreshServer(mcpRefreshMatch[1]).catch((e) => ({ error: e.message }));
+    return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: 'serveur MCP inconnu' });
+  }
+  const mcpToolsMatch = pathname.match(/^\/api\/mcp\/servers\/([A-Za-z0-9_-]+)\/tools$/);
+  if (method === 'GET' && mcpToolsMatch) {
+    const r = tools.mcpServerDetails(mcpToolsMatch[1]);
+    return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: 'serveur MCP inconnu' });
+  }
+  const mcpTestMatch = pathname.match(/^\/api\/mcp\/servers\/([A-Za-z0-9_-]+)\/test$/);
+  if (method === 'POST' && mcpTestMatch) {
+    const body = await readJson(req).catch(() => ({}));
+    try { return sendJson(res, 200, await tools.testMcpTool(mcpTestMatch[1], body.tool, body.args || {})); }
+    catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
   }
 
   return sendJson(res, 404, { error: `route inconnue : ${method} ${pathname}` });

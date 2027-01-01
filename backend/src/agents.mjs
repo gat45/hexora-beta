@@ -82,6 +82,16 @@ export function ensureSkills(store) {
 export function listSkills(store) { return ensureSkills(store); }
 export function getSkill(store, id) { return ensureSkills(store).find((s) => s && s.id === id) || null; }
 
+function buildPolicy(input, base = {}) {
+  const p = (input && typeof input === 'object') ? input : {};
+  const b = (base && typeof base === 'object') ? base : {};
+  const rawSteps = Number(p.maxSteps ?? b.maxSteps);
+  const maxSteps = Number.isFinite(rawSteps) && rawSteps > 0 ? Math.max(1, Math.min(20, Math.floor(rawSteps))) : null;
+  const mode = MODES.includes(p.mode) ? p.mode : (MODES.includes(b.mode) ? b.mode : null);
+  const confirm = ['inherit', 'always'].includes(p.confirm) ? p.confirm : (['inherit', 'always'].includes(b.confirm) ? b.confirm : 'inherit');
+  return { maxSteps, mode, confirm };
+}
+
 function buildSkill(input, base = {}) {
   const name = str(input.name ?? base.name, 60);
   if (!name) bad('Nom de competence requis');
@@ -89,8 +99,12 @@ function buildSkill(input, base = {}) {
     id: base.id || `sk_${randomUUID().slice(0, 8)}`,
     name,
     description: str(input.description ?? base.description, 240),
-    instructions: str(input.instructions ?? base.instructions, 8000),
+    whenToUse: str(input.whenToUse ?? base.whenToUse, 300),
+    instructions: str(input.instructions ?? input.systemAddendum ?? base.instructions ?? base.systemAddendum, 8000),
+    systemAddendum: str(input.systemAddendum ?? input.instructions ?? base.systemAddendum ?? base.instructions, 8000),
     allowedTools: input.allowedTools !== undefined ? idList(input.allowedTools, 120) : idList(base.allowedTools, 120),
+    connectors: input.connectors !== undefined ? idList(input.connectors, 30) : idList(base.connectors, 30),
+    policy: buildPolicy(input.policy, base.policy),
     enabled: input.enabled !== undefined ? input.enabled !== false : (base.enabled !== false),
     createdAt: base.createdAt || Date.now(),
     updatedAt: Date.now(),
@@ -137,9 +151,49 @@ export function matchesToolPatterns(toolId, patterns) {
   return patterns.some((p) => p === '*' || (p.endsWith('*') ? String(toolId).startsWith(p.slice(0, -1)) : p === toolId));
 }
 
-export function agentContext(store, agentId) {
+/** Connecteurs requis : bridge, qwen4, gmail, mcp:<serverId>. */
+export function skillConnectorsAvailable(store, skill, { bridge = true } = {}) {
+  const warnings = [];
+  const mcp = Array.isArray(store.read('mcp_servers', [])) ? store.read('mcp_servers', []) : [];
+  for (const c of (skill?.connectors || [])) {
+    const id = String(c);
+    if (id === 'bridge') { if (!bridge) warnings.push('bridge'); }
+    else if (id === 'qwen4') { /* verifie par platform au runtime */ }
+    else if (id === 'gmail') warnings.push('gmail (configuration OAuth requise)');
+    else if (id.startsWith('mcp:')) {
+      const sid = id.slice(4);
+      if (!mcp.some((s) => s && s.id === sid)) warnings.push(id);
+    } else warnings.push(id);
+  }
+  return warnings;
+}
+
+export function agentContext(store, agentId, sessionSkillIds = null) {
   const agents = ensureAgents(store);
   const agent = agents.find((a) => a && a.id === agentId) || agents.find((a) => a.id === DEFAULT_AGENT_ID);
-  const skills = ensureSkills(store).filter((s) => s && s.enabled !== false && Array.isArray(agent?.skills) && agent.skills.includes(s.id));
+  const wanted = Array.isArray(sessionSkillIds) ? sessionSkillIds : (Array.isArray(agent?.skills) ? agent.skills : []);
+  const skills = ensureSkills(store).filter((s) => s && s.enabled !== false && wanted.includes(s.id));
   return { agent, skills };
+}
+
+export function collectToolAllowlists(agent, skills) {
+  const out = [];
+  const add = (arr) => { for (const x of (Array.isArray(arr) ? arr : [])) if (x && !out.includes(x)) out.push(x); };
+  add(agent?.allowedTools);
+  for (const s of (skills || [])) add(s.allowedTools);
+  return out;
+}
+
+export function sessionPolicy(skills, agent) {
+  let maxSteps = null;
+  let mode = null;
+  let confirm = 'inherit';
+  for (const s of (skills || [])) {
+    const p = s.policy || {};
+    if (p.maxSteps) maxSteps = maxSteps === null ? p.maxSteps : Math.min(maxSteps, p.maxSteps);
+    if (p.mode && !mode) mode = p.mode;
+    if (p.confirm === 'always') confirm = 'always';
+  }
+  if (!mode && MODES.includes(agent?.mode)) mode = agent.mode;
+  return { maxSteps, mode, confirm };
 }
