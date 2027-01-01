@@ -123,10 +123,10 @@ function normalizeToolkitArgs(schema, args) {
 export function toolGroup(tool) {
   const id = String(tool?.id || '');
   if (tool?.kind === 'mcp' || id.startsWith('mcp_')) return 'mcp';
-  if (/^root_|^engine_|^platform_|^device_shell$|^cli_run$|^forensics_/.test(id)) return 'root';
+  if (/^root_|^engine_|^platform_|^device_shell$|^cli_run$|^forensics_|^avc_audit$/.test(id)) return 'root';
   if (/^oem_|^aicore_|^aiunit_|^speak_|^listen_|^overlay_|^vibrate_|^notify|^open_app_native|^clipboard/.test(id)) return 'oem';
   if (/^android_|^gpu_probe/.test(id)) return 'android';
-  if (/^web_|^reddit_|^git_/.test(id)) return 'web';
+  if (/^web_|^reddit_|^git_|^chrome_cdp_/.test(id)) return 'web';
   if (/^memory_|^note_|^evidence_|^rag_|^app_card|^automation_|^mission_|^plan_/.test(id)) return 'memory';
   return 'builtin';
 }
