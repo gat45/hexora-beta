@@ -93,5 +93,24 @@ class Tests(unittest.TestCase):
         self.assertTrue(rr["different_layers_are_distinct_pairs"])
 
 
+    def test_cli_rejects_kind_alias(self):
+        with self.assertRaises(SystemExit):
+            h.validate_args(["x.log", "--kind", "verify"])
+        h.validate_args(["x.log", "--phase", "verify", "--json", "--robust"])
+
+    def test_lopo_robust_changes_train_and_keeps_test(self):
+        rows = []
+        for q in range(3):
+            for i in range(12):
+                rows.append({"order": len(rows), "request": q, "kind": "verify",
+                             "native_label": "prefill", "index": i + 1, "tok": 2 + i % 3,
+                             "miss": 10 + (i * 7 + q) % 30,
+                             "interval_ms": 60 + 4 * (2 + i % 3) + 1.0 * (10 + (i * 7 + q) % 30)})
+        rows[3]["interval_ms"] = 5000.0  # outlier in request 0 train fold when q=1,2
+        a = h.leave_one_prompt_out(rows, lambda r: True, robust=False)
+        b = h.leave_one_prompt_out(rows, lambda r: True, robust=True)
+        self.assertNotEqual(a["error"]["mae"], b["error"]["mae"])
+        self.assertEqual(sum(f["n"] for f in b["folds"]), len(rows))
+
 if __name__ == "__main__":
     unittest.main()

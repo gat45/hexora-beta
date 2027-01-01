@@ -277,10 +277,32 @@ def rt2_report(path):
             "different_layers_are_distinct_pairs": True}
 
 
+FLAGS = {"--json", "--robust", "--split-gaps"}
+VALUED = {"--phase", "--slow-ms", "--route-trace"}
+
+
+def validate_args(args):
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in FLAGS:
+            i += 1
+        elif a in VALUED:
+            if i + 1 >= len(args):
+                raise SystemExit("missing value for " + a)
+            i += 2
+        elif a.startswith("--"):
+            hint = " ; use --phase verify (--kind is removed)" if a == "--kind" else ""
+            raise SystemExit("unknown option " + a + hint)
+        else:
+            i += 1
+
+
 def main():
     args = sys.argv[1:]
     if not args:
         raise SystemExit(__doc__)
+    validate_args(args)
     path = args[0]
     phase = args[args.index("--phase") + 1] if "--phase" in args else "verify"
     slow_ms = float(args[args.index("--slow-ms") + 1]) if "--slow-ms" in args else None
