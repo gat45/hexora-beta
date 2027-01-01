@@ -165,3 +165,39 @@ acceptation/largeur DFlash2, identit? des tokens.
 Objectif : 18 tok/s durables sur les 10 prompts, puis 24, 30 et 40 tok/s ; RAM nominale
 7?8 Go, plafond 10 Go, aucune perte de pr?cision, sauvegardes intouchables.
 
+## 5. BASE C retrouv?e : source officielle v0.5.16.1 disponible localement
+
+Contrairement ? l'hypoth?se d'un simple reverse binaire, le d?p?t local
+`I:\hexora\Mobiinfer-Android` contient le tag **`v0.5.16.1`** (`81189f8d1c184f604544de5a8b07cd5152a77ab7`).
+La comparaison source devient donc possible (en plus du binaire).
+
+- `v0.5.15..v0.5.16.1` : **264 fichiers, +26 783 / ?4 171 lignes** c?t? moteur/Android.
+- Fichiers MoE refactoris?s/absents du fork : `llama-moe-slot-cache.cpp`,
+  `llama-moe-slot-lookahead.cpp`, `llama-moe-slot-pf-delta.cpp`,
+  `llama-moe-slot-dsp.cpp`, `llama-moe-slot-process.cpp`, `llama-moe-reclaim-policy.h`,
+  `llama-moe-adaptive-prefetch.h`, `llama-moe-live-union.h`, `llama-moe-prefetch-schedule.h`,
+  `llama-moe-full-resident-policy.h`, `llama-moe-portable/*`, `speculative-dspine*.h`,
+  `speculative-adaptive-core.h`, etc.
+- D?fauts officiels confirm?s dans le source :
+  - `LLAMA_SPEC_DEPTH_MODE` : adaptatif **actif par d?faut** pour MoE decode
+    (`enabled=true`, `min_draft=1`, `hysteresis=0.04`, `cooldown=2`, `high_hit_bypass=0.94`,
+    `long_ctx_kv=4096`, `miss_exp=0.85`, `win_cap=true`) ;
+  - `LLAMA_SPEC_PRUNE_MODE` : **OFF par d?faut** (`enabled=false`), activable par env ou
+    `LLAMA_SPEC_ADAPTIVE_LEN=1` ; d?fauts prune `p_min=0.25`, `p_min_cum=0.15`,
+    `min_keep=2`, `bypass_p_geo=0.78` ;
+  - `LLAMA_MOE_LIVE_UNION_INDEXED` : **true par d?faut** en 0.5.16.1 ;
+  - `LLAMA_MOE_PF_DELTA_RETAIN` : **false par d?faut** ;
+  - `LLAMA_MOE_DSP_STAGE2_WARM_PROMOTE` : **false par d?faut** (opt-in) ;
+  - `LLAMA_MOE_PREFILL_DELTA_INTERLEAVED` : false par d?faut ;
+  - `LLAMA_MOE_PREFILL_ADAPTIVE_IO=true`, `PREFILL_DEC_RAM_HIT=true`,
+    `PREFILL_DELTA_PREALLOC=true`, `DECODE_SPLIT_DEFER_LOOKAHEAD=true`,
+    `IO_POOL=true`, `IO_DEMAND_PRIORITY=true`, `PREFETCH_CANCEL_STALE=true`.
+- Autres leviers source 0.5.16.1 rep?r?s : `LLAMA_MOE_PF_PROBATION`,
+  `LLAMA_MOE_PREFETCH_H1_FRONT`, `LLAMA_MOE_EXPERT_IO_BUDGET`, `LLAMA_MOE_MERGE_READS`,
+  `LLAMA_MOE_MERGE_PREFETCH`, `LLAMA_MOE_SPEC_DEMOTE`, `LLAMA_MOE_SHRUNK_PF_CAP`,
+  `LLAMA_MOE_PARK_WINDOW`, `LLAMA_MOE_CHUNK_POOL_CHURN`, `LLAMA_MOE_GLOBAL_POOL`.
+
+Cons?quence : HX77 doit tester trois bases ? APK officielle 0.5.16.1, fork HX65, et
+source officielle 0.5.16.1 compil?e si faisable ? puis r?int?grer s?lectivement les
+m?canismes utiles, en commen?ant par la sp?culation adaptative et la r?tention des deltas.
+
