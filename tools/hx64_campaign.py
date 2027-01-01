@@ -61,8 +61,12 @@ def require(ok, msg):
 
 
 def fields(line):
-    return {k: float(v) for k, v in re.findall(
-        r"(?:^|\s)([\w/]+)=(-?\d+(?:\.\d+)?)(?=ms|MiB|\s|$|/|%)", line)}
+    result = {}
+    for k, v in re.findall(r"(?:^|\s)([\w/]+)=(-?\d+(?:\.\d+)?)(?=ms|MiB|\s|$|/|%)", line):
+        value = float(v)
+        require(k not in result or result[k] == value, "conflicting duplicate field: "+k)
+        result[k] = value
+    return result
 
 
 def fit(rows):
@@ -130,6 +134,10 @@ def parse_profile_logcat(text, n_max=3):
             if not (data.get("layers") == 1 and data.get("tok") == 0):
                 warnings.append("invalid layer count or width "+str(key))
             continue
+        if any(not math.isfinite(data[k]) or data[k] < 0
+               for k in ("tok","interval_ms","hit","miss","bytes","layers","span")):
+            warnings.append("invalid negative/nonfinite step "+str(key))
+            continue
         kind = ("single" if data["tok"] == 1 else
                 "verify_candidate" if data["tok"] <= n_max+1 else "prompt")
         rec = dict(data, kind=kind, index=index, epoch=epochs[name], raw=body)
@@ -152,8 +160,11 @@ def parse_profile_logcat(text, n_max=3):
         counters[key] = int(match[1]) if match else None
     if None in counters.values():
         warnings.append("missing lookahead summary or counters")
-    if counters["pf_pub"] and counters["pf_used"] is not None:
-        counters["pf_hit_pct"] = 100*min(counters["pf_used"],counters["pf_pub"])/counters["pf_pub"]
+    if counters["pf_pub"] is not None and counters["pf_used"] is not None:
+        if counters["pf_used"] > counters["pf_pub"]:
+            warnings.append("pf_used > pf_pub; verify counter scope")
+        elif counters["pf_pub"]:
+            counters["pf_hit_pct"] = 100*counters["pf_used"]/counters["pf_pub"]
     split = fields(summaries.get("decode-split-summary",""))
     if not all(k in split for k in ("io","wait_b","hidden")):
         warnings.append("missing decode split counters")
@@ -182,11 +193,11 @@ def token_metrics(resp, count):
     require(cfg["temperature"] == 0 and cfg["seed"] == 42 and t["cache_n"] == 0,
             "non-reproducible request")
     ms = t["predicted_ms"]
-    require(math.isfinite(ms) and ms > 0, "invalid timing")
+    require(type(ms) in (int,float) and math.isfinite(ms) and ms > 0, "invalid timing")
     if t.get("draft_accounting_version") == 2:
         oracle.validate_accounting(t)
     digest = hashlib.sha256(json.dumps(ids, separators=(",",":")).encode()).hexdigest()
-    return dict(model=resp["model"], tokens_sha256=digest, timings=t,
+    return dict(model=resp["model"], tokens_sha256=digest, token_id_hash=True, timings=t,
                 native_tps=count*1000/ms, validated_tps=(count-1)*1000/ms,
                 draft_steps=t.get("draft_steps"), draft_step_ms_avg=t.get("draft_step_ms_avg"))
 
@@ -201,7 +212,7 @@ def token_metrics_chat(resp, count):
             usage.get("completion_tokens") == count and t.get("predicted_n") == count and
             content, "incomplete chat generation")
     ms = t["predicted_ms"]
-    require(math.isfinite(ms) and ms > 0, "invalid timing")
+    require(type(ms) in (int,float) and math.isfinite(ms) and ms > 0, "invalid timing")
     digest = hashlib.sha256(content.encode()).hexdigest()
     return dict(model=resp.get("model", "qwen4-les-hexagon.gguf"), tokens_sha256=digest,
                 token_id_hash=False, timings=t, native_tps=count*1000/ms,
@@ -328,7 +339,6 @@ def trace_chunk(path, offset):
 def session(urls, args, phase, rep, k, p, indexes, reference):
     url, bridge = urls
     profiling = phase == "profile"
-    stop()
     original = read(CFG)
     cfg = json.loads(original) if original is not None else {}
     new = dict(cfg,draft_n_max=k,draft_p_min=p)
@@ -347,6 +357,7 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
             env += f"{key}={path}\n"
         env += "HEXORA_WARM_PROFILE=1\nLLAMA_MOE_CHUNK_TRACE=1\n"
     require(read(DEBUG_ENV) is None,"existing debug_env.properties preserved; use isolated test app")
+    stop()
     with temporary(CFG,runtime), temporary(DEBUG_ENV,env.encode() if env else None):
         try:
             since = adb("shell","date","+%s.%3N")
@@ -430,7 +441,8 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
 
 
 def check_reference(reference,index,row):
-    sig = (row["model"],row["tokens_sha256"])
+    sig = (row["model"],row["tokens_sha256"],row.get("token_id_hash", True))
+    require(type(sig[2]) is bool, "invalid token hash namespace")
     require(reference.setdefault(index,sig) == sig,f"token/model divergence P{index}")
 
 
@@ -464,6 +476,20 @@ def restore_state(path,meta,plan):
             if phase == "profile":
                 require(not sess["profile"]["warnings"],"invalid saved profile")
             for row in sess["requests"]:
+                count = meta.get("max_tokens")
+                timing = row.get("timings", {})
+                ms = timing.get("predicted_ms")
+                require(type(count) is int and count >= 2 and
+                        type(ms) in (int,float) and math.isfinite(ms) and ms > 0 and
+                        type(timing.get("predicted_n")) is int and timing["predicted_n"] == count,
+                        "invalid saved timing")
+                require(isinstance(row.get("tokens_sha256"), str) and
+                        re.fullmatch(r"[0-9a-f]{64}", row["tokens_sha256"]), "invalid saved digest")
+                for key, expected in (("native_tps", count*1000/ms),
+                                      ("validated_tps", (count-1)*1000/ms)):
+                    value = row.get(key)
+                    require(type(value) in (int,float) and math.isfinite(value) and
+                            math.isclose(value, expected, rel_tol=1e-12), "invalid saved throughput")
                 check_reference(refs,row["prompt_index"],row)
                 if phase == "profile" and meta["oracle"]:
                     require(len(row["oracle"]["layers"])==40,"incomplete saved oracle")
@@ -524,7 +550,7 @@ def run(args):
                             if s["phase"] == phase and s["startup"]["n_max"] == k
                             and s["startup"]["p_min"] == p]
                 totals = {field:sum(v[field] for v in profiles) for field in PF}
-                totals["pf_hit_pct"] = (100*min(totals["pf_pub"],totals["pf_used"])/totals["pf_pub"]
+                totals["pf_hit_pct"] = (100*totals["pf_used"]/totals["pf_pub"]
                                         if totals["pf_pub"] else None)
                 summary[f"{phase}/{k}/{p}"]["session_totals_including_warmup"] = totals
     doc["summary"] = summary
