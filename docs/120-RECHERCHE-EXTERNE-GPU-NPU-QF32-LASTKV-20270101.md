@@ -97,8 +97,11 @@ n-gram, ce mécanisme est plus prometteur que le GPU pour le débit.
 ## 3. DFlash2 : la profondeur adaptative plutôt que le GPU
 
 HeteroSpec (arXiv:2505.13254) rend la profondeur de vérification dépendante de l'entropie des
-candidats, sans réentraînement et sans changer la distribution de sortie : **4,24× en moyenne**
-vs EAGLE-3 sur 5 benchmarks et 4 modèles [7]. La synthèse SM8850 citée plus haut applique ce
+candidats, sans réentraînement et sans changer la distribution de sortie. **Correction
+2027-01-01** : le corps de l'article mesure le **4,24× en moyenne face au décodage
+autorégressif classique**, et non face à EAGLE-3 (le résumé cite EAGLE-3, d'où l'ambiguïté
+relevée en revue ; voir aussi la réserve de vérification en fin de document). La synthèse
+SM8850 citée plus haut applique ce
 constat à DFlash2 : vérifier **K = 8** jetons fait exploser les experts uniques de **144 (K=1)
 à 750 (K=8)** et coûte **18,6–22,1 ms**, d'où une modulation K ∈ {0, 2, 4, 8} [2].
 
@@ -156,7 +159,7 @@ et ne change pas le débit de décodage de façon significative d'après l'étud
 |---|---|---|---|
 | GPU aide NPU | MixMoMo : +3,49× vs Q4_0 sur OnePlus 15 mais avec précision mixte + profils de coût + étages fusionnés [1] ; HeteroInfer : décodage GPU+NPU NO-GO sur SM8850 [2][3] | Moyenne : demande un runtime de type MixMoMo, pas un petit split | Ne pas déployer HX56/HX59 ; garder HTP seul |
 | Fenêtre I/O experts | EStream : préchargement avant routage, arène groupée, layout tuilé direct, bulles 34→9 % [5] | **Haute** : s'applique au HTP actuel | Priorité n°1 pour le débit HTP |
-| DFlash2 | HeteroSpec : K adaptatif par entropie, 4,24× sur EAGLE-3 [7] ; explosion des experts uniques à K=8 [2] | **Haute** : modifiable dans le fork/officiel | Priorité n°2 après l'I/O |
+| DFlash2 | HeteroSpec : K adaptatif par entropie, 4,24× vs décodage autorégressif classique (pas vs EAGLE-3) [7] ; explosion des experts uniques à K=8 [2] | **Haute** : modifiable dans le fork/officiel | Priorité n°2 après l'I/O |
 | KV LastKV | 20→2 KiB/token, mais poids rétrofités + vLLM/CUDA, pas de gain mono-flux [12][13] | Faible à court terme | Piste long terme / mémoire |
 | QF32 HX59 | Émulation cohérente avec QEMU/doc HVX [14][15] | Gate à tester sur appareil ; coût probablement élevé | Test de correction, pas de gain débit attendu |
 | OpenCL overhead | Éviter petites charges, files in-order, KEK, files recordable [16] | Moyenne | À utiliser seulement si un graphe GPU par pas est poursuivi |
@@ -185,3 +188,12 @@ par synchronisation ; (5) LastKV seulement si le contexte long/concurrence devie
 [14]: https://docs.qualcomm.com/doc/80-N2040-70/topic/hvx-floating-point.html "HVX floating point — Qualcomm Hexagon v83 HVX Programming Reference"
 [15]: https://kernelthread.org/t/20261005032616.1293829-1-brian.cain@oss.qualcomm.com "Hexagon: Add HVX floating point (QEMU patch, hvx_qfloat.c)"
 [16]: https://docs.qualcomm.com/bundle/publicresource/80-NB295-11_REV_C_Qualcomm_Snapdragon_Mobile_Platform_Opencl_General_Programming_and_Optimization.pdf "Qualcomm Snapdragon Mobile Platform OpenCL General Programming and Optimization"
+
+## Avertissement de vérification (revue 2027-01-01)
+
+Les références [1], [5], [6] et [8] n'ont pas pu être récupérées indépendamment par le
+relecteur ; leurs chiffres restent **provisoires** tant qu'une seconde récupération
+indépendante ne les confirme pas. [7] porte la correction HeteroSpec ci-dessus. Les
+recommandations de priorité (I/O experts, DFlash2 adaptatif, HTP seul) ne dépendent pas
+de ces chiffres externes et reposent sur les mesures locales `docs/62`, `70`, `101` et
+`121`.

@@ -64,18 +64,25 @@ température 0, seed 42, `cache_prompt=false`, bras HTP / GPU / oracle / référ
 
 ### 3.1 Tokens et vitesse
 
-| Bras | tokens | `predicted_ms` | tok/s validés | draft | tokens vs réf. |
-|---|---:|---:|---:|---|---|
-| référence | 32 | 3 673,113 | — | 7/26, 23 pas | — |
-| oracle QF32 | 32 | 9 448,445 | 3,387 | 7/26, 23 pas | identiques |
-| HTP (`baseline`) | 32 | 3 685,008 | 8,684 | 7/26, 23 pas | identiques |
-| GPU HX59 QF32 | 32 | 9 218,999 | 3,471 | 7/26, 23 pas | identiques |
+| Bras | tokens | `predicted_ms` | tok/s natifs (N=32) | tok/s validés (N−1=31) | draft | tokens vs réf. |
+|---|---:|---:|---:|---:|---|---|
+| référence | 32 | 3 673,113 | 8,712 | 8,440 | 7/26, 23 pas | — |
+| oracle QF32 | 32 | 9 448,445 | 3,387 | 3,281 | 7/26, 23 pas | identiques |
+| HTP (`baseline`) | 32 | 3 685,008 | 8,684 | 8,412 | 7/26, 23 pas | identiques |
+| GPU HX59 QF32 | 32 | 9 218,999 | 3,471 | 3,363 | 7/26, 23 pas | identiques |
+
+Correction de comptage (revue 2027-01-01) : les deux compteurs sont distincts —
+`native_tps = N × 1000 / predicted_ms` et
+`validated_tps = (N−1) × 1000 / predicted_ms`. Les anciennes valeurs 8,684 et
+3,471 étaient des débits **natifs**, pas des débits validés.
 
 - `median_paired_gain_pct = -60,03 %` (GPU QF32 vs HTP).
 - `trajectory.htp_matches_oracle = true`, `gpu_matches_oracle = false`
   (segmentation des pas différente, tokens finaux identiques).
-- L'émulation QF32 coûte environ **2,5×** plus cher que l'ancien HX59
-  (5,761 tok/s) et reste très loin de HTP.
+- Ratios corrigés : QF32 est **2,50× plus lent que HTP** (8,684 / 3,471) et
+  **1,66× plus lent que l'ancien HX59** (5,761 / 3,471), soit **−39,75 % de
+  débit** contre l'ancien HX59 (et non « 2,5× plus cher que l'ancien HX59 »).
+- L'émulation QF32 reste très loin de HTP et ne doit pas être retenue pour le débit.
 
 ### 3.2 Gate numérique
 
@@ -95,6 +102,11 @@ elle réduit très légèrement `unequal` (171 236 → 169 188) mais `max_abs` e
 `max_rel_l2` restent identiques. Il reste donc au moins une source d'écart non
 couverte par cette émulation (ou un bug résiduel dans l'implémentation QF32 /
 une autre chaîne HTP). Les tokens restent identiques après rollback.
+La trajectoire GPU diffère de l'oracle (`gpu_matches_oracle=false`) : la
+première divergence reste à localiser, par ordre de priorité, dans la
+déquantification Q4_K/Q6_K, l'ordre des accumulations HVX, les arrondis
+intermédiaires, la fusion Gate/Up, l'approximation SiLU, la réduction pondérée
+des huit experts et la conversion finale QF32 → FP32.
 
 ## 4. État appareil restauré
 
