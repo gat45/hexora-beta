@@ -44,3 +44,30 @@ D?tail APFIX10 : 16,44 / 14,33 / 13,23 / 11,56 / 14,46 / 12,63 / 18,40 / 15,74 /
 - `jniLibs` de `hexora-hx64` restaur?s depuis la sauvegarde HX65.
 - Prochaine ?tape : validation crois?e A/B/B/A du correctif, puis HX77-C (`SPEC_DEPTH` /
   `SPEC_PRUNE`) et comparaison de l?ordre des horizons HX65.
+
+## 5. Validation A/B/B/A (2027-01-02)
+
+R?alis?e sur CPH2747 avec les deux APK (A = fork HX65 `app-debug-hx65-test.apk`,
+B = HX77-B `app-debug-hx77-adaptive.apk`), 10 prompts, 128 jetons, seed 42, T=0,
+profiler OFF, config d?faut, ordre A1/B1/B2/A2.
+
+| Run | M?diane valid?e | Min | Max |
+|---|---:|---:|---:|
+| A1 (HX65) | 13,942 | 11,77 | 18,68 |
+| B1 (HX77-B) | 13,779 | 11,60 | 18,74 |
+| B2 (HX77-B) | 13,972 | 11,79 | 18,48 |
+| A2 (HX65) | 13,455 | 11,52 | 17,93 |
+| **Moyenne A** | **13,698** | | |
+| **Moyenne B** | **13,876** | | |
+
+- Diff?rence m?diane par prompt (moyenne A1/A2 vs B1/B2) : **+0,177 tok/s (+1,3 %)**
+- Diff?rence moyenne : +0,155 tok/s
+- Prompts en progression : **8/10** ; r?gressions : 2/10 (prompts 4 et 5 ? ?0,01/?0,02)
+- ?carts individuels : +0,20 / +0,22 / +0,25 / +0,05 / ?0,02 / ?0,01 / +0,30 / +0,32 / +0,16 / +0,09
+
+Conclusion : le gain de +3,7 % de la premi?re passe ?tait surestim? ; l?A/B/B/A confirme
+un gain **faible mais coh?rent (~+1,3 %)**, insuffisant pour expliquer l??cart avec
+l?officielle (15,12 vs 13,88, ~+8,9 %). Les donn?es brutes sont dans
+`I:\temps\hx76_matrix.json` (labels ABBA_A1/B1/B2/A2). Appareil restaur? sur
+l?APK officielle, configuration par d?faut.
+
