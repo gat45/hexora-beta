@@ -18,7 +18,12 @@ LOG = STEP+"\n"+SUMMARY
 def response(prompt="p"):
     return dict(prompt=prompt,model="fixture",tokens=list(range(128)),tokens_predicted=128,stop=True,
                 truncated=False,stop_type="limit",generation_settings=dict(temperature=0,seed=42),
-                timings=dict(predicted_n=128,predicted_ms=1000,cache_n=0))
+                timings=dict(predicted_n=128,predicted_ms=1000,cache_n=0,
+                             draft_accounting_version=2,draft_n=1,draft_n_accepted=1,
+                             draft_rollback_rows=0,draft_verify_rows=1,draft_replay_rows=0,
+                             draft_checkpoint_restores=0,draft_steps=0,draft_zero_steps=0,
+                             draft_partial_steps=0,draft_full_steps=0,
+                             hx64=dict(window=76,cap=3,p_min=0.7)))
 
 
 class TestHX64(unittest.TestCase):
@@ -64,9 +69,9 @@ class TestHX64(unittest.TestCase):
         r=h.token_metrics(response(),128)
         self.assertEqual(len(r["tokens_sha256"]),64)
         self.assertEqual((r["native_tps"],r["validated_tps"]),(128,127))
-        self.assertIsNone(r["draft_steps"])
+        self.assertEqual(r["draft_steps"],0)
         with self.assertRaises(ValueError):
-            h.check_reference({0:(r["model"],r["tokens_sha256"])},0,
+            h.check_reference({0:(r["model"],r["tokens_sha256"],True)},0,
                               h.token_metrics(dict(response(),tokens=[0]*128),128))
 
     def test_schedule(self):

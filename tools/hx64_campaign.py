@@ -61,8 +61,19 @@ def require(ok, msg):
 
 
 def fields(line):
-    return {k: float(v) for k, v in re.findall(
-        r"(?:^|\s)([\w/]+)=(-?\d+(?:\.\d+)?)(?=ms|MiB|\s|$|/|%)", line)}
+    out = {}
+    for k, v in re.findall(
+            r"(?:^|\s)([\w/]+)=(-?\d+(?:\.\d+)?)(?=ms|MiB|\s|$|/|%)", line):
+        val = float(v)
+        if k in out and out[k] != val:
+            raise ValueError("conflicting duplicate field " + k)
+        out[k] = val
+    return out
+
+
+def positive_timing(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
 
 
 def fit(rows):
@@ -103,7 +114,11 @@ def parse_profile_logcat(text, n_max=3):
         if not body:
             warnings.append("empty marker")
             continue
-        data = fields(body)
+        try:
+            data = fields(body)
+        except ValueError as err:
+            warnings.append(str(err))
+            continue
         for tag in ("adaptive-lookahead-summary", "decode-split-summary", "decode-split-profile"):
             if body.startswith(tag + ":"):
                 require(tag not in summaries or summaries[tag] == body, "multiple sessions: "+tag)
@@ -115,10 +130,11 @@ def parse_profile_logcat(text, n_max=3):
         name, index = m[1], int(m[2])
         key = (name, index)
         if key in current:
-            if current[key]["raw"] == body:
+            if current[key]["raw"] == body and key == last_key:
                 duplicates += 1
                 continue
-            # Same native index with different counters: new request/epoch.
+            # Same native index after another step or with different counters:
+            # new request/epoch, never silently dropped.
             epochs[name] += 1
             for old in [k for k in current if k[0] == name]:
                 del current[old]
@@ -129,6 +145,12 @@ def parse_profile_logcat(text, n_max=3):
             # Startup stub decode #0 tok=0 layers=1 is emitted before warmup.
             if not (data.get("layers") == 1 and data.get("tok") == 0):
                 warnings.append("invalid layer count or width "+str(key))
+            continue
+        if (not math.isfinite(data["interval_ms"]) or data["interval_ms"] <= 0
+                or data["hit"] < 0 or data["miss"] < 0 or data["bytes"] < 0
+                or data["layers"] != int(data["layers"]) or data["tok"] != int(data["tok"])
+                or data["miss"] != int(data["miss"]) or data["hit"] != int(data["hit"])):
+            warnings.append("invalid telemetry "+str(key))
             continue
         kind = ("single" if data["tok"] == 1 else
                 "verify_candidate" if data["tok"] <= n_max+1 else "prompt")
@@ -153,7 +175,10 @@ def parse_profile_logcat(text, n_max=3):
     if None in counters.values():
         warnings.append("missing lookahead summary or counters")
     if counters["pf_pub"] and counters["pf_used"] is not None:
-        counters["pf_hit_pct"] = 100*min(counters["pf_used"],counters["pf_pub"])/counters["pf_pub"]
+        if counters["pf_used"] > counters["pf_pub"]:
+            warnings.append("inconsistent lookahead counters pf_used>pf_pub")
+        else:
+            counters["pf_hit_pct"] = 100*counters["pf_used"]/counters["pf_pub"]
     split = fields(summaries.get("decode-split-summary",""))
     if not all(k in split for k in ("io","wait_b","hidden")):
         warnings.append("missing decode split counters")
@@ -172,7 +197,7 @@ def parse_profile_logcat(text, n_max=3):
                 gaps=gaps, fit_ms=fit(steps))
 
 
-def token_metrics(resp, count):
+def token_metrics(resp, count, strict=True):
     t = resp["timings"]
     ids = resp["tokens"]
     require(len(ids) == t["predicted_n"] == resp["tokens_predicted"] == count and
@@ -182,12 +207,18 @@ def token_metrics(resp, count):
     require(cfg["temperature"] == 0 and cfg["seed"] == 42 and t["cache_n"] == 0,
             "non-reproducible request")
     ms = t["predicted_ms"]
-    require(math.isfinite(ms) and ms > 0, "invalid timing")
-    if t.get("draft_accounting_version") == 2:
+    require(positive_timing(ms), "invalid timing")
+    if strict:
+        require(t.get("draft_accounting_version") == 2,
+                "missing draft_accounting_version=2 (strict fork contract)")
+        require(isinstance(t.get("hx64"), dict), "missing native hx64 contract")
+        oracle.validate_accounting(t)
+    elif t.get("draft_accounting_version") == 2:
         oracle.validate_accounting(t)
     digest = hashlib.sha256(json.dumps(ids, separators=(",",":")).encode()).hexdigest()
     return dict(model=resp["model"], tokens_sha256=digest, timings=t,
-                native_tps=count*1000/ms, validated_tps=(count-1)*1000/ms,
+                token_id_hash=True, native_tps=count*1000/ms,
+                validated_tps=(count-1)*1000/ms,
                 draft_steps=t.get("draft_steps"), draft_step_ms_avg=t.get("draft_step_ms_avg"))
 
 
@@ -201,7 +232,7 @@ def token_metrics_chat(resp, count):
             usage.get("completion_tokens") == count and t.get("predicted_n") == count and
             content, "incomplete chat generation")
     ms = t["predicted_ms"]
-    require(math.isfinite(ms) and ms > 0, "invalid timing")
+    require(positive_timing(ms), "invalid timing")
     digest = hashlib.sha256(content.encode()).hexdigest()
     return dict(model=resp.get("model", "qwen4-les-hexagon.gguf"), tokens_sha256=digest,
                 token_id_hash=False, timings=t, native_tps=count*1000/ms,
@@ -306,15 +337,19 @@ def ports():
 
 
 def startup(log, k, p, window):
-    # Official libs print "n_max=3, n_min=0, p_min=0.70" and both the plan
-    # window (W=84, cache=76 + prefetch=8) and the effective window (W=76).
     specs = re.findall(r"\bn_max=(\d+)(?:,\s*n_min=\d+)?[,\s]+p_min=([\d.]+)",log)
-    windows = (re.findall(r"\bcache=(\d+)",log) or
-               re.findall(r"io-adaptive spec enabled:.*?\(W=(\d+)",log) or
-               re.findall(r"decode-split: mode=\w+ active_layers=\d+/\d+ W=(\d+)",log) or
-               re.findall(r"\bW=(\d+)\b",log))
-    require(specs and windows and int(specs[-1][0]) == k and
-            abs(float(specs[-1][1])-p) < 1e-5 and int(windows[-1]) == window,
+    cache_w = re.findall(r"\bcache=(\d+)",log)
+    win_lines = (re.findall(r"io-adaptive spec enabled:.*?\(W=(\d+)\)",log) or
+                 re.findall(r"decode-split: mode=\w+ active_layers=\d+/\d+ W=(\d+)",log) or
+                 re.findall(r"\bW=(\d+)\b",log))
+    windows = cache_w or win_lines
+    spec_set = {(int(a), round(float(b), 6)) for a, b in specs}
+    win_set = {int(x) for x in windows}
+    require(specs and windows, "missing effective K, p_min or W")
+    require(len(spec_set) == 1 and len(win_set) == 1,
+            "conflicting startup lifetimes (K/p_min/W)")
+    spec = next(iter(spec_set)); win = next(iter(win_set))
+    require(spec[0] == k and abs(spec[1] - p) < 1e-5 and win == window,
             "missing or inconsistent effective K, p_min or W")
     return dict(n_max=k,p_min=p,window=window)
 
@@ -328,7 +363,6 @@ def trace_chunk(path, offset):
 def session(urls, args, phase, rep, k, p, indexes, reference):
     url, bridge = urls
     profiling = phase == "profile"
-    stop()
     original = read(CFG)
     cfg = json.loads(original) if original is not None else {}
     new = dict(cfg,draft_n_max=k,draft_p_min=p)
@@ -347,6 +381,7 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
             env += f"{key}={path}\n"
         env += "HEXORA_WARM_PROFILE=1\nLLAMA_MOE_CHUNK_TRACE=1\n"
     require(read(DEBUG_ENV) is None,"existing debug_env.properties preserved; use isolated test app")
+    stop()
     with temporary(CFG,runtime), temporary(DEBUG_ENV,env.encode() if env else None):
         try:
             since = adb("shell","date","+%s.%3N")
@@ -373,6 +408,7 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
             offsets = [int(app(f"if test -f {path}; then wc -c < {path}; else echo 0; fi")) for path in paths]
             rows = []
             captured = []
+            prev_moe = []
             for index in indexes:
                 t0 = time.monotonic()
                 if endpoint == "completion":
@@ -381,7 +417,7 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
                     resp = json.loads(post(url+"/completion",body,auth))
                     wall = time.monotonic()-t0
                     require(pid()==process and resp["prompt"] == body["prompt"],"PID or prompt changed")
-                    row = token_metrics(resp,args.max_tokens)
+                    row = token_metrics(resp,args.max_tokens,strict=True)
                 else:
                     body = dict(model="qwen4-les-hexagon.gguf",
                                 messages=[{"role":"user","content":PROMPTS[index]}],
@@ -404,8 +440,13 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
                         chunks.append(chunk)
                     row["oracle"] = oracle.audit(*chunks,cold=False)
                 if profiling:
-                    # Drain only MoE lines. Overlapping snapshots are deduplicated by native ID.
-                    captured.extend(line for line in logs().splitlines() if "[moe-ssd]" in line)
+                    moe = [line for line in logs().splitlines() if "[moe-ssd]" in line]
+                    prefix = 0
+                    while (prefix < len(prev_moe) and prefix < len(moe)
+                           and prev_moe[prefix] == moe[prefix]):
+                        prefix += 1
+                    captured.extend(moe[prefix:])
+                    prev_moe = moe
                 rows.append(row)
                 print(phase,rep,k,p,index,row["validated_tps"],flush=True)
             result = dict(phase=phase,rep=rep,startup=config,requests=rows)
@@ -419,8 +460,13 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
                     if "adaptive-lookahead-summary:" in tail and "decode-split-summary:" in tail:
                         break
                     time.sleep(.25)
-                captured.extend(line for line in tail.splitlines() if "[moe-ssd]" in line)
-                result["profile"] = parse_profile_logcat("\n".join(dict.fromkeys(captured)),k)
+                moe = [line for line in tail.splitlines() if "[moe-ssd]" in line]
+                prefix = 0
+                while (prefix < len(prev_moe) and prefix < len(moe)
+                       and prev_moe[prefix] == moe[prefix]):
+                    prefix += 1
+                captured.extend(moe[prefix:])
+                result["profile"] = parse_profile_logcat("\n".join(captured),k)
                 print("lookahead",rep,k,p,result["profile"]["lookahead"],flush=True)
             return result
         finally:
@@ -430,8 +476,10 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
 
 
 def check_reference(reference,index,row):
-    sig = (row["model"],row["tokens_sha256"])
-    require(reference.setdefault(index,sig) == sig,f"token/model divergence P{index}")
+    sig = (row["model"], row["tokens_sha256"],
+           bool(row.get("token_id_hash", False)))
+    require(reference.setdefault(index,sig) == sig,
+            f"token/model divergence P{index}")
 
 
 def schedule(modes, phases, reps, indexes):
@@ -464,6 +512,17 @@ def restore_state(path,meta,plan):
             if phase == "profile":
                 require(not sess["profile"]["warnings"],"invalid saved profile")
             for row in sess["requests"]:
+                tm = row.get("timings")
+                require(isinstance(tm, dict) and positive_timing(tm.get("predicted_ms")),
+                        "invalid saved timing")
+                require(isinstance(row.get("tokens_sha256"), str)
+                        and re.fullmatch(r"[0-9a-f]{64}", row["tokens_sha256"]),
+                        "invalid saved token digest")
+                require(type(tm.get("predicted_n")) is int and tm["predicted_n"] >= 2,
+                        "invalid saved token count")
+                require(positive_timing(row.get("native_tps"))
+                        and positive_timing(row.get("validated_tps")),
+                        "invalid saved throughput")
                 check_reference(refs,row["prompt_index"],row)
                 if phase == "profile" and meta["oracle"]:
                     require(len(row["oracle"]["layers"])==40,"incomplete saved oracle")
@@ -482,7 +541,7 @@ def run(args):
     phases = ["profile"] if single else (["profile","speed"] if args.phase=="both" else [args.phase])
     reps = 1 if single else args.reps
     require(all(i in range(10) for i in indexes) and reps>0 and args.max_tokens>=2,"invalid dimensions")
-    require(len(set(modes))==len(modes) and all(2<=k<=5 and 0<=p<=1 for k,p in modes),"invalid modes")
+    require(len(set(modes))==len(modes) and all(1<=k<=5 and 0<=p<=1 for k,p in modes),"invalid modes")
     require(not args.oracle or "profile" in phases,"oracle requires profile phase")
     plan = list(schedule(modes,phases,reps,indexes))
     meta = dict(schema=4,serial=SERIAL,modes=[list(m) for m in modes],phases=phases,reps=reps,
