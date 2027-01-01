@@ -167,6 +167,13 @@ class Replay:
             need(not widths and len(r['tokens'])==r['tokens_predicted']==t['predicted_n']==32
                  and not any(t.get('draft_'+k,0) for k in ('n','steps','verify_rows','n_accepted',
                  'zero_steps','partial_steps','full_steps','rollback_rows')), 'unexpected proposals')
+        elif t.get('draft_accounting_version') == 2:
+            # DFlash2 v2: rollback_rows includes complete refusals; replay rows and
+            # checkpoint restores are separate fields.
+            self.emit(f'{base.name} DFlash', 11, len(r['tokens']), r['tokens_predicted'],
+                      t['predicted_n'], *[t['draft_'+f] for f in ('n','verify_rows','n_accepted',
+                      'steps','zero_steps','partial_steps','full_steps','rollback_rows',
+                      'verify_rows_max','replay_rows','checkpoint_restores')], *sorted(widths))
         else:
             self.emit(f'{base.name} DFlash', 2, len(r['tokens']), r['tokens_predicted'],
                       t['predicted_n'], *[t['draft_'+f] for f in ('n','verify_rows','n_accepted',

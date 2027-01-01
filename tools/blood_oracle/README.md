@@ -32,18 +32,18 @@ isolé ne valide pas l'identité des tokens par rapport à C0.
 - main.blood reçoit des entiers sur stdin via l'adaptateur. Type 1 recalcule
   les ensembles top-8, les hits et les défauts sur les masques de 256 bits.
   Le masque après installation S est vérifié séparément de L sous verrou.
-- Type 2 distingue les rejets complets des acceptations partielles. Les rejets
-  complets ne contribuent pas à draft_rollback_rows dans
-  [server-context.cpp](https://github.com/gat45/Mobiinfer-Fix/blob/5fbe8510/tools/server/server-context.cpp#L6072-L6090).
-  Une programmation dynamique teste s'il existe une affectation des largeurs
-  observées aux étapes zéro/partielles/complètes qui explique exactement les
-  compteurs sans perte de crédit de replay. Chaque partielle de largeur w
-  autorise entre 1 et w−1 rejets. REVIEW indique qu'il faut examiner le préfixe
-  de replay, sans conclure automatiquement à un bug. Limites de ce profil court
-  de capture, 64 étapes et 512 propositions par réponse. Seule la cohérence
-  des agrégats est prouvée, pas l'ordre réel des rollbacks ni le KV restauré.
-  Pour prouver chaque étape, instrumenter request_id, step, n_draft, matched,
-  spec_replay_draft_prefix, positions KV avant/après et IDs publiés.
+- Type 2 (legacy, sans draft_accounting_version) : les rejets complets ne
+  contribuent pas a draft_rollback_rows ; une programmation dynamique verifie
+  l'affectation des largeurs aux etapes zero/partielles/completes.
+- Type 11 (draft_accounting_version=2, DFlash2 v2) : draft_rollback_rows inclut
+  les refus complets (rejet = original - accepted) ; les lignes de replay
+  checkpoint (draft_replay_rows, draft_checkpoint_restores) sont separees.
+  Controles : draft_n + replay_rows == verify_rows,
+  accepted + rollback + replay_rows == somme(largeurs),
+  rollback >= somme des largeurs des etapes zero, accepted >= partial_steps.
+  Limites identiques : seuls les agregats sont prouves, pas l'ordre des
+  rollbacks ni le KV restaure ; pour chaque etape, instrumenter request_id,
+  step, n_draft, matched, replay prefix et positions KV.
 - Type 3 rejoue les transitions alloc/free par couche et chunk et contrôle les
   écarts du nombre de chunks résidents. L'état initial inconnu est toléré.
   Les décisions du pager ne constituent pas une deuxième opération. Type 5

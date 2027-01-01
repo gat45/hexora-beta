@@ -61,6 +61,26 @@ fn draft(v: Vec<i64>) -> bool {
         v[6] + zero + v[11] <= total
 }
 
+// DFlash2 accounting v2 (draft_accounting_version=2): rejected() = original -
+// accepted, so complete refusals (matched=0) ARE included in rollback_rows.
+// Checkpoint replay rows are reported separately and draft_verify_rows covers
+// all verified rows. Layout: ..., rollback, verify_max, replay_rows, restores, widths...
+fn draft_v2(v: Vec<i64>) -> bool {
+    if v.len() < 16 || v[7] > 64 || v[5] > 512 || v[1] <= 0 || v[1] != v[2] || v[1] != v[3] ||
+        v[6] > v[1] || v[7] != v[8]+v[9]+v[10] || v[7].to_u64()+15 != v.len() ||
+        v[13] < 0 || v[14] < 0 || v[4] + v[13] != v[5] || v[6] < v[9] ||
+        v[11] < 0 || v[11] > v[4] { return false }
+    let total: i64 = 0
+    let zero: i64 = 0
+    for i in 15..v.len() {
+        if v[i] < 1 || (i > 15 && v[i] < v[i-1]) { return false }
+        total += v[i]
+        if i - 15 < v[8].to_u64() { zero += v[i] }
+    }
+    total == v[5] && v[v.len()-1] == v[12] &&
+        v[11] >= zero && v[6] + v[11] + v[13] == total
+}
+
 // Existence of an assignment without replay credit loss. For each number
 // of zero steps, their total width and number of partial steps, keep the
 // largest achievable partial rollback capacity. Full steps cost nothing.
@@ -98,6 +118,7 @@ fn check(v: Vec<i64>) -> bool {
     match v[0] {
         1 => window(v),
         2 => draft(v),
+        11 => draft_v2(v),
         // layer, chunk, delta, previous binding, previous count, new count, budget
         3 => v.len() == 8 && v[1] < 40 && v[2] < 4 && v[7] > 0 &&
             ((v[3] == 1 && v[4] != 1) || (v[3] == -1 && v[4] != 0)) &&
