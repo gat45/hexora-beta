@@ -249,3 +249,49 @@ R?sultats : `I:\temps\hx76_matrix.json`, `I:\temps\hx77_official.json`.
 Appareil remis sur l'APK officielle, `runtime.json` d?faut restaur?, `debug_env.properties`
 absent, moteur arr?t?, forwards retir?s.
 
+## 7. Reverse source 0.5.16.1 : diff cibl? fork vs tag officiel
+
+Comparaison directe `git show v0.5.16.1:<fichier>` vs `Mobiinfer-Fix-hx63 HEAD:<fichier>`.
+
+### Fichiers pr?sents dans les deux mais divergents
+
+| Fichier | Fork | Officiel | ?cart / contenu |
+|---|---:|---:|---|
+| `src/llama-moe-adaptive-prefetch.h` | 580 l. | 691 l. | +181/?70 : m?trique `pf_saved_share` = `pf_used/(pf_used+demand_misses)` au lieu de `pf_used/unique` (fausse ? 0 d?s self_hit ?95 %), seuils 93,5?95 / 8?10, cooldowns dwell 0?4 + backoff exponentiel anti-flip graphe HTP, wake froid rapide ?22 % miss |
+| `src/llama-moe-live-union.h` | 88 l. | 109 l. | +21 : `visit_backed_window_slots` (fen?tre pagin?e, chunks partiels) et chemin `LIVE_UNION_INDEXED` |
+| `src/llama-moe-reclaim-policy.h` | 182 l. | 200 l. | +23/?5 : `pressure_should_bypass_release_cooldown` (cooldown 0 urgent), deadlines monotones (ne pas reculer `next_release/next_restore`) |
+| `src/llama-moe-env.cpp/.h` | 1133/332 l. | 1185/336 l. | +167/?115 et +10/?6 : nouveaux flags live-union-indexed, pf-delta-retain, dsp-stage2-*, chunk-*, IO_CHUNK_STEAL, PF_PROBATION, etc. |
+| `common/speculative-adaptive.h` | 1451 l. | retir? | l'officiel ?clate en `speculative-io-adaptive.h` (983 l.), `speculative-adaptive-core.h` (585 l.), `speculative-dspine-conf.h` (501 l.) |
+| `src/llama-moe-slot-io.cpp` | 4495 l. | 1863 l. | refactor officiel massif, d?coupage en `slot-io-wave`, `slot-cache`, `slot-decode`, etc. |
+| `src/llama-moe-slot-prefill.cpp` | 3325 l. | 2114 l. | refactor prefill/delta, `reclaim_for_prefill`, `rollback_deferred_layer` |
+
+### Fichiers r?ellement absents du fork
+
+- `src/llama-moe-slot-pf-delta.cpp` (1258 l. officiel) : pool delta prefill/d?code, `LLAMA_MOE_PF_DELTA_RETAIN`, `PREFILL_DELTA_INTERLEAVED`.
+- `src/llama-moe-portable/` (12 fichiers : cache, expert_index, placement, provider, Vulkan portable, etc.).
+- `common/speculative-io-adaptive.h`, `common/speculative-adaptive-core.h`, `common/speculative-dspine-conf.h`, `common/speculative-dspine.cpp`, `src/models/dspine-bm-sparse.cpp`.
+- `src/llama-moe-slot-lookahead.cpp`, `slot-cache.cpp`, `slot-dsp.cpp`, `slot-prefill-exec.cpp`, `slot-pool-pager.cpp`, `slot-pfd-*` (d?coupage officiel absent du monolithe fork).
+
+### D?couvertes sur les leviers prioritaires
+
+- **Sp?culation adaptative** : le fork poss?de d?j? le contr?leur legacy `LLAMA_SPEC_IO_ADAPTIVE*`, mais l'app fork a
+  `cfg_spec_io_adaptive` **false par d?faut** (runtime `spec_io_adaptive`) alors que l'app 0.5.16.1 a **true par d?faut**.
+  Test natif fork avec `runtime.json {"draft_n_max":3,"draft_p_min":0.7,"spec_io_adaptive":1}` :
+  m?diane **13,77 tok/s** (10 prompts) contre 13,88 par d?faut ? **aucun gain isol?** ; l'?cart avec l'officiel
+  (14,96) vient donc d'autre chose (prune, live union, reclaim, prefetch, protocole/config officielle).
+- **Prune** (`LLAMA_SPEC_PRUNE_*`, `speculative-adaptive-core.h`) : totalement absent du fork ; OFF par d?faut
+  dans l'officiel (activable), donc pas la cause du gain officiel par d?faut mais piste ? tester.
+- **DMA64 / zero-copy** : `g_o_direct_target_state` existe dans le source officiel avec le **m?me** fallback
+  `errno=14 EFAULT ? scratch bounce` (?tats 1=RAM zerocopy, 2=ION bounce). L'officiel n'a pas de magie
+  direct-to-target sur ION ; il ne faut pas l'attendre de ce seul symbole.
+- **R?el ?cart de version** : le fork n'a pas le pool delta prefill, ni le `visit_backed_window_slots`/indexed
+  live union, ni le reclaim urgent/rollback diff?r?, ni les fusions/reparations HTP r?centes (dont
+  `htp_repack/unpack_*_tiled`, `htp_fusion_try_fuse_fa_qsa_gather`, quarantine RPCMEM).
+- **Priorit? de portage** (petits diffs d'abord, compilation + test isol?) :
+  1. `adaptive-prefetch.h` (corrige la m?trique saved_share et les flips 0?4) ;
+  2. `live-union.h` + `visit_backed_window_slots` + flag indexed ;
+  3. `reclaim-policy.h` (bypass cooldown, deadlines monotones) ;
+  4. `PF_DELTA_RETAIN` / `reclaim_for_prefill` / `rollback_deferred_layer` (fichier delta ? importer) ;
+  5. prune + unification `LLAMA_SPEC_DEPTH_*` ;
+  6. DSpine/DSpark et fusions HTP (plus lourd, ? ?valuer s?par?ment).
+
