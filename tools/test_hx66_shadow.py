@@ -91,6 +91,51 @@ class Tests(unittest.TestCase):
         self.assertEqual(rr["stats"][0]["unique_pairs"], 16)  # (0,42) != (1,42)
         self.assertEqual(rr["stats"][1]["new_pairs_vs_prev"], 1)  # only (1,8) new
         self.assertTrue(rr["different_layers_are_distinct_pairs"])
+        self.assertEqual(rr["verify_events"], 4)
+
+    def test_r07_empty_solve(self):
+        self.assertIsNone(h._solve([], []))
+        self.assertIsNone(h._solve([[]], [1.0]))
+
+    def test_r08_r10_r11_rt2_lossless(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "r.txt"
+            p.write_text("RT2 1 0 2 4 1 VERIFY 1 2 1 3 4 5 6 7\n"
+                         "RT2 1 0 1 4 1 VERIFY 9 8 7 6\n"
+                         "RT2 1 40 1 4 1 VERIFY 1 2 3 4\n")
+            ev = h.parse_rt2(str(p))
+        self.assertEqual(len(ev), 2)  # duplicate (1,0) preserved, layer 40 rejected
+        self.assertEqual(ev[0]["rows"], [[1, 2, 1, 3], [4, 5, 6, 7]])
+        self.assertEqual(ev[0]["experts"], [1, 2, 3, 4, 5, 6, 7])
+        self.assertIsNone(ev[0]["request_id"])
+
+    def test_r12_single_boundary_per_request(self):
+        txt = (line("prefill", 1, 2, 10, 100) + line("prefill", 2, 2, 10, 101) +
+               line("decode", 1, 1, 5, 90) + line("decode", 0, 1, 5, 91) +
+               line("prefill", 1, 2, 10, 100) + line("prefill", 2, 2, 10, 101))
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "a.log"; p.write_text(txt, encoding="utf-8")
+            rows = h.parse(str(p))
+        self.assertEqual(max(r["request"] for r in rows), 1)
+
+    def test_r13_f1_never_none(self):
+        self.assertEqual(h.detect([100, 100], [100, 100], 200)["f1"], 0.0)
+
+    def test_r14_robust_coefficients_match_clean_fit(self):
+        rows = [{"order": i, "request": 0, "kind": "verify", "native_label": "prefill",
+                 "index": i + 1, "tok": 2 + i % 2, "miss": 10 + i % 4,
+                 "interval_ms": 80 + 3 * (2 + i % 2) + 1.0 * (10 + i % 4)}
+                for i in range(30)]
+        rows[0]["interval_ms"] = 9000.0
+        rep = h.fit_eval(rows, lambda r: r["order"] < 20, lambda r: r["order"] >= 20,
+                         lambda r: True, robust=True)
+        clean = [r for r in rows[:20] if id(r) not in {id(rows[0])}]
+        feats = {id(f["row"]): f for f in h.causal_rows(rows)}
+        X = [(feats[id(r)]["tok"], feats[id(r)]["ema"], feats[id(r)]["prev_miss"], feats[id(r)]["prev_iv"]) for r in clean]
+        Y = [r["interval_ms"] for r in clean]
+        co = h._solve(X, Y)
+        self.assertAlmostEqual(rep["causal"]["coef"]["tok"], co[1], places=6)
+        self.assertAlmostEqual(rep["causal"]["coef"]["prev_miss"], co[3], places=6)
 
 
     def test_cli_rejects_kind_alias(self):

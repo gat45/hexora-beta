@@ -18,6 +18,7 @@ def parse(path, split_gaps=False):
     with open(path, encoding="utf-8", errors="ignore") as fh:
         lines = fh.readlines()
     last = {}
+    any_prefill = False
     request = 0
     order = 0
     for line in lines:
@@ -38,8 +39,13 @@ def parse(path, split_gaps=False):
         if prev is not None:
             reset = idx <= prev
             gap = idx != prev + 1
-            if reset or (split_gaps and gap):
+            # A prefill reset/gap is the canonical request boundary; decode resets do not
+            # count a second boundary in the same request (R12). Decode is used only when
+            # the trace has no prefill events at all.
+            if (reset or (split_gaps and gap)) and (label == "prefill" or not any_prefill):
                 request += 1
+        if label == "prefill":
+            any_prefill = True
         last[label] = idx
         # native label is authoritative; phase is inferred (logcat has no explicit phase)
         phase = "prompt" if tok > 4 else ("verify" if tok > 1 else "single")
@@ -75,7 +81,7 @@ def causal_rows(rows):
 
 def _solve(X, Y):
     n = len(X)
-    if n < len(X[0]) + 3:
+    if not X or not X[0] or n < len(X[0]) + 3:
         return None
     p = len(X[0]) + 1
     A = [[1.0] + list(x) for x in X]
@@ -124,7 +130,7 @@ def detect(actual, pred, threshold):
     prec = tp / (tp + fp) if tp + fp else None
     rec = tp / (tp + fn) if tp + fn else None
     spec = tn / (tn + fp) if tn + fp else None
-    f1 = 2 * prec * rec / (prec + rec) if prec and rec else None
+    f1 = 2 * prec * rec / (prec + rec) if prec and rec else 0.0
     return {"threshold_ms": threshold, "tp": tp, "fp": fp, "fn": fn, "tn": tn,
             "precision": prec, "recall": rec, "specificity": spec, "f1": f1}
 
@@ -229,15 +235,19 @@ def leave_one_prompt_out(all_rows, target_pred, robust=False, slow_ms=None):
     prec = tp / (tp + fp) if tp + fp else None
     rec = tp / (tp + fn) if tp + fn else None
     spec = tn / (tn + fp) if tn + fp else None
-    f1 = 2 * prec * rec / (prec + rec) if prec and rec else None
+    f1 = 2 * prec * rec / (prec + rec) if prec and rec else 0.0
     return {"folds": folds, "error": metrics(errs),
             "slow_detection": {"tp": tp, "fp": fp, "fn": fn, "tn": tn,
                                "precision": prec, "recall": rec, "specificity": spec, "f1": f1}}
 
 
 def parse_rt2(path):
-    """Return {(epoch, layer): {'phase': str, 'experts': set[int]}} keyed per layer."""
-    epochs = {}
+    """Lossless RT2 event list preserving duplicate (epoch,layer), row order and experts.
+
+    Each event: epoch, layer (0..39), phase, rows (list of list of expert ids in access
+    order), experts (ordered unique), request_id (None: RT2 format has no request id).
+    """
+    events = []
     with open(path, encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             if not line.startswith("RT2 "):
@@ -249,32 +259,47 @@ def parse_rt2(path):
                 ids = list(map(int, p[7:]))
             except Exception:
                 continue
+            if ep < 0 or not (0 <= layer < 40) or rows_n <= 0 or nused <= 0:
+                continue
             if rows_n * nused != len(ids) or any(e < 0 or e >= 256 for e in ids):
                 continue
-            epochs[(ep, layer)] = {"phase": phase, "experts": set(ids)}
-    return epochs
+            rows = [ids[r * nused:(r + 1) * nused] for r in range(rows_n)]
+            seen = []
+            for x in ids:
+                if x not in seen:
+                    seen.append(x)
+            events.append({"epoch": ep, "layer": layer, "phase": phase, "rows": rows,
+                           "experts": seen, "request_id": None, "order": len(events)})
+    return events
 
 
 def rt2_report(path):
-    ep = parse_rt2(path)
+    events = parse_rt2(path)
+    verify = [e for e in events if e["phase"] == "VERIFY"]
     by_epoch = {}
-    for (e, layer), v in ep.items():
-        if v["phase"] == "VERIFY":
-            by_epoch.setdefault(e, {})[layer] = v["experts"]
+    for ev in verify:
+        by_epoch.setdefault(ev["epoch"], []).append(ev)
     stats = []
     prev = None
-    for e in sorted(by_epoch):
-        layers = by_epoch[e]
-        pairs = {(l, x) for l, s in layers.items() for x in s}
+    for ep in sorted(by_epoch):
+        evs = by_epoch[ep]
+        # identity is (layer, expert); per-layer events are not merged across layers
+        pairs = {(ev["layer"], x) for ev in evs for x in ev["experts"]}
         new = len(pairs - prev) if prev is not None else len(pairs)
-        stats.append({"epoch": e, "layers": len(layers), "unique_pairs": len(pairs),
-                      "per_layer_unique": sum(len(s) for s in layers.values()),
-                      "new_pairs_vs_prev": new})
+        stats.append({"epoch": ep, "events": len(evs),
+                      "layers": sorted({ev["layer"] for ev in evs}),
+                      "unique_pairs": len(pairs),
+                      "per_layer_unique": sum(len(ev["experts"]) for ev in evs),
+                      "new_pairs_vs_prev": new,
+                      "orders_preserved": all(ev["rows"] for ev in evs)})
         prev = pairs
-    return {"verify_epochs": len(stats), "stats": stats[:50],
+    return {"events": len(events), "verify_events": len(verify), "verify_epochs": len(stats),
+            "stats": stats[:50],
             "mean_unique_pairs": statistics.mean(s["unique_pairs"] for s in stats) if stats else None,
             "mean_new_pairs": statistics.mean(s["new_pairs_vs_prev"] for s in stats) if stats else None,
-            "different_layers_are_distinct_pairs": True}
+            "different_layers_are_distinct_pairs": True,
+            "request_id": "absent from RT2 format (requires sidecar request map)",
+            "duplicate_events_preserved": True}
 
 
 FLAGS = {"--json", "--robust", "--split-gaps"}
