@@ -3,8 +3,9 @@
 Méthode : boucle *inference-optimisation* (baseline → plafond → un changement → A/B contrôlé → verdict → gel).
 Matériel/moteur : Qwen4 35B-A3B Q4_0 (`qwen4-les-hexagon.gguf`), DFlash2
 `Qwen4-35B-A3B-Dflash2-Q4_0.gguf`, libs officielles MobiInfer **0.5.16.1**, backend HTP v81.
-Contraintes : budget mémoire modèle **≤ 10 000 Mo**, contexte **16 384** stable, pas de Hexagon SDK
-pour compiler le fork expérimental, pas de DFlash GPU dans les libs officielles.
+Contraintes : budget mémoire modèle **≤ 10 000 Mo**, contexte **16 384** stable, pas de DFlash GPU
+dans les libs officielles. Le fork expérimental a depuis été compilé et testé en banc isolé
+(DFlash2 sur GPUOpenCL, plus lent que HTP : voir `docs/118`).
 
 ## 1. Résultat en tête
 
@@ -54,7 +55,7 @@ réutilisés sur le dernier test agent) et du relèvement des plafonds de sortie
 | E9 | Plafonds sortie : provider 768→1024, hot 256→512, warm 512→768 | réponses agent plus longues sans retroncature | **déployé** |
 | E10 | Seuils thermiques : critical only status≥4 ou ≥80 °C | plus de faux refus sur pic transitoire | **déployé** |
 | E11 | `debug.mobiinfer.force_backend=vulkan` (DFlash/Vulkan) | Adreno 840 détecté, échec `HTP tiled expert bundle cannot run on backend GPU_VULKAN` (rc=3) | rejeté, restauré HTP |
-| E12 | Test fork `hx55-hx62-engine` / HX56 GPU draft | aucun `.so` précompilé ; build exige Hexagon SDK absent | non testable ici |
+| E12 | Fork `hx55-hx62-engine` / HX56 GPUOpenCL | build fork + `libggml-opencl.so` + skel HTP ABI 8 ; brouillon sur GPU (234 Mio OpenCL, 0 Mio HTP), tokens identiques, **-17 à -28 % de tok/s** vs HTP | validé techniquement, non déployé (plus lent) |
 
 Déploiement : `QwenEngineHost` écrit `runtime.json` (`draft_n_max=3`, `draft_p_min=0.70`) **uniquement
 si le fichier est absent** (jamais d’écrasement, `cache_slots` non touché). Propriétés
@@ -67,9 +68,11 @@ si le fichier est absent** (jamais d’écrasement, `cache_slots` non touché). 
   `2+2=4` en 2,2 s, draft 4/8.
 - Tests complets : backend Node **88/88**, Python tools 7, hx54 6, hx57 34, hx59 4, hx61 6,
   replay `hx_profile40` OK, Playwright desktop+mobile **16/16**.
-- **Non vérifié / hors plafond ici** : DFlash GPU (HX56/OpenCL) nécessite compiler le fork avec
-  Hexagon SDK + OpenCL ; HX57 routage hétérogène et HX61/62 restent expérimentaux ; le gain du
-  fork sur téléphone n’est pas prouvé (campagne P4 + 10 prompts × répétitions requise).
+- **Vérifié en banc isolé** : DFlash2 sur GPUOpenCL (HX56) fonctionne avec le fork et un skel
+  HTP ABI 8 compatible, mais baisse le débit de 17–28 % sur 3 prompts (2 répétitions) ; voir
+  `docs/118` et `tools/hx56`. Non déployé. HX57 routage hétérogène et HX61/62 restent
+  expérimentaux ; le gain du fork sur téléphone n’est pas prouvé (campagne P4 + 10 prompts ×
+  répétitions requise).
 - Le réglage optimal reste dépendant du prompt/thermique ; les médianes prose varient dans
   ~±5–8 % (bruit thermique), d’où un gain à considérer comme **faible mais reproductible sur
   l’acceptation** plutôt qu’un saut de débit.

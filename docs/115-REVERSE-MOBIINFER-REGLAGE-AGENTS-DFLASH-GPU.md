@@ -38,10 +38,12 @@ pas la longueur du brouillon. Appliqué par défaut par `QwenEngineHost` **seule
   `HTP tiled expert bundle cannot run on backend GPU_VULKAN; switch to standard un-tiled GGUF`
   (rc=3). Propriété retirée et application restaurée sur HTP.
 - Reverse : Qwen4 MoE exige HTP0 ; DFlash2 n'est jamais assigné à Vulkan. Le branchement GPU du
-  draft (HX56, `HEXORA_HX56_GPU_DRAFT=1`) exige un build OpenCL (`GPUOpenCL`) du fork
-  `Mobiinfer-Fix/codex/hx55-hx62-engine-20270101`, non compilable ici faute de Hexagon SDK et
-  absent des libs officielles (aucun `libggml-opencl.so`). Conclusion : pas de DFlash GPU
-  testable sans ce build fork.
+  draft (HX56, `HEXORA_HX56_GPU_DRAFT=1`) exige un build OpenCL (`GPUOpenCL`) du fork ; absent
+  des libs officielles (aucun `libggml-opencl.so`).
+- Mise à jour 2026-01-01 : le build fork a été réalisé et testé (docs/118). Le brouillon DFlash2
+  tourne bien sur Adreno 840 (`OpenCL model buffer size = 234.13 MiB`), cible sur HTP0, tokens
+  identiques au HTP, mais débit **-17 à -28 %** plus bas que HTP. Conclusion : pas de gain GPU
+  dans cet état ; l'APK de référence reste sur les libs officielles HTP.
 
 ## 4. Agents multiples + compétences (skills)
 - Nouveau module `backend/src/agents.mjs` + stockage `agents`/`skills` + API :
