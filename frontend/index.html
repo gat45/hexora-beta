@@ -330,6 +330,19 @@
                 </div>
               </div>
 
+              <div class="panel-head"><h2>Chrome CDP (opt-in)</h2></div>
+              <div class="dash-card">
+                <div class="mcp-form">
+                  <label class="field row"><span>Activer CDP Chrome (nécessite debug USB + <code>adb forward tcp:9222 localabstract:chrome_devtools_remote</code>)</span><input id="cdp-enabled" type="checkbox" /></label>
+                  <input id="cdp-url" type="text" placeholder="http://127.0.0.1:9222" />
+                  <div class="row">
+                    <button type="button" id="cdp-save" class="btn primary sm">Enregistrer</button>
+                    <button type="button" id="cdp-test" class="btn ghost sm">Tester CDP</button>
+                  </div>
+                  <div id="cdp-status" class="muted"></div>
+                </div>
+              </div>
+
               <div class="panel-head"><h2>Serveurs MCP sortants</h2></div>
               <div class="dash-card">
                 <div class="mcp-form">

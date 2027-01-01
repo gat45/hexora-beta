@@ -584,15 +584,55 @@ export class ToolRegistry {
     return {
       allowlistEnabled: Boolean(p.allowlistEnabled),
       allowedPackages: Array.isArray(p.allowedPackages) ? p.allowedPackages.filter((x) => typeof x === 'string') : [],
+      cdpEnabled: Boolean(p.cdpEnabled),
+      cdpUrl: /^https?:\/\//i.test(String(p.cdpUrl || '')) ? String(p.cdpUrl) : 'http://127.0.0.1:9222',
     };
   }
 
-  setPolicy({ allowlistEnabled, allowedPackages } = {}) {
-    const list = (Array.isArray(allowedPackages) ? allowedPackages : String(allowedPackages || '').split(/[,\s]+/))
-      .map((x) => String(x || '').trim()).filter((x) => /^[A-Za-z0-9_.]+$/.test(x)).slice(0, 120);
-    const p = { allowlistEnabled: allowlistEnabled === true || allowlistEnabled === 'true', allowedPackages: list };
+  setPolicy({ allowlistEnabled, allowedPackages, cdpEnabled, cdpUrl } = {}) {
+    const prev = this.policy();
+    let list = prev.allowedPackages;
+    if (allowedPackages !== undefined) {
+      list = (Array.isArray(allowedPackages) ? allowedPackages : String(allowedPackages || '').split(/[,\s]+/))
+        .map((x) => String(x || '').trim()).filter((x) => /^[A-Za-z0-9_.]+$/.test(x)).slice(0, 120);
+    }
+    const enabled = allowlistEnabled !== undefined ? (allowlistEnabled === true || allowlistEnabled === 'true') : prev.allowlistEnabled;
+    const cdp = cdpEnabled !== undefined ? (cdpEnabled === true || cdpEnabled === 'true') : prev.cdpEnabled;
+    const url = cdpUrl !== undefined && /^https?:\/\//i.test(String(cdpUrl).trim()) ? String(cdpUrl).trim().replace(/\/+$/, '') : prev.cdpUrl;
+    const p = { allowlistEnabled: enabled, allowedPackages: list, cdpEnabled: cdp, cdpUrl: url };
     this.store.write('policy', p);
     return p;
+  }
+
+  async cdpJson(pathname, method = 'GET') {
+    const p = this.policy();
+    if (!p.cdpEnabled) throw new Error('CDP Chrome desactive (opt-in dans Connecteurs)');
+    const r = await fetch(`${p.cdpUrl}${pathname}`, { method, signal: AbortSignal.timeout(8000) });
+    const text = await r.text();
+    if (!r.ok) throw new Error(`CDP HTTP ${r.status} : ${text.slice(0, 160)}`);
+    try { return text ? JSON.parse(text) : null; } catch { return text; }
+  }
+
+  async cdpTabs() {
+    const list = await this.cdpJson('/json/list');
+    if (!Array.isArray(list)) return [];
+    return list.map((t) => ({ id: t.id, type: t.type, title: String(t.title || '').slice(0, 120), url: String(t.url || '').slice(0, 300) }));
+  }
+
+  async cdpOpen(url) {
+    const u = String(url || '').trim();
+    if (!/^https?:\/\//i.test(u)) throw new Error('URL http(s) requise');
+    const p = this.policy();
+    if (!p.cdpEnabled) throw new Error('CDP Chrome desactive (opt-in dans Connecteurs)');
+    let r;
+    try {
+      r = await fetch(`${p.cdpUrl}/json/new?${encodeURIComponent(u)}`, { method: 'PUT', signal: AbortSignal.timeout(8000) });
+    } catch { r = null; }
+    if (!r || !r.ok) r = await fetch(`${p.cdpUrl}/json/new?${encodeURIComponent(u)}`, { signal: AbortSignal.timeout(8000) });
+    const text = await r.text();
+    if (!r.ok) throw new Error(`CDP HTTP ${r.status} : ${text.slice(0, 160)}`);
+    let data = null; try { data = JSON.parse(text); } catch { /* ignore */ }
+    return { id: data?.id || '', url: data?.url || u, title: data?.title || '' };
   }
 
   checkPackageAllowed(pkg) {
@@ -1617,6 +1657,58 @@ export class ToolRegistry {
     });
 
     // --- Controle Android avance ---
+    // --- Chrome CDP opt-in (HTTP DevTools) + primitives root/OEM bornees ---
+    const cdpAvail = async () => {
+      const p = this.policy();
+      return p.cdpEnabled ? { ok: true, reason: '' } : { ok: false, reason: 'CDP Chrome desactive (opt-in Connecteurs)' };
+    };
+    this.register({
+      id: 'chrome_cdp_tabs',
+      description: 'Liste les onglets Chrome via CDP (http://127.0.0.1:9222/json/list). Necessite CDP opt-in + adb forward tcp:9222 localabstract:chrome_devtools_remote. Lecture seule.',
+      kind: 'web', actionClass: 'read', confirm: false, params: {},
+      available: cdpAvail,
+      execute: async () => JSON.stringify(await this.cdpTabs()),
+    });
+    this.register({
+      id: 'chrome_cdp_open',
+      description: 'Ouvre une URL dans un nouvel onglet Chrome via CDP (/json/new). Necessite CDP opt-in.',
+      kind: 'web', actionClass: 'act_reversible', confirm: false,
+      params: { url: { type: 'string', required: true, description: 'URL http(s)' } },
+      available: cdpAvail,
+      execute: async ({ url }) => JSON.stringify(await this.cdpOpen(url)),
+    });
+    this.register({
+      id: 'avc_audit',
+      description: 'Audit SELinux en lecture seule : etat Enforcing/Permissive + dernieres refus AVC (dmesg | grep avc). Primitive fixe, sans shell libre.',
+      kind: 'forensics', actionClass: 'read', confirm: false,
+      params: { limit: { type: 'number', description: 'Nombre de lignes max (defaut 30)' } },
+      available: async () => {
+        try {
+          const a = await adbAvail();
+          if (!a.ok) return a;
+          if (typeof this.adb.rootAvailable !== 'function') return a;
+          return (await this.adb.rootAvailable()) ? { ok: true, reason: '' } : { ok: false, reason: 'su root refuse (Magisk)' };
+        } catch (e) { return { ok: false, reason: e.message }; }
+      },
+      execute: async ({ limit }) => {
+        const n = Math.max(5, Math.min(80, Number(limit) || 30));
+        const out = await this.adb.rootShell(`getenforce; dmesg | grep -iE 'avc: *(denied|audit)' | tail -${n}`, { timeout: 10000 });
+        return truncate(out.trim() || 'SELinux : aucun refus AVC recent (ou dmesg restreint)');
+      },
+    });
+    this.register({
+      id: 'engine_restart',
+      description: 'Primitive self-care bornee : redemarre le processus Qwen4 (:qwen) via le pont natif (/qwen/stop puis /qwen/start). Confirmation requise.',
+      kind: 'oem', actionClass: 'act_reversible', confirm: true, params: {},
+      available: async () => ({ ok: this.useBridge && await bridgeAvailable('/health'), reason: 'pont natif non joignable' }),
+      execute: async () => {
+        const stopped = await bridgePost('/qwen/stop', { wait_ms: 4000 }, 12000).catch((e) => `stop: ${e.message}`);
+        await new Promise((r) => setTimeout(r, 1200));
+        const started = await bridgePost('/qwen/start', {}, 30000).catch((e) => `start: ${e.message}`);
+        return `${String(stopped).slice(0, 160)}\n${String(started).slice(0, 240)}`;
+      },
+    });
+
     this.register({
       id: 'android_swipe',
       description: 'Glisse/scroll de (x1,y1) vers (x2,y2) sur l\'ecran Android.',
@@ -2625,6 +2717,10 @@ const TOOL_KEYWORDS = {
   op15_toolkit_post: ['toolkit', 'op15', 'api', 'action'],
   device_shell: ['shell', 'commande', 'terminal', 'adb'],
   cli_run: ['cli', 'argv', 'commande', 'terminal', 'getprop', 'dumpsys', 'logcat', 'shell borne'],
+  chrome_cdp_tabs: ['cdp', 'chrome', 'onglets', 'navigateur', 'debug'],
+  chrome_cdp_open: ['cdp', 'chrome', 'ouvre', 'url', 'onglet', 'navigateur'],
+  avc_audit: ['selinux', 'avc', 'denied', 'audit', 'enforcing'],
+  engine_restart: ['moteur', 'qwen', 'redemarre', 'restart', 'self-care'],
   root_status: ['root', 'su', 'magisk', 'rooter'],
   root_hardware: ['root', 'materiel', 'temperature', 'thermique', 'batterie', 'frequence', 'cpu', 'gpu', 'ram', 'memoire', 'capteur', 'monitoring'],
   root_files: ['root', 'fichier', 'fichiers', 'explorateur', 'dossier', 'systeme', 'data', 'liste', 'lis', 'lire', 'cherche'],

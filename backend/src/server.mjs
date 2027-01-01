@@ -13,7 +13,7 @@ import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs'
 import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
 import { addMemory, searchMemory, formatMemoryHits, memoryCoverage, normalizeMemoryItems } from './memory.mjs';
 import { samplePlatform, tickPlatform, clearPlatformCache } from './platform.mjs';
-import { listAgents, createAgent, updateAgent, deleteAgent, listSkills, createSkill, updateSkill, deleteSkill, getAgent, DEFAULT_AGENT_ID, skillConnectorsAvailable } from './agents.mjs';
+import { listAgents, createAgent, updateAgent, deleteAgent, listSkills, createSkill, updateSkill, deleteSkill, getAgent, DEFAULT_AGENT_ID, skillConnectorsAvailable, seedPresets } from './agents.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -109,6 +109,7 @@ export function oemState(key,s) {
 export function createHarness(options = {}) {
   const dataDir = options.dataDir || process.env.DATA_DIR || DEFAULT_DATA_DIR;
   const store = new JsonStore(dataDir);
+  seedPresets(store);
   const adb = options.adb || new Adb({ adb: process.env.ADB || undefined, deviceId: process.env.DEVICE_ID || '' });
   const allowShell = options.allowShell ?? process.env.ALLOW_SHELL === '1';
   const tools = new ToolRegistry({ store, adb, allowShell, dataDir: store.dir, toolkit: options.toolkit !== false });
@@ -665,6 +666,10 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   if (method === 'POST' && pathname === '/api/policy/packages') {
     const body = await readJson(req);
     return sendJson(res, 200, tools.setPolicy(body));
+  }
+  if (method === 'POST' && pathname === '/api/policy/cdp/test') {
+    try { return sendJson(res, 200, { ok: true, url: tools.policy().cdpUrl, tabs: await tools.cdpTabs() }); }
+    catch (e) { return sendJson(res, 200, { ok: false, url: tools.policy().cdpUrl, error: e.message }); }
   }
 
   // --- outils ---

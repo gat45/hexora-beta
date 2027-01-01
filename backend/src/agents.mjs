@@ -75,6 +75,49 @@ export function deleteAgent(store, id) {
   return true;
 }
 
+export const BUILTIN_SKILLS = [
+  {
+    id: 'skill_chrome_ui', name: 'Chrome UI', description: 'Naviguer dans Chrome par l UI Android (ouvrir URL, chercher, cliquer, scroller, onglets) avec vérification.',
+    whenToUse: "Ouvrir une page, faire une recherche ou cliquer dans Chrome",
+    systemAddendum: "Dans Chrome : privilégie android_ui et android_tap_ref (refs stables). Vérifie le package com.android.chrome et le texte attendu après chaque action. Utilise web_fetch pour lire une page publique si l arbre UI est pauvre. Jamais de mot de passe, paiement ou envoi sans confirmation explicite; arrête-toi sur captcha/2FA.",
+    allowedTools: ['android_launch', 'android_open_url', 'android_ui', 'android_ui_marks', 'android_tap_ref', 'android_input', 'android_key', 'android_swipe', 'app_card', 'web_fetch', 'web_search'],
+    connectors: ['bridge'], policy: { maxSteps: 12, mode: 'LOCAL', confirm: 'inherit' }, builtin: true,
+  },
+  {
+    id: 'skill_msgr_read', name: 'Messenger · lecture', description: 'Ouvrir Messenger, lire la dernière conversation et résumer — sans envoyer de message.',
+    whenToUse: "Lire / résumer une conversation Messenger",
+    systemAddendum: "Ouvre com.facebook.orca via android_launch. Observe avec android_ui, ouvre la conversation demandée par refs, lis les messages visibles et résume. N envoie RIEN, ne modifie rien; si login/2FA/captcha ou conversation introuvable, explique et arrête.",
+    allowedTools: ['android_launch', 'android_ui', 'android_ui_marks', 'android_tap_ref', 'android_key', 'android_swipe', 'app_card'],
+    connectors: ['bridge'], policy: { maxSteps: 10, mode: 'LOCAL', confirm: 'inherit' }, builtin: true,
+  },
+  {
+    id: 'skill_msgr_reply', name: 'Messenger · réponse', description: 'Préparer une réponse Messenger ; envoi uniquement après confirmation utilisateur.',
+    whenToUse: "Répondre à une conversation Messenger avec confirmation avant envoi",
+    systemAddendum: "Ouvre com.facebook.orca, trouve la conversation, vérifie le destinataire à l écran, saisis le brouillon avec android_input. L envoi est une action sensible : demande/attends la confirmation utilisateur avant de taper Envoyer. Ensuite vérifie le message dans l arbre UI.",
+    allowedTools: ['android_launch', 'android_ui', 'android_ui_marks', 'android_tap_ref', 'android_input', 'android_key', 'android_swipe', 'app_card'],
+    connectors: ['bridge'], policy: { maxSteps: 12, mode: 'LOCAL', confirm: 'always' }, builtin: true,
+  },
+  {
+    id: 'skill_ig_read', name: 'Instagram · lecture', description: 'Ouvrir Instagram, lire le feed ou les DM visibles et résumer — sans like, follow, DM ni publication.',
+    whenToUse: "Lire / résumer le feed ou les messages Instagram",
+    systemAddendum: "Ouvre com.instagram.android via android_launch. Observe avec android_ui, navigue par refs vers la zone demandée, lis seulement ce qui est visible et résume. Aucune action sociale (like, follow, commentaire, DM, publication); si login/checkpoint/captcha, arrête et rends la main.",
+    allowedTools: ['android_launch', 'android_ui', 'android_ui_marks', 'android_tap_ref', 'android_key', 'android_swipe', 'app_card'],
+    connectors: ['bridge'], policy: { maxSteps: 10, mode: 'LOCAL', confirm: 'inherit' }, builtin: true,
+  },
+];
+
+/** Ajoute les skills produit une seule fois (ne ressuscite pas un skill supprime). */
+export function seedPresets(store) {
+  if (store.read('skills_seeded', false)) return ensureSkills(store);
+  const list = ensureSkills(store);
+  for (const preset of BUILTIN_SKILLS) {
+    if (!list.some((s) => s && s.id === preset.id)) list.push(buildSkill(preset, { builtin: true, id: preset.id }));
+  }
+  store.write('skills', list);
+  store.write('skills_seeded', true);
+  return list;
+}
+
 export function ensureSkills(store) {
   const list = store.read('skills', []);
   return Array.isArray(list) ? list : [];
@@ -105,6 +148,7 @@ function buildSkill(input, base = {}) {
     allowedTools: input.allowedTools !== undefined ? idList(input.allowedTools, 120) : idList(base.allowedTools, 120),
     connectors: input.connectors !== undefined ? idList(input.connectors, 30) : idList(base.connectors, 30),
     policy: buildPolicy(input.policy, base.policy),
+    builtin: Boolean(base.builtin),
     enabled: input.enabled !== undefined ? input.enabled !== false : (base.enabled !== false),
     createdAt: base.createdAt || Date.now(),
     updatedAt: Date.now(),

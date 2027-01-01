@@ -1033,6 +1033,10 @@ async function loadPolicyPackages() {
     if (en) en.checked = Boolean(p.allowlistEnabled);
     if (list && document.activeElement !== list) list.value = (p.allowedPackages || []).join(', ');
     if (st) st.textContent = p.allowlistEnabled ? `Allowlist active (${(p.allowedPackages || []).length} package(s))` : 'Allowlist inactive : tous les packages sont autorisés';
+    const cdpEn = $('#cdp-enabled'); const cdpUrl = $('#cdp-url'); const cdpSt = $('#cdp-status');
+    if (cdpEn) cdpEn.checked = Boolean(p.cdpEnabled);
+    if (cdpUrl && document.activeElement !== cdpUrl) cdpUrl.value = p.cdpUrl || 'http://127.0.0.1:9222';
+    if (cdpSt) cdpSt.textContent = p.cdpEnabled ? `CDP actif sur ${p.cdpUrl || 'http://127.0.0.1:9222'}` : 'CDP désactivé (opt-in)';
   } catch { /* ignore */ }
 }
 
@@ -1040,11 +1044,15 @@ async function savePolicyPackages() {
   const body = {
     allowlistEnabled: Boolean($('#pkg-allow-enabled')?.checked),
     allowedPackages: ($('#pkg-allow-list')?.value || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
+    cdpEnabled: Boolean($('#cdp-enabled')?.checked),
+    cdpUrl: ($('#cdp-url')?.value || '').trim() || 'http://127.0.0.1:9222',
   };
   try {
     const p = await api('/api/policy/packages', { method: 'POST', body: JSON.stringify(body) });
     const st = $('#pkg-allow-status');
     if (st) st.textContent = p.allowlistEnabled ? `Allowlist active (${p.allowedPackages.length} package(s))` : 'Allowlist inactive';
+    const cdpSt = $('#cdp-status');
+    if (cdpSt) cdpSt.textContent = p.cdpEnabled ? `CDP actif sur ${p.cdpUrl}` : 'CDP désactivé (opt-in)';
   } catch (e) { alert(e.message); }
 }
 
@@ -2147,7 +2155,7 @@ function renderAgentsLists() {
       const conns = (s.connectors || []).join(', ');
       card.innerHTML = `
         <div class="grow">
-          <div class="summary">${escapeHtml(s.name)} ${s.enabled === false ? '<span class="pill">off</span>' : ''}</div>
+          <div class="summary">${escapeHtml(s.name)} ${s.builtin ? '<span class="pill">prédéfini</span>' : ''} ${s.enabled === false ? '<span class="pill">off</span>' : ''}</div>
           <div class="meta">${escapeHtml(s.description || '')}</div>
           ${s.whenToUse ? `<div class="meta">Quand : ${escapeHtml(s.whenToUse)}</div>` : ''}
           ${tools ? `<div class="meta">Outils : ${escapeHtml(tools)}</div>` : ''}
@@ -2286,6 +2294,17 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   if (connRefresh) connRefresh.onclick = () => { loadConnectors().catch((e) => alert(e.message)); loadMcpServers().catch(() => {}); loadGmailStatus().catch(() => {}); };
   const pkgSave = $('#pkg-allow-save');
   if (pkgSave) pkgSave.onclick = () => savePolicyPackages();
+  const cdpSave = $('#cdp-save');
+  if (cdpSave) cdpSave.onclick = () => savePolicyPackages();
+  const cdpTest = $('#cdp-test');
+  if (cdpTest) cdpTest.onclick = async () => {
+    const st = $('#cdp-status');
+    if (st) st.textContent = 'Test CDP…';
+    try {
+      const r = await api('/api/policy/cdp/test', { method: 'POST' });
+      if (st) st.textContent = r.ok ? `CDP OK — ${r.tabs.length} onglet(s) : ${r.tabs.slice(0, 3).map((t) => t.title || t.url).join(' | ')}` : `CDP indisponible : ${r.error}`;
+    } catch (e) { if (st) st.textContent = `CDP indisponible : ${e.message}`; }
+  };
   const connPill = $('#conn-health');
   if (connPill) connPill.onclick = () => switchView('connectors');
   loadConnectors().catch(() => {});
