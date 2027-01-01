@@ -1,5 +1,13 @@
 # 146 ? HX76-RECOVERY : angles morts, TODO et reverse 0.5.16.1
 
+> **Erratum inventaire (2027-01-02)** : `llama-moe-adaptive-prefetch.h` (580 l. fork),
+> `llama-moe-reclaim-policy.h` (182 l.) et `llama-moe-live-union.h` (88 l.) **existent
+> d?j? dans le fork** ; ils sont plus anciens que l'amont (691/200/109 l. cibl?s) et
+> doivent ?tre diff?renci?s/port?s, pas r?introduits ? l'aveugle. Le tag local
+> `v0.5.16.1` est un tag annot? : objet tag `81189f8d`, commit `0cd6f2af`
+> (identique au distant). Diff global v0.5.15..v0.5.16.1 : 161 commits, 368 fichiers,
+> +55 392/?10 220 ; p?rim?tre moteur/Android : 264 fichiers, +26 783/?4 171.
+
 Date : 2027-01-01. Branche `codex/hx65-integration-20270101`. Sorties temporaires
 d?sormais dans `I:\temps` (pas `E:\temp\opencode`).
 
@@ -172,12 +180,7 @@ Contrairement ? l'hypoth?se d'un simple reverse binaire, le d?p?t local
 La comparaison source devient donc possible (en plus du binaire).
 
 - `v0.5.15..v0.5.16.1` : **264 fichiers, +26 783 / ?4 171 lignes** c?t? moteur/Android.
-- Fichiers MoE refactoris?s/absents du fork : `llama-moe-slot-cache.cpp`,
-  `llama-moe-slot-lookahead.cpp`, `llama-moe-slot-pf-delta.cpp`,
-  `llama-moe-slot-dsp.cpp`, `llama-moe-slot-process.cpp`, `llama-moe-reclaim-policy.h`,
-  `llama-moe-adaptive-prefetch.h`, `llama-moe-live-union.h`, `llama-moe-prefetch-schedule.h`,
-  `llama-moe-full-resident-policy.h`, `llama-moe-portable/*`, `speculative-dspine*.h`,
-  `speculative-adaptive-core.h`, etc.
+- Fichiers MoE refactoris?s/absents du fork : d?coupage officiel `llama-moe-slot-cache.cpp`, `llama-moe-slot-lookahead.cpp`, `llama-moe-slot-dsp.cpp`, `llama-moe-slot-process.cpp`, `llama-moe-slot-prefill-exec.cpp`, `llama-moe-slot-pool-pager.cpp` ; **absents** : `llama-moe-slot-pf-delta.cpp`, `llama-moe-portable/*`, `speculative-dspine*.h/.cpp`, `speculative-adaptive-core.h`, `speculative-io-adaptive.h`, `models/dspine-bm-sparse.cpp`. **Pr?sents mais versions plus anciennes dans le fork** : `llama-moe-adaptive-prefetch.h` (580 vs 691 l.), `llama-moe-reclaim-policy.h` (182 vs 200 l.), `llama-moe-live-union.h` (88 vs 109 l.), `common/speculative-adaptive.h` (monolithe 1451 l. vs ?clat?).
 - D?fauts officiels confirm?s dans le source :
   - `LLAMA_SPEC_DEPTH_MODE` : adaptatif **actif par d?faut** pour MoE decode
     (`enabled=true`, `min_draft=1`, `hysteresis=0.04`, `cooldown=2`, `high_hit_bypass=0.94`,
@@ -294,4 +297,33 @@ Comparaison directe `git show v0.5.16.1:<fichier>` vs `Mobiinfer-Fix-hx63 HEAD:<
   4. `PF_DELTA_RETAIN` / `reclaim_for_prefill` / `rollback_deferred_layer` (fichier delta ? importer) ;
   5. prune + unification `LLAMA_SPEC_DEPTH_*` ;
   6. DSpine/DSpark et fusions HTP (plus lourd, ? ?valuer s?par?ment).
+
+## 8. Corrections apr?s revue externe (2027-01-02)
+
+- **Inventaire** : ne pas dire que `adaptive-prefetch.h`, `reclaim-policy.h`,
+  `live-union.h` sont absents ; ils existent (580/182/88 l.) et sont actifs via
+  `adaptive_lookahead` dans `llama-moe-slot-impl.h` et `llama-moe-slot.cpp`.
+  Le portage doit pr?server les adaptations HX65 (`hx65::Transitions`, splits UFS).
+- **Tag** : objet tag local `81189f8d`, commit `0cd6f2af` (comme le distant) ;
+  diff global 368 fichiers/161 commits ; diff moteur+Android 264 fichiers.
+- **Angles morts ajout?s ? la TODO** :
+  - P0 : arr?t pr?matur? de la pr?lecture adaptative ; interaction des deux
+    contr?leurs sp?culatifs (legacy `LLAMA_SPEC_IO_ADAPTIVE*` vs
+    `LLAMA_SPEC_DEPTH_*`/prune) ; surcharge des param?tres par l'app Android
+    (`runtime.json`/`moe_runtime.cpp`) ; ordre des horizons HX65 (H1 proche
+    reclass?, transfert principal sur horizon ?loign? -> ? mesurer) ; cause r?elle
+    de l'arr?t R10 et du prompt 9 officiel.
+  - P1 : double comptage `copy_bytes` ; reconstructions excessives de graphes HTP ;
+    r?utilisation d'un slot pendant un transfert DMA ; attribution physique
+    DMA-BUF ; r?gressions num?riques des v?rifications sp?culatives ; contention
+    DDR GPU/CPU/HTP.
+- **Rep?res externes ? exploiter** (yydhYYDH) : PowerServe (sp?culation NPU
+  Qualcomm), mobiinfer-devices (bancs ADB/temp?rature/RAM), mobiinfer (QNN/NPU),
+  mnn-qnn, mobi-autoround, llama.cpp-omni. URL : https://github.com/yydhYYDH?tab=repositories
+  Le fork Android de cet auteur annonce 0.5.12 : ne pas le prendre pour plus r?cent
+  que l'amont officiel.
+- **M?thode** : conserver cache76/prefetch8 ; HX66 B07/B08 restent hors ligne ;
+  chaque optimisation native est compil?e et mesur?e isol?ment (10 prompts, seed 42,
+  T=0, profiler OFF), avec oracle 40 couches et Blood v2 s?par?s. Sch?mas en ASCII,
+  r?sultats en tableaux Markdown, URLs compl?tes.
 
