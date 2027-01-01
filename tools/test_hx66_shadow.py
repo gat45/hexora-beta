@@ -142,6 +142,10 @@ class Tests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             h.validate_args(["x.log", "--kind", "verify"])
         h.validate_args(["x.log", "--phase", "verify", "--json", "--robust"])
+        with self.assertRaises(SystemExit):
+            h.validate_args(["x.log", "--bogus"])
+        with self.assertRaises(SystemExit):
+            h.validate_args(["x.log", "--phase", "nope"])
 
     def test_lopo_robust_changes_train_and_keeps_test(self):
         rows = []

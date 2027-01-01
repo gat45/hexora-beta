@@ -302,58 +302,53 @@ def rt2_report(path):
             "duplicate_events_preserved": True}
 
 
-FLAGS = {"--json", "--robust", "--split-gaps"}
-VALUED = {"--phase", "--slow-ms", "--route-trace"}
+import argparse
 
 
-def validate_args(args):
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a in FLAGS:
-            i += 1
-        elif a in VALUED:
-            if i + 1 >= len(args):
-                raise SystemExit("missing value for " + a)
-            i += 2
-        elif a.startswith("--"):
-            hint = " ; use --phase verify (--kind is removed)" if a == "--kind" else ""
-            raise SystemExit("unknown option " + a + hint)
-        else:
-            i += 1
+def build_parser():
+    ap = argparse.ArgumentParser(prog="hx66_shadow.py", description=__doc__)
+    ap.add_argument("logcat", help="logcat file containing [moe-ssd] lines")
+    ap.add_argument("--json", action="store_true", help="JSON output (default)")
+    ap.add_argument("--phase", choices=["verify", "single", "prompt", "all"], default="verify")
+    ap.add_argument("--robust", action="store_true",
+                    help="fit train only after removing train outliers (test kept intact)")
+    ap.add_argument("--slow-ms", type=float, default=None, help="slow threshold in ms")
+    ap.add_argument("--route-trace", default=None, help="RT2 trace file")
+    ap.add_argument("--split-gaps", action="store_true",
+                    help="treat index gaps as request boundaries (legacy; off by default)")
+    return ap
 
 
-def main():
-    args = sys.argv[1:]
-    if not args:
-        raise SystemExit(__doc__)
-    validate_args(args)
-    path = args[0]
-    phase = args[args.index("--phase") + 1] if "--phase" in args else "verify"
-    slow_ms = float(args[args.index("--slow-ms") + 1]) if "--slow-ms" in args else None
-    robust = "--robust" in args
-    split_gaps = "--split-gaps" in args
-    route = args[args.index("--route-trace") + 1] if "--route-trace" in args else None
-    all_rows = parse(path, split_gaps=split_gaps)
-    target = lambda r: phase == "all" or r["kind"] == phase
+def validate_args(argv):
+    """Strict argparse validation; returns parsed namespace (raises SystemExit)."""
+    ap = build_parser()
+    if "--kind" in argv:
+        ap.error("unrecognized option --kind ; use --phase verify (--kind is removed)")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    args = validate_args(sys.argv[1:] if argv is None else argv)
+    all_rows = parse(args.logcat, split_gaps=args.split_gaps)
+    target = lambda r: args.phase == "all" or r["kind"] == args.phase
     rows = [r for r in all_rows if target(r)]
     if len(rows) < 4:
         raise SystemExit("insufficient steps")
     half = len(rows) // 2
     test_ids = {id(r) for r in rows[half:]}
     temporal = fit_eval(all_rows, lambda r: target(r) and id(r) not in test_ids,
-                        lambda r: id(r) in test_ids, target, robust=robust, slow_ms=slow_ms)
-    lopo = leave_one_prompt_out(all_rows, target, robust=robust, slow_ms=slow_ms)
+                        lambda r: id(r) in test_ids, target, robust=args.robust, slow_ms=args.slow_ms)
+    lopo = leave_one_prompt_out(all_rows, target, robust=args.robust, slow_ms=args.slow_ms)
     temporal.pop("_test", None)
-    rep = {"steps": len(rows), "phase": phase,
+    rep = {"steps": len(rows), "phase": args.phase,
            "requests": len({r["request"] for r in rows}),
-           "request_detection": "index-reset" + ("+gaps" if split_gaps else " (gaps ignored: use --split-gaps or explicit markers)"),
+           "request_detection": "index-reset" + ("+gaps" if args.split_gaps else " (gaps ignored: use --split-gaps or explicit markers)"),
            "phase_source": "native label + tok inference (logcat has no explicit phase)",
            "classes": sorted({r["kind"] for r in rows}),
            "tok_range": [min(r["tok"] for r in rows), max(r["tok"] for r in rows)],
            "outliers_train": temporal.get("n_train_outliers"), "temporal": temporal, "lopo": lopo}
-    if route:
-        rep["route_trace"] = rt2_report(route)
+    if args.route_trace:
+        rep["route_trace"] = rt2_report(args.route_trace)
     print(json.dumps(rep, indent=2))
 
 
