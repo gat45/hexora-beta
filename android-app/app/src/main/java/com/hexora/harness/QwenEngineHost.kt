@@ -872,9 +872,13 @@ object QwenEngineHost {
         val model = File(root, "models/qwen4-les-hexagon.gguf")
         val experts = File(root, "experts-htp-tiled")
         // Configuration détenue par le lanceur. Ne jamais modifier les fichiers du modèle.
-        // Profil draft par défaut si aucun runtime.json n'existe (mesuré sur CPH2747 :
-        // n_max=3 + p_min=0.70 ≈ 16,6-17,5 tok/s en prose contre ~15,3-16 avec n_max=6/p_min=0.30 ;
-        // ne touche jamais à cache_slots ni à un runtime.json existant).
+        // Profil draft par défaut si aucun runtime.json n'existe. Mesure CPH2747 du 2027-01-01
+        // (API 8080, 128 jetons prose, budget 10000 Mo, libs officielles 0.5.16.1) :
+        // n_max=3 + p_min=0.70 (W=76) = 17,98 tok/s médiane (14,87/18,04/17,98)
+        // contre 16,52 pour les défauts adaptatifs (n_base=5/n_max_cap=6, p_min 0.30/0.25, W=84)
+        // (14,30/16,61/16,52). Fenêtre élargie W=152 (hit 99,4 %) : 17,64 tok/s, pas de gain :
+        // le débit est lié au verify HTP et à l'acceptation, pas à l'UFS. Voir docs/123.
+        // Ne touche jamais à cache_slots ni à un runtime.json existant.
         try {
             val runtimeCfg = File(File(root, "models"), "runtime.json")
             if (!runtimeCfg.exists()) {
