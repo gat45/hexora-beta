@@ -13,6 +13,7 @@ import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs'
 import { catalogWithState, getDownloadJob, startModelDownload, pauseModelDownload, cancelModelDownload } from './model-download.mjs';
 import { addMemory, searchMemory, formatMemoryHits, memoryCoverage, normalizeMemoryItems } from './memory.mjs';
 import { samplePlatform, tickPlatform, clearPlatformCache } from './platform.mjs';
+import { listAgents, createAgent, updateAgent, deleteAgent, listSkills, createSkill, updateSkill, deleteSkill, getAgent, DEFAULT_AGENT_ID } from './agents.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..', '..');
@@ -403,14 +404,64 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     }
   }
 
+  // --- agents & competences (skills) ---
+  if (method === 'GET' && pathname === '/api/agents') return sendJson(res, 200, listAgents(store));
+  if (method === 'POST' && pathname === '/api/agents') {
+    try { return sendJson(res, 201, createAgent(store, await readJson(req))); }
+    catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+  }
+  const agentMatch = pathname.match(/^\/api\/agents\/([A-Za-z0-9_-]+)$/);
+  if (agentMatch) {
+    const id = agentMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      try {
+        const updated = updateAgent(store, id, await readJson(req));
+        return updated ? sendJson(res, 200, updated) : sendJson(res, 404, { error: 'agent introuvable' });
+      } catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+    }
+    if (method === 'DELETE') {
+      try { return deleteAgent(store, id) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: 'agent introuvable' }); }
+      catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+    }
+  }
+  if (method === 'GET' && pathname === '/api/skills') return sendJson(res, 200, listSkills(store));
+  if (method === 'POST' && pathname === '/api/skills') {
+    try { return sendJson(res, 201, createSkill(store, await readJson(req))); }
+    catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+  }
+  const skillMatch = pathname.match(/^\/api\/skills\/([A-Za-z0-9_-]+)$/);
+  if (skillMatch) {
+    const id = skillMatch[1];
+    if (method === 'PATCH' || method === 'PUT') {
+      try {
+        const updated = updateSkill(store, id, await readJson(req));
+        return updated ? sendJson(res, 200, updated) : sendJson(res, 404, { error: 'competence introuvable' });
+      } catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+    }
+    if (method === 'DELETE') return deleteSkill(store, id) ? sendJson(res, 200, { ok: true }) : sendJson(res, 404, { error: 'competence introuvable' });
+  }
+
   // --- sessions ---
   if (method === 'GET' && pathname === '/api/sessions') {
     return sendJson(res, 200, agent.listSessions());
   }
   if (method === 'POST' && pathname === '/api/sessions') {
     const body = await readJson(req);
-    const session = agent.createSession({ provider: body.provider || 'qwen4', title: body.title || 'Nouvelle conversation' });
+    const ag = body.agentId ? getAgent(store, body.agentId) : null;
+    const session = agent.createSession({
+      provider: body.provider || ag?.provider || 'qwen4',
+      title: body.title || 'Nouvelle conversation',
+      agentId: ag ? ag.id : (body.agentId || DEFAULT_AGENT_ID),
+      mode: body.mode || ag?.mode,
+    });
     return sendJson(res, 201, session);
+  }
+  const agentSessionMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/agent$/);
+  if (method === 'POST' && agentSessionMatch) {
+    const body = await readJson(req);
+    return agent.setAgent(agentSessionMatch[1], body.agentId)
+      ? sendJson(res, 200, { ok: true, agentId: body.agentId })
+      : sendJson(res, 400, { error: 'session ou agent invalide' });
   }
   const sessionMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)$/);
   if (sessionMatch) {

@@ -39,6 +39,7 @@
             <div id="confirm-slot" class="confirm-slot"></div>
             <form id="composer" class="composer">
               <div class="quick-row">
+                <select id="agent-select" class="chip" title="Agent actif" aria-label="Agent actif"></select>
                 <button type="button" class="chip mode-chip" id="mode-btn" title="Mode: LOCAL (sans web) / INTERNET (recherche web + sources) / AUTO" aria-label="Changer le mode de recherche">🔒 LOCAL</button>
                 <button type="button" class="chip" id="more-btn" aria-expanded="false" aria-controls="composer-extra">＋ Plus</button>
               </div>
@@ -249,6 +250,38 @@
             </div>
           </section>
 
+          <!-- Agents & compétences -->
+          <section id="view-agents" class="view">
+            <div class="panel-scroll">
+              <div class="panel-head">
+                <div>
+                  <h2>Agents &amp; compétences</h2>
+                  <p class="muted">Crée plusieurs agents avec leur prompt, leurs outils et leurs compétences réutilisables.</p>
+                </div>
+                <button id="agents-refresh" class="btn ghost">Rafraîchir</button>
+              </div>
+              <form id="agent-form" class="memory-form">
+                <input id="agent-name" type="text" placeholder="Nom de l'agent (ex: Expert réglages)" required />
+                <input id="agent-desc" type="text" placeholder="Description courte" />
+                <select id="agent-provider" title="Fournisseur"></select>
+                <select id="agent-mode" title="Mode"><option value="LOCAL">LOCAL</option><option value="INTERNET">INTERNET</option><option value="AUTO">AUTO</option></select>
+                <textarea id="agent-prompt" rows="2" placeholder="Instructions système de l'agent…"></textarea>
+                <input id="agent-tools" type="text" placeholder="Outils autorisés (ex: android_*, web_* ; vide = tous)" />
+                <select id="agent-skills" multiple size="3" title="Compétences actives (sélection multiple)"></select>
+                <button type="submit" class="btn primary">Créer l'agent</button>
+              </form>
+              <div id="agents-list" class="cards"></div>
+              <div class="panel-head"><h2>Compétences (skills)</h2></div>
+              <form id="skill-form" class="memory-form">
+                <input id="skill-name" type="text" placeholder="Nom de la compétence" required />
+                <input id="skill-desc" type="text" placeholder="Description courte" />
+                <textarea id="skill-instructions" rows="2" placeholder="Instructions de la compétence…"></textarea>
+                <button type="submit" class="btn primary">Créer la compétence</button>
+              </form>
+              <div id="skills-list" class="cards"></div>
+            </div>
+          </section>
+
           <!-- Moteurs & IA -->
           <section id="view-performance" class="view">
             <div class="panel-scroll">
@@ -365,6 +398,7 @@
               <div class="nav-label">Configuration</div>
               <button class="nav-item tab" data-view="performance"><span>▥</span> Performances</button>
               <button class="nav-item tab" data-view="engines"><span>🧠</span> Moteurs &amp; IA</button>
+              <button class="nav-item tab" data-view="agents"><span>🤖</span> Agents &amp; compétences</button>
               <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
               <button class="nav-item tab" data-view="memory"><span>📌</span> Mémoire</button>
               <button class="nav-item tab" data-view="automations"><span>🤖</span> Missions &amp; automatisations</button>

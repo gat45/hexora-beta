@@ -48,6 +48,9 @@ const state = {
   tts: localStorage.getItem('hexora.tts') === '1',
   attachment: null,
   mode: ['LOCAL', 'INTERNET', 'AUTO'].includes(localStorage.getItem('hexora.mode')) ? localStorage.getItem('hexora.mode') : 'LOCAL',
+  agentId: localStorage.getItem('hexora.agent') || 'agent_default',
+  agents: [],
+  skills: [],
 };
 
 // ---------- utilitaires ----------
@@ -555,7 +558,7 @@ function startEdit(el, index, oldText) {
 
 async function ensureSession() {
   if (state.sessionId) return state.sessionId;
-  const created = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ provider: state.provider }) });
+  const created = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ provider: state.provider, agentId: state.agentId }) });
   state.sessionId = created.id;
   state.session = created;
   return created.id;
@@ -819,13 +822,14 @@ function switchView(view) {
     t.classList.toggle('active', mainTabs.includes(view) ? t.dataset.tab === view : t.dataset.tab === 'more');
   });
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { performance: 'Performances', chat: 'Hexora', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Missions', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
+  $('#view-title').textContent = { performance: 'Performances', chat: 'Hexora', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Missions', engines: 'Moteurs & IA', agents: 'Agents & compétences', screen: 'Écran du téléphone' }[view] || view;
   if (view === 'screen') startMirror(); else stopMirror();
   if (view === 'op15') startOp15(); else stopOp15();
   if (view === 'notes') loadNotes().catch((e) => alert(e.message));
   if (view === 'tools') loadTools().catch((e) => alert(e.message));
   if (view === 'memory') { loadMemory().catch((e) => alert(e.message)); loadAppCards().catch((e) => alert(e.message)); }
   if (view === 'automations') loadAutomations().catch((e) => alert(e.message));
+  if (view === 'agents') loadAgents().catch((e) => alert(e.message));
   if (view === 'engines') {
     loadEngines().catch((e) => alert(e.message));
     loadModelsView().catch((e) => alert(e.message));
@@ -1915,6 +1919,148 @@ async function toggleMic() {
   }
 }
 
+// ---------- Agents multiples & compétences (skills) ----------
+function renderAgentSelect() {
+  const sel = $('#agent-select');
+  if (!sel) return;
+  const list = state.agents.length ? state.agents : [{ id: 'agent_default', name: 'Hexora' }];
+  if (!list.some((a) => a.id === state.agentId)) state.agentId = list[0].id;
+  sel.innerHTML = list.map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name)}</option>`).join('');
+  sel.value = state.agentId;
+  sel.onchange = async () => {
+    state.agentId = sel.value;
+    localStorage.setItem('hexora.agent', state.agentId);
+    if (state.sessionId) {
+      try { await api(`/api/sessions/${state.sessionId}/agent`, { method: 'POST', body: JSON.stringify({ agentId: state.agentId }) }); }
+      catch (e) { alert(e.message); }
+    }
+  };
+}
+
+function renderAgentsLists() {
+  const agentsList = $('#agents-list');
+  const skillsList = $('#skills-list');
+  if (agentsList) {
+    agentsList.innerHTML = '';
+    for (const a of state.agents) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      const skills = (a.skills || []).map((id) => state.skills.find((s) => s.id === id)?.name || id).join(', ');
+      card.innerHTML = `
+        <div class="grow">
+          <div class="summary">${escapeHtml(a.name)} ${a.builtin ? '<span class="pill">défaut</span>' : ''}</div>
+          <div class="meta">${escapeHtml(a.description || '')} · ${escapeHtml(a.mode || 'LOCAL')} · ${escapeHtml(a.provider || 'qwen4')}</div>
+          ${a.allowedTools && a.allowedTools.length ? `<div class="meta">Outils : ${escapeHtml(a.allowedTools.join(', '))}</div>` : ''}
+          ${skills ? `<div class="meta">Compétences : ${escapeHtml(skills)}</div>` : ''}
+        </div>
+        <button class="btn ghost sm" data-use title="Utiliser cet agent dans le chat">Utiliser</button>
+        ${a.builtin ? '' : '<button class="btn ghost sm" data-del title="Supprimer">✕</button>'}`;
+      card.querySelector('[data-use]').onclick = async () => {
+        state.agentId = a.id;
+        localStorage.setItem('hexora.agent', state.agentId);
+        renderAgentSelect();
+        if (state.sessionId) {
+          try { await api(`/api/sessions/${state.sessionId}/agent`, { method: 'POST', body: JSON.stringify({ agentId: a.id }) }); }
+          catch (e) { alert(e.message); }
+        }
+        switchView('chat');
+      };
+      const del = card.querySelector('[data-del]');
+      if (del) del.onclick = async () => {
+        try { await api(`/api/agents/${encodeURIComponent(a.id)}`, { method: 'DELETE' }); await loadAgents(); }
+        catch (e) { alert(e.message); }
+      };
+      agentsList.appendChild(card);
+    }
+  }
+  if (skillsList) {
+    skillsList.innerHTML = '';
+    if (!state.skills.length) skillsList.innerHTML = '<div class="muted">Aucune compétence. Crée-en une ci-dessus.</div>';
+    for (const s of state.skills) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <div class="grow">
+          <div class="summary">${escapeHtml(s.name)}</div>
+          <div class="meta">${escapeHtml(s.description || '')}</div>
+          <div class="meta">${escapeHtml((s.instructions || '').slice(0, 200))}</div>
+        </div>
+        <button class="btn ghost sm" data-del title="Supprimer">✕</button>`;
+      card.querySelector('[data-del]').onclick = async () => {
+        try { await api(`/api/skills/${encodeURIComponent(s.id)}`, { method: 'DELETE' }); await loadAgents(); }
+        catch (e) { alert(e.message); }
+      };
+      skillsList.appendChild(card);
+    }
+  }
+}
+
+async function loadAgents() {
+  const [agents, skills] = await Promise.all([api('/api/agents'), api('/api/skills')]);
+  state.agents = Array.isArray(agents) ? agents : [];
+  state.skills = Array.isArray(skills) ? skills : [];
+  renderAgentSelect();
+  renderAgentsLists();
+  const providerSel = $('#agent-provider');
+  if (providerSel) {
+    const current = providerSel.value;
+    const keys = Object.keys(state.providers || {});
+    const list = keys.length ? keys : ['qwen4'];
+    providerSel.innerHTML = list.map((k) => `<option value="${escapeHtml(k)}">${escapeHtml((state.providers[k] && state.providers[k].label) || k)}</option>`).join('');
+    if (list.includes(current)) providerSel.value = current;
+  }
+  const skillSel = $('#agent-skills');
+  if (skillSel) {
+    const selected = new Set([...skillSel.selectedOptions].map((o) => o.value));
+    skillSel.innerHTML = state.skills.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('');
+    [...skillSel.options].forEach((o) => { o.selected = selected.has(o.value); });
+  }
+}
+
+function initAgentsUI() {
+  const agentForm = $('#agent-form');
+  if (agentForm) agentForm.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const name = ($('#agent-name')?.value || '').trim();
+    if (!name) return;
+    const skillIds = [...($('#agent-skills')?.selectedOptions || [])].map((o) => o.value);
+    const tools = ($('#agent-tools')?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
+    try {
+      const a = await api('/api/agents', { method: 'POST', body: JSON.stringify({
+        name,
+        description: ($('#agent-desc')?.value || '').trim(),
+        provider: $('#agent-provider')?.value || state.provider,
+        mode: $('#agent-mode')?.value || 'LOCAL',
+        systemPrompt: ($('#agent-prompt')?.value || '').trim(),
+        allowedTools: tools,
+        skills: skillIds,
+      }) });
+      agentForm.reset();
+      state.agentId = a.id;
+      localStorage.setItem('hexora.agent', state.agentId);
+      await loadAgents();
+    } catch (e) { alert(e.message); }
+  };
+  const skillForm = $('#skill-form');
+  if (skillForm) skillForm.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const name = ($('#skill-name')?.value || '').trim();
+    if (!name) return;
+    try {
+      await api('/api/skills', { method: 'POST', body: JSON.stringify({
+        name,
+        description: ($('#skill-desc')?.value || '').trim(),
+        instructions: ($('#skill-instructions')?.value || '').trim(),
+      }) });
+      skillForm.reset();
+      await loadAgents();
+    } catch (e) { alert(e.message); }
+  };
+  const refresh = $('#agents-refresh');
+  if (refresh) refresh.onclick = () => loadAgents().catch((e) => alert(e.message));
+  loadAgents().catch(() => {});
+}
+
 function init() {
   document.querySelectorAll('.tab').forEach((t) => {
     t.onclick = () => { switchView(t.dataset.view); closeDrawer(); };
@@ -1944,6 +2090,7 @@ function init() {
 $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.message));
   $('#mode-btn').onclick = cycleMode;
   updateModeBtn();
+  initAgentsUI();
   document.querySelectorAll('.chip[data-quick]').forEach((c) => {
     c.onclick = () => {
       const q = c.dataset.quick === 'screen'
@@ -2200,7 +2347,7 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
   setupProfiler();
   const startView = new URLSearchParams(location.search).get('view');
-  if (startView && ['performance', 'chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);
+  if (startView && ['performance', 'chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'agents', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);
 }
 
 init();

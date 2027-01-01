@@ -872,6 +872,19 @@ object QwenEngineHost {
         val model = File(root, "models/qwen4-les-hexagon.gguf")
         val experts = File(root, "experts-htp-tiled")
         // Configuration détenue par le lanceur. Ne jamais modifier les fichiers du modèle.
+        // Profil draft par défaut si aucun runtime.json n'existe (mesuré sur CPH2747 :
+        // n_max=3 + p_min=0.70 ≈ 16,6-17,5 tok/s en prose contre ~15,3-16 avec n_max=6/p_min=0.30 ;
+        // ne touche jamais à cache_slots ni à un runtime.json existant).
+        try {
+            val runtimeCfg = File(File(root, "models"), "runtime.json")
+            if (!runtimeCfg.exists()) {
+                runtimeCfg.parentFile?.mkdirs()
+                runtimeCfg.writeText("{\"draft_n_max\":3,\"draft_p_min\":0.70}")
+                Log.i(TAG, "runtime.json absent: profil draft equilibre ecrit (n_max=3 p_min=0.70)")
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "ecriture runtime.json par defaut impossible: ${t.message}")
+        }
         // Comme l'app officielle : cacheDir racine pour que nativeSetCacheDir en deduise
         // <parent>/files = filesDir (config trace, q4-ops, etc.).
         val cacheDir = context.cacheDir.apply { mkdirs() }
