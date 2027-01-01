@@ -82,7 +82,14 @@ function sseStart(res) {
   res.flushHeaders?.();
   return (event) => {
     if (res.writableEnded || res.destroyed) return;
-    res.write(`data: ${JSON.stringify(event)}\n\n`);
+    const frame = `data: ${JSON.stringify(event)}\n\n`;
+    // Synchronous emitter: bound queued bytes; close rather than drop events or
+    // retain arbitrary output when a client stops reading.
+    if (res.writableLength + Buffer.byteLength(frame) > 256 * 1024) {
+      res.destroy();
+      return;
+    }
+    res.write(frame);
   };
 }
 
@@ -534,11 +541,12 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   const planMatch = pathname.match(/^\/api\/sessions\/([A-Za-z0-9_-]+)\/plan$/);
   if (method === 'POST' && planMatch) {
     const body = await readJson(req);
+    if (agent.isSessionActive(planMatch[1])) return sendJson(res, 409, { error: 'session en cours' });
     const s = agent.getSession(planMatch[1]);
     if (!s) return sendJson(res, 404, { error: 'session introuvable' });
     const plan = agent.setPlan(s, body.steps ?? body.plan ?? body.text ?? [], body.note || '');
     agent.addTrace(s, { type: 'plan_update', steps: plan.length, source: 'ui' });
-    agent.save(s);
+    if (!agent.save(s)) return sendJson(res, 409, { error: "session modifiée" });
     return sendJson(res, 200, { ok: true, plan });
   }
 
