@@ -1,80 +1,26 @@
-name: Harness CI
-
-on:
-  push:
-    branches: [ main, master ]
-    paths:
-      - 'backend/**'
-      - 'frontend/**'
-      - 'e2e/**'
-      - 'android-app/**'
-      - '.github/workflows/harness-ci.yml'
-  pull_request:
-    branches: [ main, master ]
-    paths:
-      - 'backend/**'
-      - 'frontend/**'
-      - 'e2e/**'
-      - 'android-app/**'
-      - '.github/workflows/harness-ci.yml'
-
+name: Hexora harness
+on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
-  backend-tests:
-    name: Backend unit & integration tests
+  host:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: backend
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-
-      - name: Install dependencies
+          node-version: 24
+      - run: cd backend && node --test --test-timeout=15000
+      - name: Replay captured profiles and exercise the scheduler
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
-
-      - name: Run tests
-        run: npm test
-
-      - name: Upload test results (if any)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: backend-test-logs
-          path: backend/**/*.log
-          if-no-files-found: ignore
-
-  e2e-tests:
-    name: E2E Playwright (desktop + mobile)
-    runs-on: ubuntu-latest
-    needs: backend-tests
-    defaults:
-      run:
+          for suite in tools tools/hx54 tools/hx57 tools/hx59 tools/hx61; do
+            python3 -B -m unittest discover -s "$suite"
+          done
+          python3 -B tools/hx57/native/test_native.py
+          python3 -B tools/hx_profile40.py artifacts/cache_oracle_20261230/routes_pager_persistent
+      - name: Check desktop and mobile
         working-directory: e2e
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install dependencies
         run: |
-          if [ -f package-lock.json ]; then npm ci; else npm install; fi
-
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-
-      - name: Run E2E
-        run: npm test
-        env:
-          CI: '1'
+          npm install
+          npx playwright install --with-deps chromium
+          npx playwright test

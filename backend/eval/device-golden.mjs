@@ -144,6 +144,7 @@ export async function runTaskOnDevice(task, { base, token, adb, autoApprove = tr
     const snapshot = {
       focus: focus.line, focusPackage: focus.package, focusActivity: focus.activity,
       uiText, response, taskStatus: final.task?.status || 'unknown',
+      tools: (final.task?.steps || []).map((s) => ({ tool: s.toolId, status: s.status, ok: Boolean(s.ok), decision: s.decision || null })),
       error: events.find((e) => e.type === 'error')?.message || null,
       events,
     };
@@ -168,7 +169,7 @@ export async function runGoldenSuite({ base, token, adbPath, k = 1, tasks = TASK
       } catch (e) {
         out = { passed: false, snapshot: { error: String(e?.message || e), taskStatus: 'error' } };
       }
-      runs.push({ run: r + 1, passed: out.passed, focus: out.snapshot.focusPackage || out.snapshot.focus, error: out.snapshot.error, response: String(out.snapshot.response || '').slice(0, 160) });
+      runs.push({ run: r + 1, passed: out.passed, focus: out.snapshot.focusPackage || out.snapshot.focus, error: out.snapshot.error, tools: out.snapshot.tools || [], response: String(out.snapshot.response || '').slice(0, 160) });
       log(`[${task.name}] run ${r + 1}/${k}: ${out.passed ? 'PASS' : 'FAIL'} (${out.snapshot.focusPackage || out.snapshot.error || '?'})`);
     }
     const passes = runs.filter((r) => r.passed).length;

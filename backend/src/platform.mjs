@@ -34,9 +34,11 @@ function buildPolicy({ thermalState, memPressure, bridgeOk, qwenOk, caps }) {
   if (thermalState === 'critical') {
     allowGeneration = false; allowVision = false; allowHeavy = false; maxTokens = 0; reasons.push('thermal_critical');
   } else if (thermalState === 'hot') {
-    maxTokens = 256; allowVision = false; allowHeavy = false; reasons.push('thermal_hot');
+    // Le throttling severe ne doit pas tronquer les reponses d'agent a 256 jetons (relances couteuses) :
+    // on garde 512 jetons, vision/campagnes lourdes coupees.
+    maxTokens = 512; allowVision = false; allowHeavy = false; reasons.push('thermal_hot');
   } else if (thermalState === 'warm') {
-    maxTokens = 512; reasons.push('thermal_warm');
+    maxTokens = 768; reasons.push('thermal_warm');
   }
   if (memPressure === 'critical') {
     allowGeneration = false; allowVision = false; allowHeavy = false; maxTokens = 0; reasons.push('memory_critical');

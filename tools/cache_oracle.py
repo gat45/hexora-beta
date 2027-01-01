@@ -725,6 +725,20 @@ def active(case, log):
     return bits
 
 
+def validate_accounting(t):
+    keys = ('n','n_accepted','rollback_rows','verify_rows','replay_rows','checkpoint_restores',
+            'steps','zero_steps','partial_steps','full_steps')
+    require(all(type(t.get('draft_'+k)) is int and t['draft_'+k]>=0 for k in keys),
+            'missing or negative v2 counter')
+    require(t['draft_n'] == t['draft_n_accepted'] + t['draft_rollback_rows'],
+            'proposals counted more than once or missing')
+    require(t['draft_verify_rows'] == t['draft_n'] + t['draft_replay_rows']
+            and t['draft_checkpoint_restores'] <= t['draft_replay_rows'],
+            'inconsistent replay rows')
+    require(t['draft_steps'] == sum(t['draft_'+k+'_steps'] for k in ('zero','partial','full')),
+            'inconsistent step classes')
+
+
 def validate_tokens(resp, n, *, no_proposals=False):
     tokens, t = resp['tokens'], resp['timings']
     require(resp['stop'] and not resp['truncated'] and resp['stop_type'] == 'limit'
@@ -733,6 +747,8 @@ def validate_tokens(resp, n, *, no_proposals=False):
     cfg = resp['generation_settings']
     require(cfg['speculative.types'] == 'draft-dflash' and cfg['temperature'] == 0
             and cfg['seed'] == 42 and t['cache_n'] == 0, 'wrong generation settings')
+    if t.get('draft_accounting_version') == 2:
+        validate_accounting(t)
     if no_proposals:
         require(t['predicted_ms']>0 and all(t.get('draft_'+k,0)==0 for k in
                 ('steps','n','n_accepted','verify_rows','rollback_rows','zero_steps','full_steps','partial_steps')),

@@ -250,6 +250,23 @@
           </section>
 
           <!-- Moteurs & IA -->
+          <section id="view-performance" class="view">
+            <div class="panel-scroll">
+              <h2>Performance · HX59</h2>
+              <p class="muted">Analyse locale de fichiers indépendants. Aucun envoi au serveur.</p>
+              <label>Réponse /completion (JSON)<input type="file" id="hx-response"></label>
+              <p id="hx-rate" role="status"></p>
+              <label>Trace résident ou oracle (HXT)<input type="file" id="hx-trace"></label>
+              <p id="hx-status" role="status"></p>
+              <div id="hx-result" hidden>
+                <select id="hx-frame" aria-label="Époque"></select>
+                <select id="hx-row" aria-label="Ligne"></select>
+                <p id="hx-stats"></p><p id="hx-times"></p>
+                <p>Numéro d’expert · G Adreno · ! écart · sans lettre HTP</p>
+                <table><thead><tr><th>Couche</th><th>R0</th><th>R1</th><th>R2</th><th>R3</th><th>R4</th><th>R5</th><th>R6</th><th>R7</th></tr></thead><tbody id="hx-grid"></tbody></table>
+              </div>
+            </div>
+          </section>
           <section id="view-engines" class="view">
             <div class="panel-scroll">
               <div class="panel-head">
@@ -346,6 +363,7 @@
               <button class="nav-item tab" data-view="notes"><span>📝</span> Notes</button>
               <button class="nav-item tab" data-view="photo"><span>🖼</span> Photo &amp; retouche</button>
               <div class="nav-label">Configuration</div>
+              <button class="nav-item tab" data-view="performance"><span>▥</span> Performances</button>
               <button class="nav-item tab" data-view="engines"><span>🧠</span> Moteurs &amp; IA</button>
               <button class="nav-item tab" data-view="tools"><span>🧰</span> Outils</button>
               <button class="nav-item tab" data-view="memory"><span>📌</span> Mémoire</button>

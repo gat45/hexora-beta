@@ -20,7 +20,8 @@ export const DEFAULT_PROVIDERS = {
     stream: true,
     temperature: 0.6,
     thinkingKwarg: false,
-    maxTokens: 768,
+    // 1024 jetons de sortie (le contexte Qwen4 est de 16384) : les longues reponses/plans ne sont plus tronques a 768.
+    maxTokens: 1024,
   },
   hexora: {
     label: 'Hexora Q40 (qwen4_serve 8081)',
@@ -294,9 +295,9 @@ async function callFetch(fetchImpl, url, init) {
  */
 export function parseArgs(raw) {
   const text = raw == null ? '' : String(raw).trim();
-  if (!text) return { ok: true, args: {} };
+  if (!text && !(raw && typeof raw === 'object')) return { ok: true, args: {} };
   try {
-    const obj = JSON.parse(text);
+    const obj = raw && typeof raw === 'object' ? raw : JSON.parse(text);
     if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
       return {
         ok: true,
@@ -314,6 +315,7 @@ function buildToolCall(index, id, name, rawArguments) {
   const call = { id: id || `call_${index}`, toolId: name, args: parsed.args };
   if (!parsed.ok) {
     call.argsError = parsed.error;
+    call.invalidArgs = true;
     call.rawArgs = String(rawArguments ?? '').slice(0, 240);
   }
   return call;
@@ -598,6 +600,12 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
       draft_steps: num(tm.draft_steps),
       draft_accepted: num(tm.draft_n_accepted),
       draft_rollbacks: num(tm.draft_rollback_rows),
+      draft_accounting_version: num(tm.draft_accounting_version),
+      draft_replay_rows: num(tm.draft_replay_rows),
+      draft_checkpoint_restores: num(tm.draft_checkpoint_restores),
+      draft_zero_steps: num(tm.draft_zero_steps),
+      draft_partial_steps: num(tm.draft_partial_steps),
+      draft_full_steps: num(tm.draft_full_steps),
       draft_verify_rows: num(tm.draft_verify_rows),
       draft_verify_rows_max: num(tm.draft_verify_rows_max),
       draft_step_ms: pos(tm.draft_step_ms_avg),

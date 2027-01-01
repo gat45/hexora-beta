@@ -142,6 +142,37 @@ test('parseur prompt : variantes TOOL_CALL nom() et <function=nom(arg="val")>', 
   assert.deepEqual(c.calls[0].args, { ref: 'n34' });
 });
 
+test('agent : demande d action sans outil -> relance unique, puis outil reel', async () => {
+  let step = 0;
+  let executed = 0;
+  const h = mk({
+    completeImpl: async () => {
+      step++;
+      if (step === 1) return reply('Je suis déjà sur l\'écran d\'accueil.');
+      if (step === 2) return { content: '', toolCalls: [{ id: 'h1', toolId: 'appareil_home', args: {} }] };
+      return reply('Fait.');
+    },
+  });
+  h.tools.register({ id: 'appareil_home', description: 'd', kind: 'device-action', actionClass: 'act_reversible', confirm: false, params: {}, execute: async () => { executed++; return 'home ok'; } });
+  const s = h.agent.createSession();
+  const ev = [];
+  await h.agent.runMessage(s.id, "Reviens sur l'écran d'accueil Android", (e) => ev.push(e));
+  assert.equal(step, 3, 'réponse sans outil -> relance -> outil -> réponse finale');
+  assert.equal(executed, 1);
+  const saved = h.agent.getSession(s.id);
+  assert.equal(saved.task.trace.filter((t) => t.type === 'action_retry').length, 1);
+  assert.equal(saved.messages.at(-1).content, 'Fait.');
+});
+
+test('agent : conversation sans demande d action ne relance pas', async () => {
+  let step = 0;
+  const h = mk({ completeImpl: async () => { step++; return reply('Salut !'); } });
+  const s = h.agent.createSession();
+  await h.agent.runMessage(s.id, 'Bonjour', () => {});
+  assert.equal(step, 1);
+  assert.equal(h.agent.getSession(s.id).messages.at(-1).content, 'Salut !');
+});
+
 test('arguments incomplets : reponse non streamee marquee invalide, jamais executee', async () => {
   const fetchImpl = async () => new Response(JSON.stringify({
     choices: [{ finish_reason: 'tool_calls', message: { content: '', tool_calls: [{ id: 'c', type: 'function', function: { name: 'sonde_args', arguments: '{"text":' } }] } }],
@@ -199,7 +230,8 @@ test('agent : arguments invalides bloquent l execution, corrigent au tour suivan
   assert.equal(step, 3);
   assert.ok(seen[1].some((m) => m.role === 'system' && /JSON invalides/.test(m.content || '')), 'note de correction transmise au modele');
   const s1saved = h1.agent.getSession(s1.id);
-  assert.equal(s1saved.messages.filter((m) => m.role === 'tool' && m.tool_call_id === 'bad').length, 0);
+  const badTool = s1saved.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'bad');
+  assert.ok(badTool && /Arguments illisibles/.test(badTool.content), 'resultat outil erreur pour l appel illisible');
 
   // 2) deux appels invalides de suite : tache bloquee, aucune execution.
   let exec2 = 0;

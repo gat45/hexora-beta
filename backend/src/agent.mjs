@@ -20,6 +20,12 @@ const MODES = ['LOCAL', 'INTERNET', 'AUTO'];
 // que sur indice explicite ; en LOCAL aucun outil web n'est propose.
 const WEB_CUES = /\b(internet|web|site|url|https?|actualit[eé]s?|news|m[eé]t[eé]o|cours de bourse|recherche(?:r)? (?:sur|le|la|web)|sur le net|aujourd.?hui|derni[eè]res? (?:actualit[eé]s|nouvelles)|google)\b/i;
 const WEB_TOOL_IDS = new Set(['web_search', 'web_fetch', 'web_research', 'tk_web_search', 'tk_web_fetch']);
+// Demande imperative d'action sur l'appareil : si le modele repond sans aucun outil, on relance une fois.
+const ACTION_REQUEST_CUES = /\b(ouvre|ouvrir|lance|lancer|reviens|retourne|va sur|appuie|tape|clique|active|desactive|coupe|mets|change|bascule|parametres|accueil|wifi|wi-fi|bluetooth|volume|luminosite|mode avion)\b/i;
+function looksLikeDeviceAction(text) {
+  const t = String(text || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  return ACTION_REQUEST_CUES.test(t);
+}
 
 function contentText(content) {
   if (typeof content === 'string') return content;
@@ -64,7 +70,7 @@ export class Agent {
 
   _acquireSession(sessionId, emit) {
     if (this._active.has(sessionId)) {
-      emit({ type: 'error', message: 'Une requete est deja en cours pour cette session.' });
+      emit({ type: 'error', message: 'Une réponse est déjà en cours dans cette conversation.' });
       return null;
     }
     this._active.add(sessionId);
@@ -992,6 +998,8 @@ export class Agent {
     let invalidArgsRetries = 0;
     let ndguardNote = '';
     let ndguardRetries = 0;
+    let actionRetries = 0;
+    let actionNote = '';
     let transientRetries = 0;
     const transientError = (msg) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|temporar|HTTP 503|HTTP 502|Moteur injoignable|fetch failed|socket|network/i.test(String(msg || ''));
     for (let step = 0; step < this.maxSteps; step++) {
@@ -1033,6 +1041,7 @@ export class Agent {
       if (truncationNote) messages.push({ role: 'system', content: truncationNote });
       if (invalidArgsNote) messages.push({ role: 'system', content: invalidArgsNote });
       if (ndguardNote) messages.push({ role: 'system', content: ndguardNote });
+      if (actionNote) messages.push({ role: 'system', content: actionNote });
       if (replanNote) messages.push({ role: 'system', content: replanNote });
       let streamed = '';
       let result;
@@ -1081,6 +1090,7 @@ export class Agent {
       transientRetries = 0;
       replanNote = '';
       ndguardNote = '';
+      actionNote = '';
       const truncated = result?.truncated === true || result?.finishReason === 'length' || result?.finishReason === 'max_tokens';
       if (truncated) {
         if (truncationRetries < MAX_TRUNCATED_RETRIES) {
@@ -1110,11 +1120,33 @@ export class Agent {
       truncationNote = '';
       const calls = Array.isArray(result.toolCalls) ? result.toolCalls : [];
       if (calls.length) {
-        const badArgs = calls.filter((c) => c && c.argsError);
+        const badArgs = calls.filter((c) => c && (c.argsError || c.invalidArgs));
         if (badArgs.length) {
           invalidArgsRetries += 1;
           this.addTrace(session, { type: 'invalid_args', tools: badArgs.map((c) => c.toolId) });
-          const detail = badArgs.map((c) => `${c.toolId}: ${c.argsError}`).join('; ');
+          const detail = badArgs.map((c) => `${c.toolId}: ${c.argsError || 'arguments illisibles'}`).join('; ');
+          // Historique compatible OpenAI : l'appel fautif est enregistre, suivi d'un resultat
+          // d'erreur outil ; aucune action n'est executee.
+          session.messages.push({
+            role: 'assistant',
+            content: result.content || '',
+            tool_calls: calls.map((c) => ({
+              id: c.id,
+              type: 'function',
+              function: { name: c.toolId, arguments: c.argsError ? (c.rawArgs || '{}') : JSON.stringify(c.args || {}) },
+            })),
+          });
+          for (const c of calls) {
+            const text = (c.argsError || c.invalidArgs)
+              ? `ERREUR: Arguments illisibles pour ${c.toolId} (${c.argsError || 'JSON incomplet'}) : action non exécutée. Renvoie un objet JSON valide.`
+              : 'ERREUR: appel non exécuté : un autre appel du lot avait des arguments illisibles.';
+            session.messages.push({ role: 'tool', tool_call_id: c.id, content: text });
+          }
+          this.save(session);
+          for (const c of badArgs) {
+            emit({ type: 'tool_start', id: c.id, toolId: c.toolId, args: c.args || {} });
+            emit({ type: 'tool_end', id: c.id, toolId: c.toolId, ok: false, text: 'Arguments illisibles : action non exécutée.', durationMs: 0 });
+          }
           if (invalidArgsRetries > 1) {
             emit({ type: 'error', message: `Arguments d'outil invalides deux fois (${detail}) : aucune action executee.` });
             this.blockTask(session, 'arguments outil invalides');
@@ -1196,6 +1228,19 @@ export class Agent {
         replanNote = pc.anyFailed
           ? 'Un outil a echoue. Mets a jour le plan explicite avec plan_update (statut failed + etapes de replanification) avant de continuer.'
           : '';
+        continue;
+      }
+      const taskEnd = this.ensureTask(session);
+      const hasEffectingStep = (taskEnd.steps || []).some((s) => {
+        const t = this.tools.get(s?.toolId);
+        const cls = t ? toolActionClass(t) : 'act_reversible';
+        return cls !== 'read' && cls !== 'draft';
+      });
+      if (actionRetries < 1 && !hasEffectingStep && looksLikeDeviceAction(lastUserText) && !signal?.aborted) {
+        actionRetries += 1;
+        actionNote = "Aucune action n'a encore été exécutée sur l'appareil (les lectures ne modifient rien). Si la demande exige une action (ouvrir, revenir à l'accueil, taper, modifier un réglage…), appelle maintenant l'outil d'action approprié ; sinon réponds normalement en une phrase.";
+        this.addTrace(session, { type: 'action_retry', step });
+        emit({ type: 'status', message: 'Aucune action exécutée : relance unique pour exiger un outil.' });
         continue;
       }
       const text = result.content || streamed || 'Reponse vide';

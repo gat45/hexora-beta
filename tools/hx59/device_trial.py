@@ -1,10 +1,10 @@
-"""Run one HX59 trial on the CPH2747 with strict config backup/restore.
+"""Run one HX59 trial on the CPH2747 with exclusive temporary configuration.
 
 Reads /completion raw response, captures qwen logcat, and pulls the optional
-HEXORA_HX47_TOP8 trace. Restores debug_env.properties/runtime.json and stops
+HEXORA_HX47_TOP8 trace. Refuses existing debug_env.properties/runtime.json and stops
 the app on exit. Never deploys libraries.
 """
-import argparse, base64, json, re, shlex, socket, subprocess, sys, time, urllib.request, uuid
+import argparse, json, re, shlex, socket, subprocess, sys, time, urllib.request, uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +17,8 @@ RUNTIME = 'files/models/qwen4-35b-a3b-q40/models/runtime.json'
 
 
 def arm_env(arm, gate, silu, slots, top8_path=None, extra=()):
+    if slots < 80 or slots > 320:
+        raise ValueError('40-layer resident trial requires a build with 80..320 slots')
     base = dict(HEXORA_CPU_MOE='off', HEXORA_OPENCL='1', HEXORA_HX45='mix62',
                 HEXORA_DRAFT_P_MIN='0.65',
                 HEXORA_HX47_STAGES='0', HEXORA_HX47_Q8='0',
@@ -57,6 +59,13 @@ def arm_env(arm, gate, silu, slots, top8_path=None, extra=()):
     return env
 
 
+def check_slots(expected, text, trace):
+    pattern = r'^HX47T1 [0-9]+ (\d+) ' if trace else r'HX59B [^\n]*?\bslots=(\d+)\b'
+    actual = [int(x) for x in re.findall(pattern,text)]
+    if not actual or set(actual) != {expected}:
+        raise ValueError(f'expected compiled HX47_CACHE_SLOTS={expected}, observed {set(actual)}')
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--out', required=True, type=Path)
@@ -85,7 +94,8 @@ def main():
     env = arm_env(args.arm, args.gate, args.silu, args.slots,
                   top8_abs if args.arm in ('reference', 'oracle') else None,
                   args.env)
-    (out / 'requested.json').write_text(json.dumps(env, indent=2), encoding='utf-8')
+    with (out / (args.arm + '.requested.json')).open('x',encoding='utf-8') as f:
+        json.dump(env,f,indent=2)
 
     def run(cmd, data=None, timeout=90, check=True):
         cp = subprocess.run(adb + cmd, input=data,
@@ -138,34 +148,28 @@ def main():
             time.sleep(0.25)
         return False
 
-    saved = []
+    created = []
     forwards = []
     tmp_files = []
     trace_done = False
     try:
         stop()
-        wait_qwen_exit(5.0)
+        if not wait_qwen_exit(5.0):
+            raise RuntimeError('previous :qwen did not exit')
         runtime = json.dumps({'cache_slots': 132, 'prefetch': 0, 'refresh': 0,
                               'ready': 1, 'shared_pf_dec_pool': False,
                               'prefill_dec_ram_hit': False},
                              separators=(',', ':')).encode()
         for rel, data in ((RUNTIME, runtime),
                           (ENVREL, ('\n'.join(env) + '\n').encode())):
-            backup = rel + '.hx59-' + uid
-            st = retry(app, f"set -e; test ! -L {rel}; test ! -e {backup}; "
-                            f"if test -e {rel}; then test -f {rel}; mv {rel} {backup}; "
-                            f"echo saved; else echo absent; fi").decode().strip()
-            if st not in ('saved', 'absent'):
-                raise RuntimeError('bad config status ' + st)
-            saved.append((rel, st, backup))
-            local_cfg = out / ('.hx59-' + uid + '-' + rel.replace('/', '_'))
-            local_cfg.write_bytes(data)
-            remote_tmp = '/data/local/tmp/hx59-' + uid + '-' + rel.replace('/', '_')
-            tmp_files.append(remote_tmp)
-            retry(run, ['push', str(local_cfg), remote_tmp], timeout=60)
-            retry(run, ['shell', f"cat {remote_tmp} | run-as {PKG} sh -c "
-                                 f"'set -e; umask 077; cat > {rel}'"], timeout=60)
-            local_cfg.unlink(missing_ok=True)
+            # No overwrite or renaming of user configuration. Install via an
+            # exclusive hard link from an app-private, unique staging file.
+            stage = rel + '.trial-' + uid
+            cmd = (f"set -e; umask 077; set -C; cat > {stage}; "
+                   f"ln {stage} {rel}; rm {stage}")
+            tmp_files.append(stage)
+            app(cmd, data=data)
+            created.append((rel,data))
             got = app_read('cat ' + rel)
             if got.replace(b'\r\n', b'\n') != data.replace(b'\r\n', b'\n'):
                 raise RuntimeError('config mismatch ' + rel)
@@ -194,6 +198,9 @@ def main():
             time.sleep(0.5)
         if not ready:
             raise TimeoutError('qwen not ready')
+        for rel,data in created:
+            if app_read('cat ' + rel).replace(b'\r\n',b'\n') != data:
+                raise RuntimeError('runtime drift ' + rel)
         pid = run(['shell', 'pidof', PKG + ':qwen']).decode().strip()
         if not pid.isdigit():
             raise RuntimeError('missing :qwen pid: ' + pid)
@@ -224,46 +231,49 @@ def main():
                     tokens=resp.get('tokens', []),
                     timings=resp.get('timings', {}),
                     response_tokens_predicted=resp.get('tokens_predicted'),
-                    log_bytes=len(log), top8_bytes=(out / 'reference.hxt').stat().st_size
-                    if (out / 'reference.hxt').exists() else
-                    ((out / 'oracle.hxt').stat().st_size if (out / 'oracle.hxt').exists() else 0))
+                    log_bytes=len(log), top8_bytes=len(trace) if trace_done else 0)
         try:
             meta['validated'] = validate_tokens(resp, args.n_predict)
+            cache = re.findall(r'HX39 (?:initial|resized) cache=(\d+)',log)
+            if not cache or int(cache[-1]) != 132:
+                raise ValueError(f'expected effective MoE cache 132, observed {cache}')
+            meta['effective_cache_slots'] = int(cache[-1])
+            if args.arm in ('reference','oracle','htp','gpu'):
+                check_slots(args.slots, trace.decode().splitlines()[0] if trace_done else log, trace_done)
         except Exception as e:
             meta['validate_error'] = str(e)
         (out / (args.arm + '.meta.json')).write_text(json.dumps(meta, indent=2), encoding='utf-8')
         print(json.dumps({k: meta[k] for k in ('arm', 'prompt', 'gate', 'silu',
                                                'slots', 'timings', 'validated')
                           if k in meta}, indent=2), flush=True)
+        if 'validate_error' in meta:
+            raise ValueError(meta['validate_error'])
         return 0
     finally:
-        try:
-            for rel, st, backup in saved:
-                cmd = (f'mv -f {shlex.quote(backup)} {shlex.quote(rel)}'
-                       if st == 'saved' else f'rm -f {shlex.quote(rel)}')
+        stop()
+        errors = []
+        if not wait_qwen_exit():
+            errors.append('process still running, temporary files retained')
+        else:
+            for rel,data in created:
                 try:
-                    retry(app, cmd)
-                except Exception as e:
-                    print('restore warning:', rel, e, file=sys.stderr)
-            if args.arm in ('reference', 'oracle'):
+                    if app_read('cat ' + rel).replace(b'\r\n',b'\n') != data:
+                        raise ValueError('changed file retained')
+                    app('rm ' + rel)
+                except Exception as exc:
+                    errors.append(f'{rel}: {exc}')
+            for rel in tmp_files + ([top8_rel] if trace_done else []):
                 try:
-                    retry(app, 'rm -f ' + shlex.quote(top8_rel))
-                except Exception:
-                    pass
-            for rf in tmp_files:
-                try:
-                    run(['shell', 'rm -f ' + shlex.quote(rf)], check=False, timeout=30)
-                except Exception:
-                    pass
-            for p in forwards:
-                if p:
-                    try:
-                        run(['forward', '--remove', 'tcp:' + p], check=False, timeout=30)
-                    except Exception:
-                        pass
-            stop()
-        except Exception as e:
-            print('cleanup warning:', e, file=sys.stderr)
+                    app('rm -f ' + rel)
+                except Exception as exc:
+                    errors.append(str(exc))
+        for port in forwards:
+            try:
+                run(['forward','--remove','tcp:' + port], timeout=30)
+            except Exception as exc:
+                errors.append(str(exc))
+        if errors:
+            raise RuntimeError('cleanup failed: ' + ', '.join(errors))
 
 
 if __name__ == '__main__':

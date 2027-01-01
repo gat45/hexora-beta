@@ -1,3 +1,4 @@
+import { setupProfiler } from './hx60.mjs';
 const $ = (s) => document.querySelector(s);
 
 // Jeton d'installation (injecté dans l'URL au chargement par MainActivity, mémorisé localement).
@@ -205,7 +206,10 @@ function renderMetrics(node, m = {}) {
   if (has(m.draft_proposals) || has(m.draft_accepted) || has(m.draft_steps)) {
     parts.push(`DFlash2 ${fmt(m.draft_accepted, 0)}/${fmt(m.draft_proposals, 0)} acceptés`);
     if (has(m.draft_steps)) parts.push(`${fmt(m.draft_steps, 0)} pas`);
-    if (has(m.draft_rollbacks)) parts.push(`${fmt(m.draft_rollbacks, 0)} rollback`);
+    if (has(m.draft_rollbacks)) parts.push(fmt(m.draft_rollbacks, 0) +
+      (m.draft_accounting_version === 2 ? ' propositions refusées' : ' rollback (ancien compteur)'));
+    if (has(m.draft_replay_rows)) parts.push(fmt(m.draft_replay_rows, 0) + ' lignes rejouées');
+    if (has(m.draft_checkpoint_restores)) parts.push(fmt(m.draft_checkpoint_restores, 0) + ' restaurations');
     if (has(m.draft_verify_rows)) parts.push(`${fmt(m.draft_verify_rows, 0)} lignes`);
     if (has(m.draft_step_ms)) parts.push(`draft ${fmt(m.draft_step_ms, 1)} ms/pas`);
   }
@@ -815,7 +819,7 @@ function switchView(view) {
     t.classList.toggle('active', mainTabs.includes(view) ? t.dataset.tab === view : t.dataset.tab === 'more');
   });
   document.querySelectorAll('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${view}`));
-  $('#view-title').textContent = { chat: 'Hexora', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Missions', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
+  $('#view-title').textContent = { performance: 'Performances', chat: 'Hexora', op15: 'OP15', notes: 'Notes', photo: 'Photo & retouche', tools: 'Outils', memory: 'Mémoire', automations: 'Missions', engines: 'Moteurs & IA', screen: 'Écran du téléphone' }[view] || view;
   if (view === 'screen') startMirror(); else stopMirror();
   if (view === 'op15') startOp15(); else stopOp15();
   if (view === 'notes') loadNotes().catch((e) => alert(e.message));
@@ -2191,8 +2195,9 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   renderEmptyState();
   Promise.all([loadHealth(), loadProviders(), loadSessions()]).then(() => loadEngines()).catch(() => {});
   setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
+  setupProfiler();
   const startView = new URLSearchParams(location.search).get('view');
-  if (startView && ['chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);
+  if (startView && ['performance', 'chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);
 }
 
 init();

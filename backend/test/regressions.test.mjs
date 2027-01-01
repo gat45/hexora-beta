@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHarness, runDueAutomations } from '../src/server.mjs';
 import { Adb } from '../src/adb.mjs';
+import { complete } from '../src/providers.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'hexora-reg-'));
 function fakeAdb() {
@@ -178,4 +179,42 @@ test('Gmail : le retour OAuth passe sans jeton mais exige un state valide ; le r
     assert.equal((await fetch(`${base}/api/gmail/status`)).status, 401);
     assert.equal((await fetch(`${base}/api/gmail/auth?json=1`)).status, 401);
   } finally { h.server.close(); }
+});
+
+test('agent : arguments illisibles, l outil n est pas execute et le modele est prevenu', async () => {
+  const bodies = [
+    { choices: [{ message: { content: '', tool_calls: [{ id: 'a', function: { name: 'effacer_x', arguments: '{"cible": "tmp' } }] }, finish_reason: 'tool_calls' }] },
+    { choices: [{ message: { content: 'compris' }, finish_reason: 'stop' }] },
+  ];
+  const fetchImpl = async () => new Response(JSON.stringify(bodies.shift()), { status: 200 });
+  const provider = { baseUrl: 'http://127.0.0.1:9/v1', model: 'm', stream: false, temperature: 0.6, toolMode: 'native' };
+  const h = mk({ completeImpl: (_p, messages, tools, onDelta) => complete(provider, messages, tools, onDelta, { fetchImpl }) });
+  let runs = 0;
+  h.tools.register({ id: 'effacer_x', description: 'd', kind: 'device-action', params: {}, execute: async () => `fait ${++runs}` });
+  const { id } = h.agent.createSession();
+  await h.agent.runMessage(id, 'efface', () => {});
+  assert.equal(runs, 0);
+  const { messages } = h.agent.getSession(id);
+  assert.match(messages.find((m) => m.role === 'tool').content, /Arguments illisibles/);
+  assert.equal(messages.at(-1).content, 'compris');
+});
+
+test('agent : une seule reponse a la fois par conversation, et une conversation supprimee ne revient pas', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const h = mk({ completeImpl: async () => { await gate; return reply('ok'); } });
+  const { id } = h.agent.createSession();
+  const other = h.agent.createSession();
+  const first = h.agent.runMessage(id, 'un', () => {});
+  const ev = [];
+  await h.agent.runMessage(id, 'deux', (e) => ev.push(e));
+  assert.match(ev[0].message, /déjà en cours/);
+  const parallel = h.agent.runMessage(other.id, 'autre', () => {});
+  h.agent.deleteSession(id);
+  release();
+  await Promise.all([first, parallel]);
+  assert.equal(h.agent.getSession(id), null);
+  assert.equal(h.agent.getSession(other.id).messages.at(-1).content, 'ok');
+  await h.agent.runMessage(other.id, 'encore', () => {});
+  assert.equal(h.agent.getSession(other.id).messages.length, 4);
 });
