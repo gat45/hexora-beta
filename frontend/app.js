@@ -439,6 +439,11 @@ function renderConfirm() {
     <div class="text">
       <span class="label"><span>⚠ Action sensible</span><span class="ttl"></span></span>
       <span class="desc">${escapeHtml(p.description || p.toolId)}</span>
+      <span class="meta">${escapeHtml([
+        p.actionClass ? `classe ${p.actionClass}` : '',
+        p.skills && p.skills.length ? `skills: ${p.skills.join(', ')}` : '',
+        p.mcpServerName ? `MCP · ${p.mcpServerName}` : '',
+      ].filter(Boolean).join(' · '))}</span>
     </div>
     <div class="actions">
       <button type="button" class="btn primary" data-act="yes">Confirmer</button>
@@ -1019,7 +1024,32 @@ async function connectGmail() {
   } catch (e) { alert(e.message); }
 }
 
+async function loadPolicyPackages() {
+  try {
+    const p = await api('/api/policy/packages');
+    const en = $('#pkg-allow-enabled');
+    const list = $('#pkg-allow-list');
+    const st = $('#pkg-allow-status');
+    if (en) en.checked = Boolean(p.allowlistEnabled);
+    if (list && document.activeElement !== list) list.value = (p.allowedPackages || []).join(', ');
+    if (st) st.textContent = p.allowlistEnabled ? `Allowlist active (${(p.allowedPackages || []).length} package(s))` : 'Allowlist inactive : tous les packages sont autorisés';
+  } catch { /* ignore */ }
+}
+
+async function savePolicyPackages() {
+  const body = {
+    allowlistEnabled: Boolean($('#pkg-allow-enabled')?.checked),
+    allowedPackages: ($('#pkg-allow-list')?.value || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean),
+  };
+  try {
+    const p = await api('/api/policy/packages', { method: 'POST', body: JSON.stringify(body) });
+    const st = $('#pkg-allow-status');
+    if (st) st.textContent = p.allowlistEnabled ? `Allowlist active (${p.allowedPackages.length} package(s))` : 'Allowlist inactive';
+  } catch (e) { alert(e.message); }
+}
+
 async function loadConnectors() {
+  await loadPolicyPackages();
   const data = await api('/api/connectors');
   state.connectors = Array.isArray(data.connectors) ? data.connectors : [];
   const okCount = state.connectors.filter((c) => c.ok).length;
@@ -1750,9 +1780,11 @@ async function loadTools() {
   const [tools, journal] = await Promise.all([api('/api/tools'), api('/api/tools/journal')]);
   const list = $('#tools-list');
   list.innerHTML = '';
-  const groupOf = (id) => {
+  const groupOf = (t) => {
+    const id = t.id || '';
     if (id.startsWith('op15_toolkit')) return 'OP15 Toolkit (API 8766)';
-    if (id.startsWith('tk_')) return 'OP15 Toolkit · outils natifs (63)';
+    if (id.startsWith('tk_')) return 'OP15 Toolkit · outils natifs';
+    if (t.source === 'mcp' || t.kind === 'mcp') return `MCP · ${t.mcpServerName || t.mcpServerId || 'serveur'}`;
     if (id.startsWith('root_')) return 'Root (su / Magisk)';
     if (id.startsWith('oem_')) return 'OEM (ColorOS / OnePlus)';
     if (id.startsWith('aicore_')) return 'IA locale — AICore / Gemini Nano';
@@ -1760,13 +1792,14 @@ async function loadTools() {
     if (id.startsWith('web_')) return 'Recherche Web';
     if (id.startsWith('android_')) return 'Android (adb)';
     if (id.startsWith('memory_')) return 'Mémoire';
-    if (id === 'device_shell') return 'Shell (optionnel)';
+    if (id === 'device_shell' || id === 'cli_run') return 'Shell borné / CLI';
+    if (id.startsWith('note_')) return 'Notes';
     return 'Harnais';
   };
-  const order = ['Harnais', 'Mémoire', 'Android (adb)', 'Root (su / Magisk)', 'OEM (ColorOS / OnePlus)', 'IA locale — AICore / Gemini Nano', 'IA locale — AI Unit (com.oplus.aiunit)', 'OP15 Toolkit (API 8766)', 'OP15 Toolkit · outils natifs (63)', 'Recherche Web', 'Shell (optionnel)'];
+  const order = ['Harnais', 'M?moire', 'Notes', 'Android (adb)', 'Shell born? / CLI', 'Root (su / Magisk)', 'OEM (ColorOS / OnePlus)', 'IA locale ? AICore / Gemini Nano', 'IA locale ? AI Unit (com.oplus.aiunit)', 'Recherche Web', 'OP15 Toolkit (API 8766)', 'OP15 Toolkit ? outils natifs'];
   const byGroup = new Map();
   for (const t of tools) {
-    const g = groupOf(t.id);
+    const g = groupOf(t);
     if (!byGroup.has(g)) byGroup.set(g, []);
     byGroup.get(g).push(t);
   }
@@ -1783,7 +1816,7 @@ async function loadTools() {
       card.innerHTML = `
         <div class="grow">
           <div class="title-row">
-            <div class="title">${escapeHtml(t.id)}${t.confirm ? ' · confirmation' : ''}</div>
+            <div class="title">${escapeHtml(t.id)} <span class="pill">${escapeHtml(t.actionClass || 'act_reversible')}</span> <span class="pill">${escapeHtml(t.source || t.kind || 'builtin')}</span>${t.confirm ? ' <span class="pill">UI only</span>' : ''}${t.mcpServerName ? ` <span class="pill">MCP · ${escapeHtml(t.mcpServerName)}</span>` : ''}</div>
             <button class="pin-btn${t.pinned ? ' active' : ''}" title="${t.pinned ? 'Ne plus épingler' : 'Épingler (toujours proposé au modèle)'}">${t.pinned ? '★' : '☆'}</button>
           </div>
           <div class="desc">${escapeHtml(t.description)}</div>
@@ -2251,6 +2284,8 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   initAgentsUI();
   const connRefresh = $('#connectors-refresh');
   if (connRefresh) connRefresh.onclick = () => { loadConnectors().catch((e) => alert(e.message)); loadMcpServers().catch(() => {}); loadGmailStatus().catch(() => {}); };
+  const pkgSave = $('#pkg-allow-save');
+  if (pkgSave) pkgSave.onclick = () => savePolicyPackages();
   const connPill = $('#conn-health');
   if (connPill) connPill.onclick = () => switchView('connectors');
   loadConnectors().catch(() => {});

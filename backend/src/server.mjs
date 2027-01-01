@@ -658,6 +658,15 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     return sseRun((emit, signal) => agent.runProcedure(procRunMatch[1], emit, { sessionId: body.sessionId, provider: body.provider, signal }));
   }
 
+  // --- policy allowlist packages ---
+  if (method === 'GET' && pathname === '/api/policy/packages') {
+    return sendJson(res, 200, tools.policy());
+  }
+  if (method === 'POST' && pathname === '/api/policy/packages') {
+    const body = await readJson(req);
+    return sendJson(res, 200, tools.setPolicy(body));
+  }
+
   // --- outils ---
   if (method === 'GET' && pathname === '/api/tools') {
     await tools.refreshToolkit().catch(() => {});

@@ -971,12 +971,17 @@ export class Agent {
         };
         this.updateCheckpoint(session, 'paused', 'confirmation requise');
         this.save(session);
+        const confTool = this.tools.get(call.toolId);
+        const confCtx = agentContext(this.store, session.agentId, session.activeSkillIds);
         emit({
           type: 'confirmation',
           id: call.id,
           toolId: call.toolId,
           args: call.args,
           description: session.pending.description,
+          actionClass: confTool ? toolActionClass(confTool) : 'act_reversible',
+          skills: confCtx.skills.map((s) => s.name),
+          mcpServerName: confTool?.mcpServerName || '',
           expiresAt: session.pending.expiresAt,
           taskId: task.id,
           revision: task.revision,

@@ -320,6 +320,16 @@
               </div>
               <div id="connectors-list" class="cards"></div>
 
+              <div class="panel-head"><h2>Allowlist des applications</h2></div>
+              <div class="dash-card">
+                <div class="mcp-form">
+                  <label class="field row"><span>N'autoriser que les packages listés (lancement / actions)</span><input id="pkg-allow-enabled" type="checkbox" /></label>
+                  <input id="pkg-allow-list" type="text" placeholder="com.android.settings, com.android.chrome" />
+                  <button type="button" id="pkg-allow-save" class="btn primary sm">Enregistrer</button>
+                  <div id="pkg-allow-status" class="muted"></div>
+                </div>
+              </div>
+
               <div class="panel-head"><h2>Serveurs MCP sortants</h2></div>
               <div class="dash-card">
                 <div class="mcp-form">

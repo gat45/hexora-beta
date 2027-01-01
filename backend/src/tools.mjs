@@ -1,5 +1,6 @@
 ﻿import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { Adb } from './adb.mjs';
 import { searchWeb, fetchPage, researchWeb } from './web.mjs';
@@ -118,6 +119,66 @@ function normalizeToolkitArgs(schema, args) {
  * - act_reversible : action sur l'appareil reversible (tap, lancement, reglages doux)
  * - act_consequential : confirmation utilisateur obligatoire (root, suppression, envoi, achat...)
  */
+/** Groupe lisible pour l UI Outils (source de l outil, pas seulement le kind). */
+export function toolGroup(tool) {
+  const id = String(tool?.id || '');
+  if (tool?.kind === 'mcp' || id.startsWith('mcp_')) return 'mcp';
+  if (/^root_|^engine_|^platform_|^device_shell$|^cli_run$|^forensics_/.test(id)) return 'root';
+  if (/^oem_|^aicore_|^aiunit_|^speak_|^listen_|^overlay_|^vibrate_|^notify|^open_app_native|^clipboard/.test(id)) return 'oem';
+  if (/^android_|^gpu_probe/.test(id)) return 'android';
+  if (/^web_|^reddit_|^git_/.test(id)) return 'web';
+  if (/^memory_|^note_|^evidence_|^rag_|^app_card|^automation_|^mission_|^plan_/.test(id)) return 'memory';
+  return 'builtin';
+}
+
+const CLI_SAFE_BINS = new Set(['getprop', 'dumpsys', 'logcat', 'pidof', 'date', 'uptime', 'ls', 'cat', 'id', 'whoami', 'echo', 'printenv']);
+const CLI_MAX_ARGS = 32;
+const CLI_MAX_BYTES = 32768;
+
+function cliAllowedBins() {
+  const set = new Set(CLI_SAFE_BINS);
+  for (const b of String(process.env.HEXORA_CLI_ALLOW_EXTRA || '').split(',')) {
+    const x = b.trim().toLowerCase();
+    if (x) set.add(x);
+  }
+  return set;
+}
+
+/** Execute un argv structure sans shell, binaire allowlisté, timeout et sortie bornés. */
+export function runCliArgv(argv, { timeoutMs = 8000, cwd = null } = {}) {
+  if (!Array.isArray(argv) || !argv.length || argv.length > CLI_MAX_ARGS) {
+    throw new Error('argv doit etre un tableau non vide (max 32 elements)');
+  }
+  for (const a of argv) {
+    if (typeof a !== 'string' || a.length > 4000 || /[\u0000\r\n]/.test(a)) throw new Error('argument CLI invalide');
+  }
+  const base = path.basename(argv[0]).replace(/\.exe$/i, '').toLowerCase();
+  if (!cliAllowedBins().has(base)) throw new Error(`binaire non autorise : ${base} (allowlist CLI)`);
+  const timeout = Math.max(1000, Math.min(15000, Number(timeoutMs) || 8000));
+  return new Promise((resolve) => {
+    let out = ''; let err = ''; let truncated = false; let done = false;
+    const child = spawn(argv[0], argv.slice(1), {
+      shell: false, cwd: cwd || undefined, timeout, killSignal: 'SIGKILL',
+      env: { PATH: process.env.PATH || '/system/bin:/system/xbin:/vendor/bin', ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const append = (cur, chunk) => {
+      const s = cur + chunk.toString('utf8');
+      if (s.length > CLI_MAX_BYTES) { truncated = true; return s.slice(0, CLI_MAX_BYTES); }
+      return s;
+    };
+    child.stdout.on('data', (c) => { out = append(out, c); });
+    child.stderr.on('data', (c) => { err = append(err, c); });
+    const finish = (code, signal, error) => {
+      if (done) return; done = true;
+      resolve({ code: code ?? -1, signal: signal || null, error: error ? String(error.message || error) : null, stdout: out, stderr: err, truncated, durationMs: Date.now() - started });
+    };
+    const started = Date.now();
+    child.on('error', (e) => finish(-1, null, e));
+    child.on('close', (code, signal) => finish(code, signal, null));
+  });
+}
+
 export function toolActionClass(tool) {
   if (!tool) return 'act_reversible';
   if (tool.actionClass && ['read', 'draft', 'act_reversible', 'act_consequential'].includes(tool.actionClass)) return tool.actionClass;
@@ -299,6 +360,7 @@ export class ToolRegistry {
         confirm: !readOnly,
         params,
         mcpServerId: server.id,
+        mcpServerName: server.name,
         mcpToolName: t.name,
         mcpInputSchema: t.inputSchema || null,
         available: async () => {
@@ -517,6 +579,31 @@ export class ToolRegistry {
     return true;
   }
 
+  policy() {
+    const p = this.store.read('policy', {});
+    return {
+      allowlistEnabled: Boolean(p.allowlistEnabled),
+      allowedPackages: Array.isArray(p.allowedPackages) ? p.allowedPackages.filter((x) => typeof x === 'string') : [],
+    };
+  }
+
+  setPolicy({ allowlistEnabled, allowedPackages } = {}) {
+    const list = (Array.isArray(allowedPackages) ? allowedPackages : String(allowedPackages || '').split(/[,\s]+/))
+      .map((x) => String(x || '').trim()).filter((x) => /^[A-Za-z0-9_.]+$/.test(x)).slice(0, 120);
+    const p = { allowlistEnabled: allowlistEnabled === true || allowlistEnabled === 'true', allowedPackages: list };
+    this.store.write('policy', p);
+    return p;
+  }
+
+  checkPackageAllowed(pkg) {
+    const p = this.policy();
+    if (!p.allowlistEnabled) return;
+    const name = String(pkg || '').trim();
+    if (!p.allowedPackages.includes(name)) {
+      throw new Error(`package hors allowlist : ${name || '(vide)'} — autorise : ${p.allowedPackages.slice(0, 8).join(', ') || 'aucun'}`);
+    }
+  }
+
   async list() {
     const disabled = this.disabled();
     const pinned = this.pinned();
@@ -532,6 +619,9 @@ export class ToolRegistry {
         id: tool.id,
         description: tool.description,
         kind: tool.kind,
+        source: toolGroup(tool),
+        mcpServerId: tool.mcpServerId || '',
+        mcpServerName: tool.mcpServerName || '',
         actionClass: toolActionClass(tool),
         confirm: Boolean(tool.confirm),
         params: tool.params || {},
@@ -1490,8 +1580,26 @@ export class ToolRegistry {
       params: { package: { type: 'string', description: 'Package Android', required: true } },
       available: adbAvail,
       execute: async ({ package: pkg }) => {
+        this.checkPackageAllowed(pkg);
         const out = await this.adb.launch(pkg);
         return `Lancement de ${pkg}.\n${String(out).slice(0, 300)}`;
+      },
+    });
+
+    this.register({
+      id: 'cli_run',
+      description: 'Mode CLI borne : execute un binaire allowliste avec argv structure (jamais de shell string), timeout 1-15 s, sortie max 32 Ko. Lecture/diagnostic uniquement.',
+      kind: 'shell',
+      actionClass: 'read',
+      confirm: false,
+      params: {
+        argv: { type: 'array', description: 'Tableau argv structure, ex: ["getprop","ro.build.version.release"]', required: true },
+        timeout_ms: { type: 'number', description: 'Timeout 1000-15000 ms (defaut 8000)' },
+      },
+      execute: async ({ argv, timeout_ms }) => {
+        const r = await runCliArgv(argv, { timeoutMs: timeout_ms });
+        const body = `${r.stdout}${r.stderr ? `\n[stderr]\n${r.stderr}` : ''}`.trim();
+        return truncate(`argv=${JSON.stringify(argv)} exit=${r.code}${r.signal ? ` signal=${r.signal}` : ''}${r.truncated ? ' [tronque]' : ''}${r.error ? ` erreur=${r.error}` : ''}\n${body}`);
       },
     });
 
@@ -2200,7 +2308,10 @@ export class ToolRegistry {
       confirm: true,
       params: { package: { type: 'string', required: true } },
       available: nativeAvail,
-      execute: async ({ package: pkg }) => bridgePost('/oem/open_app', { package: String(pkg) }),
+      execute: async ({ package: pkg }) => {
+        this.checkPackageAllowed(pkg);
+        return bridgePost('/oem/open_app', { package: String(pkg) });
+      },
     });
     this.register({
       id: 'getprop_native',
@@ -2513,6 +2624,7 @@ const TOOL_KEYWORDS = {
   op15_toolkit_get: ['toolkit', 'op15', 'api'],
   op15_toolkit_post: ['toolkit', 'op15', 'api', 'action'],
   device_shell: ['shell', 'commande', 'terminal', 'adb'],
+  cli_run: ['cli', 'argv', 'commande', 'terminal', 'getprop', 'dumpsys', 'logcat', 'shell borne'],
   root_status: ['root', 'su', 'magisk', 'rooter'],
   root_hardware: ['root', 'materiel', 'temperature', 'thermique', 'batterie', 'frequence', 'cpu', 'gpu', 'ram', 'memoire', 'capteur', 'monitoring'],
   root_files: ['root', 'fichier', 'fichiers', 'explorateur', 'dossier', 'systeme', 'data', 'liste', 'lis', 'lire', 'cherche'],
