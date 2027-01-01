@@ -16,6 +16,7 @@ import statistics
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
@@ -87,8 +88,14 @@ def fit(rows):
 
 
 def parse_profile_logcat(text, n_max=3):
-    records, summaries, warnings = {}, {}, []
+    # Native step counters can restart between the warmup and each request of a
+    # session (e.g. several decode #0 with different counters).  Keep every
+    # real step in its epoch instead of treating a key collision as an error.
+    steps, summaries, warnings = [], {}, []
     duplicates = 0
+    epochs = {"prefill": 0, "decode": 0}
+    current = {}
+    last_key = None
     for line in text.splitlines():
         if "[moe-ssd]" not in line:
             continue
@@ -105,25 +112,39 @@ def parse_profile_logcat(text, n_max=3):
         m = re.match(r"(prefill|decode) #(\d+)\s", body)
         if not m:
             continue
-        key = (m[1], int(m[2]))
-        if key in records:
-            require(records[key]["raw"] == body, "conflicting step "+str(key))
-            duplicates += 1
-            continue
+        name, index = m[1], int(m[2])
+        key = (name, index)
+        if key in current:
+            if current[key]["raw"] == body:
+                duplicates += 1
+                continue
+            # Same native index with different counters: new request/epoch.
+            epochs[name] += 1
+            for old in [k for k in current if k[0] == name]:
+                del current[old]
         if not all(k in data for k in ("tok","interval_ms","hit","miss","bytes","layers","span")):
             warnings.append("incomplete step "+str(key))
             continue
         if data["layers"] != 40 or data["tok"] < 1:
-            warnings.append("invalid layer count or width "+str(key))
+            # Startup stub decode #0 tok=0 layers=1 is emitted before warmup.
+            if not (data.get("layers") == 1 and data.get("tok") == 0):
+                warnings.append("invalid layer count or width "+str(key))
             continue
         kind = ("single" if data["tok"] == 1 else
                 "verify_candidate" if data["tok"] <= n_max+1 else "prompt")
-        records[key] = dict(data, kind=kind, index=key[1], raw=body)
-    steps = list(records.values())
+        rec = dict(data, kind=kind, index=index, epoch=epochs[name], raw=body)
+        current[key] = rec
+        steps.append(rec)
+        last_key = key
+    gaps = []
     for name in ("prefill", "decode"):
-        indexes = sorted(i for k,i in records if k == name)
-        if indexes and indexes[-1]-indexes[0]+1 != len(indexes):
-            warnings.append("gap in "+name)
+        for ep in sorted({r["epoch"] for r in steps if r["raw"].startswith(name)}):
+            indexes = sorted(r["index"] for r in steps
+                             if r["raw"].startswith(name+" #") and r["epoch"] == ep)
+            if indexes and indexes[-1]-indexes[0]+1 != len(indexes):
+                # Logcat may drop a few verbose MoE lines under oracle load;
+                # native summaries remain authoritative for totals.
+                gaps.append(name+" epoch="+str(ep))
     pf_line = summaries.get("adaptive-lookahead-summary", "")
     counters = {}
     for key in PF:
@@ -148,7 +169,7 @@ def parse_profile_logcat(text, n_max=3):
                             demand_mib_rounded=sum(r["bytes"] for r in group))
     return dict(scope="engine lifetime including warmup", groups=groups, lookahead=counters, split=split,
                 summaries=summaries, steps=steps, duplicates=duplicates, warnings=warnings,
-                fit_ms=fit(steps))
+                gaps=gaps, fit_ms=fit(steps))
 
 
 def token_metrics(resp, count):
@@ -167,6 +188,24 @@ def token_metrics(resp, count):
     digest = hashlib.sha256(json.dumps(ids, separators=(",",":")).encode()).hexdigest()
     return dict(model=resp["model"], tokens_sha256=digest, timings=t,
                 native_tps=count*1000/ms, validated_tps=(count-1)*1000/ms,
+                draft_steps=t.get("draft_steps"), draft_step_ms_avg=t.get("draft_step_ms_avg"))
+
+
+def token_metrics_chat(resp, count):
+    """Official 0.5.16.1 APK exposes only /v1/chat/completions (no token IDs)."""
+    t = resp["timings"]
+    choice = resp["choices"][0]
+    content = choice.get("message", {}).get("content") or ""
+    usage = resp.get("usage", {})
+    require(choice.get("finish_reason") == "length" and
+            usage.get("completion_tokens") == count and t.get("predicted_n") == count and
+            content, "incomplete chat generation")
+    ms = t["predicted_ms"]
+    require(math.isfinite(ms) and ms > 0, "invalid timing")
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    return dict(model=resp.get("model", "qwen4-les-hexagon.gguf"), tokens_sha256=digest,
+                token_id_hash=False, timings=t, native_tps=count*1000/ms,
+                validated_tps=(count-1)*1000/ms,
                 draft_steps=t.get("draft_steps"), draft_step_ms_avg=t.get("draft_step_ms_avg"))
 
 
@@ -245,19 +284,35 @@ def post(url,body,headers):
 
 @contextlib.contextmanager
 def ports():
+    import socket
     with contextlib.ExitStack() as stack:
         urls = []
         for port in (8080,8790):
-            local = adb("forward","tcp:0","tcp:"+str(port))
-            require(local.isdigit(),"forward failed")
+            # ADB 1.0.32 prints nothing for "forward tcp:0" and rejects
+            # --no-rebind; pick a free local port and use a plain forward.
+            try:
+                local = adb("forward","tcp:0","tcp:"+str(port))
+            except Exception:
+                local = ""
+            if not local.isdigit():
+                sock = socket.socket()
+                sock.bind(("127.0.0.1",0))
+                local = str(sock.getsockname()[1])
+                sock.close()
+                adb("forward","tcp:"+local,"tcp:"+str(port))
             stack.callback(adb,"forward","--remove","tcp:"+local)
             urls.append("http://127.0.0.1:"+local)
         yield urls
 
 
 def startup(log, k, p, window):
-    specs = re.findall(r"\bn_max=(\d+)\s+p_min=([\d.]+)",log)
-    windows = re.findall(r"\bW=(\d+)\b",log)
+    # Official libs print "n_max=3, n_min=0, p_min=0.70" and both the plan
+    # window (W=84, cache=76 + prefetch=8) and the effective window (W=76).
+    specs = re.findall(r"\bn_max=(\d+)(?:,\s*n_min=\d+)?[,\s]+p_min=([\d.]+)",log)
+    windows = (re.findall(r"\bcache=(\d+)",log) or
+               re.findall(r"io-adaptive spec enabled:.*?\(W=(\d+)",log) or
+               re.findall(r"decode-split: mode=\w+ active_layers=\d+/\d+ W=(\d+)",log) or
+               re.findall(r"\bW=(\d+)\b",log))
     require(specs and windows and int(specs[-1][0]) == k and
             abs(float(specs[-1][1])-p) < 1e-5 and int(windows[-1]) == window,
             "missing or inconsistent effective K, p_min or W")
@@ -279,6 +334,9 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
     new = dict(cfg,draft_n_max=k,draft_p_min=p)
     runtime = original if cfg == new else json.dumps(new,separators=(",",":")).encode()
     env = PROFILE_ENV if profiling else ""
+    # Fork libs read HEXORA_DRAFT_P_MIN before runtime.json; without this env
+    # the app default (0.65) overrides the requested p_min.
+    env += f"HEXORA_DRAFT_P_MIN={p:.2f}\n"
     paths = []
     if profiling and args.oracle:
         tag = uuid.uuid4().hex
@@ -301,18 +359,38 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
 
             config = startup(app("cat "+MODELS+"/runtime.log")+"\n"+logs(),k,p,expected_window(k,args.window))
             auth = {"Authorization":"Bearer "+app("cat "+FILES+"/backend/qwen_api.key").splitlines()[-1]}
-            post(url+"/completion",dict(prompt="Reply with OK",n_predict=1,stream=False,cache_prompt=False),auth)
+            endpoint = "completion"
+            try:
+                post(url+"/completion",dict(prompt="Reply with OK",n_predict=1,stream=False,cache_prompt=False),auth)
+            except urllib.error.HTTPError as err:
+                if err.code != 404:
+                    raise
+                endpoint = "chat"
+                post(url+"/v1/chat/completions",dict(
+                    model="qwen4-les-hexagon.gguf",
+                    messages=[{"role":"user","content":"Reply with OK"}],
+                    max_tokens=1,temperature=0,seed=42,stream=False),auth)
             offsets = [int(app(f"if test -f {path}; then wc -c < {path}; else echo 0; fi")) for path in paths]
             rows = []
             captured = []
             for index in indexes:
-                body = dict(prompt=PROMPTS[index], n_predict=args.max_tokens, temperature=0,
-                            seed=42, stream=False, cache_prompt=False, return_tokens=True, ignore_eos=True)
                 t0 = time.monotonic()
-                resp = json.loads(post(url+"/completion",body,auth))
-                wall = time.monotonic()-t0
-                require(pid()==process and resp["prompt"] == body["prompt"],"PID or prompt changed")
-                row = token_metrics(resp,args.max_tokens)
+                if endpoint == "completion":
+                    body = dict(prompt=PROMPTS[index], n_predict=args.max_tokens, temperature=0,
+                                seed=42, stream=False, cache_prompt=False, return_tokens=True, ignore_eos=True)
+                    resp = json.loads(post(url+"/completion",body,auth))
+                    wall = time.monotonic()-t0
+                    require(pid()==process and resp["prompt"] == body["prompt"],"PID or prompt changed")
+                    row = token_metrics(resp,args.max_tokens)
+                else:
+                    body = dict(model="qwen4-les-hexagon.gguf",
+                                messages=[{"role":"user","content":PROMPTS[index]}],
+                                max_tokens=args.max_tokens, temperature=0, seed=42,
+                                ignore_eos=True, stream=False)
+                    resp = json.loads(post(url+"/v1/chat/completions",body,auth))
+                    wall = time.monotonic()-t0
+                    require(pid()==process,"PID changed")
+                    row = token_metrics_chat(resp,args.max_tokens)
                 native = row["timings"].get("hx64")
                 if native is not None:
                     require(native["window"] == config["window"] and native["cap"] == k
@@ -409,7 +487,7 @@ def run(args):
     plan = list(schedule(modes,phases,reps,indexes))
     meta = dict(schema=4,serial=SERIAL,modes=[list(m) for m in modes],phases=phases,reps=reps,
                 prompts=PROMPTS,indexes=indexes,max_tokens=args.max_tokens,window=args.window,
-                oracle=args.oracle,build=args.build,endpoint="/completion")
+                oracle=args.oracle,build=args.build,endpoint="auto")
     path = Path(args.out) if args.out else None
     if path:
         require(not path.is_symlink(),"output symlink refused")

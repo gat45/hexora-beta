@@ -39,8 +39,10 @@ class TestHX64(unittest.TestCase):
 
     def test_duplicate(self):
         self.assertEqual(len(h.parse_profile_logcat(STEP+"\n"+LOG)["steps"]),1)
-        with self.assertRaises(ValueError):
-            h.parse_profile_logcat(STEP+"\n"+LOG.replace("hit=33","hit=32"))
+        steps = h.parse_profile_logcat(STEP+"\n"+LOG.replace("hit=33","hit=32"))["steps"]
+        self.assertEqual(len(steps),2)
+        self.assertEqual(steps[0]["epoch"],0)
+        self.assertEqual(steps[1]["epoch"],1)
 
     def test_prompt_and_decode(self):
         lines = [STEP.replace("#3 tok=4","#2 tok=95"), STEP.replace("prefill #3 tok=4","decode #3 tok=1"),LOG]

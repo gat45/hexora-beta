@@ -136,7 +136,7 @@ def run(args):
             sock.bind(("127.0.0.1", 0))
             candidate = str(sock.getsockname()[1])
             sock.close()
-            call("forward", "--no-rebind", "tcp:" + candidate, "tcp:8080")
+            call("forward", "tcp:" + candidate, "tcp:8080")
             port = candidate
             co.require(port.isdigit(), "adb forward")
             call("shell", "am", "start", "-n", co.PKG + "/.MainActivity")
