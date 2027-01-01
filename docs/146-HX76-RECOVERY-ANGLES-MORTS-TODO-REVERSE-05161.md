@@ -201,3 +201,51 @@ Cons?quence : HX77 doit tester trois bases ? APK officielle 0.5.16.1, fork HX65,
 source officielle 0.5.16.1 compil?e si faisable ? puis r?int?grer s?lectivement les
 m?canismes utiles, en commen?ant par la sp?culation adaptative et la r?tention des deltas.
 
+## 6. R?sultats natifs HX76 / HX77 (CPH2747, 10 prompts, 128 jetons, seed 42, T=0)
+
+Matrice runtime fork HX65 (`I:\temps\hx76_matrix.json`, profiler OFF, m?mes 10 prompts) :
+
+| Test | Cache/Prefetch | M?diane valid?e | MemAvailable | Remarque |
+|---|---|---:|---:|---|
+| R00 | 76/8 (d?faut) | **13,88** | 1,70 Go | r?f?rence (10 prompts) |
+| R01 | 76/0 | 12,83 | 1,87 Go | lookahead OFF, ?7,6 % |
+| R02 | 84/0 | 13,14 | 1,62 Go | lookahead OFF, ?5,3 % |
+| R03 | 88/8 | 13,57 | 1,45 Go | W96, ?2,2 % vs R00 |
+| R09 | 76/4 | 13,38 | 1,83 Go | ?3,6 % |
+| R10 | 76/16 | interrompu | ? | connexion ferm?e apr?s 4 prompts (pression/limite) |
+| R07 | 132/0 | 13,19 | ? | mesure pr?c?dente, tokens 10/10 identiques |
+| R04/R05/R06 | 96/8, 97/8, 132/8 | non mesur?s | ? | budget m?moire ? risque (R10 d?j? instable) |
+| R08 | 76/8 lookahead OFF | non r?glable via runtime.json | ? | env r??crit par l'app |
+| R11 | 76/32 | invalide | ? | prefetch max 16 |
+
+Le d?faut cache76/prefetch8 reste la meilleure configuration test?e sur les 10 prompts.
+Aucune g?om?trie ne d?passe R00 ; le prefetch actif reste indispensable.
+
+### Baseline APK officielle 0.5.16.1 (m?me protocole)
+
+APK officielle install?e, 10 prompts demand?s ; prompts 0..8 captur?s puis la connexion
+s'est ferm?e au prompt 9 (moteur arr?t?) ; le d?marrage frais du prompt 9 a expir?.
+
+| Prompt | Officiel valid? | Fork R00 valid? |
+|---:|---:|---:|
+| 0 | 14,23 | 16,49 |
+| 1 | 15,28 | 14,10 |
+| 2 | 14,11 | 13,67 |
+| 3 | 12,95 | 11,77 |
+| 4 | 15,75 | 13,50 |
+| 5 | 14,96 | 12,63 |
+| 6 | 19,83 | 18,65 |
+| 7 | 16,59 | 15,70 |
+| 8 | 14,80 | 12,74 |
+| **M?diane 0..8** | **14,96** | **13,67** |
+
+Sur les 9 prompts communs, l'APK officielle 0.5.16.1 est **+9,4 %** au-dessus du fork
+R00 (m?diane 14,96 vs 13,67 ; +1,29 tok/s). Le fork perd donc du terrain face ? la base
+officielle r?cente : le rattrapage 0.5.16.1 et l'audit des r?gressions fork sont
+prioritaires sur l'augmentation de la fen?tre. Limites : prompt 9 officiel manquant,
+configuration effective de l'APK officielle non logu?e ici, pas encore d'oracle num?rique.
+
+R?sultats : `I:\temps\hx76_matrix.json`, `I:\temps\hx77_official.json`.
+Appareil remis sur l'APK officielle, `runtime.json` d?faut restaur?, `debug_env.properties`
+absent, moteur arr?t?, forwards retir?s.
+
