@@ -83,7 +83,10 @@ export class Agent {
   _releaseSession(sessionId, ac) {
     if (ac && this._aborts.get(sessionId) === ac) this._aborts.delete(sessionId);
     this._active.delete(sessionId);
+    this._deleted.delete(sessionId);
   }
+
+  isSessionActive(id) { return this._active.has(id); }
 
   _combinedSignal(ac, external) {
     if (!external) return ac.signal;
@@ -98,12 +101,18 @@ export class Agent {
     this.store.write('sessions', all);
   }
 
-  save(session) {
+  save(session, { create = false } = {}) {
     if (!session || this._deleted.has(session.id)) return false;
-    session.updatedAt = Date.now();
     const all = this.sessions();
-    all[session.id] = session;
+    const previous = all[session.id];
+    // No implicit insertion or resurrection; reject stale snapshots.
+    if (create ? Boolean(previous) : !previous) return false;
+    const revision = session._revision ?? 0;
+    if (previous && (previous._revision ?? 0) !== revision) return false;
+    const updated = { ...session, updatedAt: Date.now(), _revision: revision + 1 };
+    all[session.id] = updated;
     this.saveSessions(all);
+    Object.assign(session, updated);
     return true;
   }
 
@@ -163,7 +172,7 @@ export class Agent {
       pending: null,
     };
     this._deleted.delete(session.id);
-    this.save(session);
+    if (!this.save(session, { create: true })) throw new Error("Collision identifiant session");
     return session;
   }
 
@@ -172,7 +181,7 @@ export class Agent {
     const existed = Boolean(all[id]);
     if (!existed && !this._active.has(id)) return false;
     // Toute ecriture ulterieure du tour en cours est ignoree (session supprimee) et le travail est annule.
-    this._deleted.add(id);
+    if (this._active.has(id)) this._deleted.add(id);
     const ac = this._aborts.get(id);
     if (ac) { try { ac.abort(); } catch { /* ignore */ } }
     if (existed) {
@@ -182,16 +191,17 @@ export class Agent {
     return existed;
   }
 
-  setModel(sessionId, provider) {
+  setModel(sessionId, provider, { internal = false } = {}) {
+    if (!internal && this.isSessionActive(sessionId)) return false;
     const session = this.getSession(sessionId);
     const providers = loadProviders(this.store);
     if (!session || !providers[provider]) return false;
     session.provider = provider;
-    this.save(session);
-    return true;
+    return this.save(session);
   }
 
   setAgent(sessionId, agentId) {
+    if (this.isSessionActive(sessionId)) return false;
     const session = this.getSession(sessionId);
     const ag = getAgent(this.store, agentId);
     if (!session || !ag) return false;
@@ -199,12 +209,12 @@ export class Agent {
     if (ag.provider && loadProviders(this.store)[ag.provider]) session.provider = ag.provider;
     if (MODES.includes(ag.mode)) session.mode = ag.mode;
     session.activeSkillIds = Array.isArray(ag.skills) ? [...ag.skills] : [];
-    this.save(session);
-    return true;
+    return this.save(session);
   }
 
   /** Active des competences (skills) pour cette session ; renvoie les avertissements connecteurs. */
   setSkills(sessionId, ids) {
+    if (this.isSessionActive(sessionId)) return null;
     const session = this.getSession(sessionId);
     if (!session) return null;
     const all = listSkills(this.store);
@@ -220,7 +230,7 @@ export class Agent {
     }
     const policy = sessionPolicy(skills, getAgent(this.store, session.agentId));
     if (policy.mode && MODES.includes(policy.mode)) session.mode = policy.mode;
-    this.save(session);
+    if (!this.save(session)) return null;
     return { activeSkillIds: active, warnings };
   }
 
@@ -349,12 +359,13 @@ export class Agent {
     let msgs = all.slice();
     let total = msgs.reduce((n, m) => n + sizeOf(m), 0);
     const budget = 24000;
-    while (total > budget && msgs.length > 6) {
+    while (total > budget && msgs.length > 1) {
       const cut = msgs.findIndex((m, i) => i > 0 && m.role === 'user');
       if (cut <= 0) break;
       total -= msgs.slice(0, cut).reduce((n, m) => n + sizeOf(m), 0);
       msgs = msgs.slice(cut);
     }
+    if (total > budget) throw new Error("Dernier tour au-delà du budget de contexte (24000 caractères)");
     return msgs;
   }
 
@@ -366,11 +377,15 @@ export class Agent {
     if (!ac) return session.id;
     const signal = this._combinedSignal(ac, opts.signal);
     try {
-      if (opts.provider) this.setModel(session.id, opts.provider);
+      if (opts.provider) this.setModel(session.id, opts.provider, { internal: true });
       session = this.getSession(session.id);
       if (!session) return sessionId || '';
 
       const clean = String(text ?? '').trim();
+      if (clean.length > 24000 || (typeof opts.image === 'string' && opts.image.length > 2_000_000)) {
+        emit({ type: 'error', message: 'Message ou image au-delà du budget de contexte.' });
+        return session.id;
+      }
       if (!clean) {
         emit({ type: 'error', message: 'Message vide.' });
         return session.id;
@@ -921,7 +936,7 @@ export class Agent {
       // Lectures independantes consecutives : executees en parallele (ordre des resultats conserve).
       if (isReadCall(calls[i])) {
         let j = i;
-        while (j < calls.length && isReadCall(calls[j])) j++;
+        while (j < calls.length && j - i < 4 && isReadCall(calls[j])) j++;
         const batch = calls.slice(i, j);
         if (batch.length > 1) {
           for (const c of batch) emit({ type: 'tool_start', id: c.id, toolId: c.toolId, args: c.args });
@@ -1144,12 +1159,25 @@ export class Agent {
       const effectiveProvider = platformState?.ok && platformState.policy?.maxTokens
         ? { ...provider, maxTokens: Math.min(Number(provider.maxTokens) || 768, platformState.policy.maxTokens) }
         : provider;
-      const messages = this.buildMessages(session);
+      let messages;
+      try { messages = this.buildMessages(session); } catch (e) {
+        this.blockTask(session, "contexte hors budget");
+        emit({ type: "error", message: String(e.message || e) });
+        return;
+      }
       if (truncationNote) messages.push({ role: 'system', content: truncationNote });
       if (invalidArgsNote) messages.push({ role: 'system', content: invalidArgsNote });
       if (ndguardNote) messages.push({ role: 'system', content: ndguardNote });
       if (actionNote) messages.push({ role: 'system', content: actionNote });
       if (replanNote) messages.push({ role: 'system', content: replanNote });
+      const remaining = taskNow.deadline ? taskNow.deadline - Date.now() : DEFAULT_DEADLINE_MS;
+      if (remaining <= 0) {
+        this.blockTask(session, 'echeance depassee');
+        emit({ type: 'error', message: 'Echeance de tâche dépassée.' });
+        return;
+      }
+      const deadlineSignal = AbortSignal.timeout(Math.min(remaining, 2147483647));
+      const modelSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
       let streamed = '';
       let result;
       const modelStarted = Date.now();
@@ -1160,10 +1188,11 @@ export class Agent {
           messages,
           tools,
           (delta) => {
+            if (modelSignal.aborted) return;
             streamed += delta;
             emit({ type: 'text', text: delta });
           },
-          { signal },
+          { signal: modelSignal },
         );
         this.addTrace(session, {
           type: 'model_end', step, durationMs: Date.now() - modelStarted,
@@ -1173,6 +1202,11 @@ export class Agent {
       } catch (e) {
         if (this._deleted.has(session.id)) return;
         this.addTrace(session, { type: 'model_error', step, durationMs: Date.now() - modelStarted, error: String(e?.message || e).slice(0, 200) });
+        if (deadlineSignal.aborted) {
+          this.blockTask(session, "echeance depassee");
+          emit({ type: "error", message: "Echeance de tâche dépassée." });
+          return;
+        }
         if (e?.name === 'AbortError' || signal?.aborted) {
           emit({ type: 'error', message: 'Generation arretee.' });
           this.blockTask(session, 'arret demande');
@@ -1192,6 +1226,11 @@ export class Agent {
       if (signal?.aborted) {
         emit({ type: 'error', message: 'Generation arretee.' });
         this.blockTask(session, 'arret demande');
+        return;
+      }
+      if (deadlineSignal.aborted || (taskNow.deadline && Date.now() >= taskNow.deadline)) {
+        this.blockTask(session, 'echeance depassee');
+        emit({ type: 'error', message: 'Echeance de tâche dépassée.' });
         return;
       }
       transientRetries = 0;
