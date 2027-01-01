@@ -2062,6 +2062,31 @@ function initAgentsUI() {
 }
 
 function init() {
+  const local = $('#local-dialog');
+  const output = $('#local-output');
+  const form = $('#local-form');
+  $('#local-open').onclick = () => local.showModal();
+  $('#local-close').onclick = () => local.close();
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    if (form.dataset.busy) return;
+    const engine = ev.submitter?.value === 'qwen4' ? 'qwen4' : 'auto';
+    const text = $('#local-input').value.trim();
+    if (!text) return;
+    form.dataset.busy = '1';
+    const controls = form.querySelectorAll('button[type=submit],textarea');
+    controls.forEach(el => { el.disabled = true; });
+    output.textContent = engine === 'auto' ? 'Traitement local…' : 'Démarrage ou utilisation de Qwen4…';
+    try {
+      const r = await api('/api/assistant/local', { method: 'POST', body: JSON.stringify({ text, engine }) });
+      output.textContent = r.source + '\n' + r.answer;
+    } catch (err) {
+      output.textContent = err.message;
+    } finally {
+      controls.forEach(el => { el.disabled = false; });
+      delete form.dataset.busy;
+    }
+  };
   document.querySelectorAll('.tab').forEach((t) => {
     t.onclick = () => { switchView(t.dataset.view); closeDrawer(); };
   });

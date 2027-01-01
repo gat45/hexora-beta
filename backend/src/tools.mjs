@@ -1275,7 +1275,7 @@ export class ToolRegistry {
     });
     this.register({
       id: 'platform_tick',
-      description: 'Self-care plateforme borne : echantillonne DeviceModel et redemarre Qwen4 si le pont repond mais que le moteur est arrete.',
+      description: 'Self-care plateforme borne : echantillonne DeviceModel sans demarrer Qwen4.',
       kind: 'oem',
       actionClass: 'act_reversible',
       confirm: false,

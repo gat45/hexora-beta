@@ -56,7 +56,6 @@ import java.net.SocketTimeoutException
  */
 class BridgeService : Service() {
     // F1 : cycle de vie IPC hors du fil principal, et arret explicite sans nouvelle liaison.
-    private val lifecycleIO = Executors.newSingleThreadExecutor()
     private val closing = java.util.concurrent.atomic.AtomicBoolean(false)
     private val listener = BridgeIO.Listener()
     @Volatile private var running = false
@@ -161,16 +160,7 @@ class BridgeService : Service() {
                 }
             }
         }, "hexora-backend-supervisor").start()
-        // F1 : ne jamais attendre la liaison IPC sur le fil principal (onCreate).
-        lifecycleIO.execute {
-            if (closing.get()) return@execute
-            try {
-                val r = QwenProcessClient.ensureStarted(applicationContext)
-                if (r.startsWith("erreur")) Log.e(TAG, "IPC initial indisponible: $r")
-            } catch (t: Throwable) {
-                Log.e(TAG, "qwen engine: ${t.message}")
-            }
-        }
+        // La liaison IPC et la télémétrie doivent rester possibles sans charger les poids.
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -180,7 +170,6 @@ class BridgeService : Service() {
     override fun onDestroy() {
         running = false
         closing.set(true)
-        try { lifecycleIO.shutdownNow() } catch (_: Throwable) {}
         // Ne pas attendre ici : onDestroy est sur le thread principal (risque d'ANR).
         QwenProcessClient.requestStop()
         // A12 : aucune lecture /proc ni kill bloquant sur le thread principal.
