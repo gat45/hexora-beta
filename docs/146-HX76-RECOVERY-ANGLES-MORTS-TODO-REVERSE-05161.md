@@ -118,3 +118,50 @@ r?centes. Le reverse 0.5.15 ne couvre donc pas 0.5.16.1 : le reverse 0.5.16.1 es
 - [ ] HX66 reste hors ligne (A1/B2) ; ne pas porter B07/B08 dans le moteur sans d?lai UFS
   r?el ni gain mesur?.
 - [ ] Nettoyer/mettre ? jour tests et docs ; garder un seul compteur de copies.
+
+## 4. HX77-CLEAN-NATIVE ? TODO ajout?e
+
+Matrice native HX76 (m?mes 10 prompts, 128 jetons, graine 42, temp?rature 0, profiler OFF,
+APK fork HX65, runtime.json temporaire, `I:\temps\hx76_matrix.json`) :
+
+| Test | Cache | Prefetch | Lookahead | Statut |
+|---|---:|---:|---|---|
+| R00 | 76 | 8 | ON | r?f?rence d?faut |
+| R01 | 76 | 0 | OFF | ? mesurer |
+| R02 | 84 | 0 | OFF | ? mesurer |
+| R03 | 88 | 8 | ON | ? mesurer |
+| R04 | 96 | 8 | ON | ? mesurer (surveiller RAM) |
+| R05 | 105 | 8 | ON | ? mesurer (surveiller RAM) |
+| R06 | 132 | 8 | ON | probable d?passement 10 Go |
+| R07 | 132 | 0 | OFF | mesur? 13,19 (?5,58 % vs 13,97) |
+| R08 | 76 | 8 | OFF | non r?glable par runtime.json (env r??crit par l'app) |
+| R09 | 76 | 4 | ON | ? mesurer |
+| R10 | 76 | 16 | ON | ? mesurer |
+| R11 | 76 | 32 | ON | invalide (prefetch max 16 dans moe_runtime.cpp) |
+
+? relever pour chaque test : g?om?trie physique r?ellement appliqu?e (slots/layer,
+chunks), MemAvailable/DMA-BUF, octets lus/token, attente expos?e, recouvrement,
+acceptation/largeur DFlash2, identit? des tokens.
+
+### HX77-CLEAN-NATIVE ? audit et nettoyage C++ (aucun nouveau simulateur Python)
+
+- [ ] Auditer `src/llama-moe-slot-*.cpp`, `src/models/qwen4exp.cpp`,
+  `ggml/src/ggml-hexagon/htp-*` : chemins morts, doublons, allocations inutiles,
+  copies m?moire, synchronisations redondantes, reconstructions de graphe, mappings
+  FastRPC r?p?t?s, param?tres contradictoires, flags obsol?tes, optimisations qui
+  s'annulent.
+- [ ] Unifier la configuration effective (runtime.json, propri?t?s `debug.mobiinfer.*`,
+  env `LLAMA_MOE_*`/`HEXORA_*`) et v?rifier la g?om?trie au d?marrage.
+- [ ] Corriger le double comptage `copy_bytes` (source : deux `fetch_add` aux chemins
+  slice/chunk-steal) et v?rifier `copy_bytes == bytes` sur une capture `LLAMA_Q4_IO_TIMING=1`.
+- [ ] Isoler les chemins GPU d?ficitaires et l'instrumentation lourde (d?sactiver par d?faut).
+- [ ] Appliquer chaque optimisation s?par?ment, compiler l'APK, mesurer sur CPH2747 avec
+  les m?mes 10 prompts ; comparer tok/s valid?s, ms/token, RAM physique, lectures UFS,
+  attente expos?e, acceptation et pr?cision ; ne conserver que les gains reproductibles.
+- [ ] Oracle num?rique 40 couches s?par? des benchmarks ; Blood v2 ; campagne 10?6.
+- [ ] Reverse 0.5.16.1 ? poursuivre : defaults/call-sites `LLAMA_SPEC_DEPTH_*`,
+  `LLAMA_SPEC_PRUNE_*`, DFlashSpine/DSpark, `MOBI_HYPEROS_DMABUF_CAP`.
+
+Objectif : 18 tok/s durables sur les 10 prompts, puis 24, 30 et 40 tok/s ; RAM nominale
+7?8 Go, plafond 10 Go, aucune perte de pr?cision, sauvegardes intouchables.
+
