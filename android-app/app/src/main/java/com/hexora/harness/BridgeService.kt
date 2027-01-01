@@ -1477,7 +1477,19 @@ class BridgeService : Service() {
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
                     override fun onError(error: Int) {
-                        if (result.get().isBlank()) result.set("Erreur reconnaissance vocale (code $error)")
+                        if (result.get().isBlank()) {
+                            result.set(when (error) {
+                                SpeechRecognizer.ERROR_NO_MATCH,
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                                    "Aucune parole reconnue (réessaie et parle plus près du micro)"
+                                SpeechRecognizer.ERROR_AUDIO -> "Micro indisponible : erreur audio"
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Reconnaissance vocale occupée, réessaie"
+                                SpeechRecognizer.ERROR_NETWORK,
+                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Reconnaissance vocale : erreur réseau"
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Permission micro refusée"
+                                else -> "Erreur reconnaissance vocale (code $error)"
+                            })
+                        }
                         latch.countDown()
                     }
                     override fun onResults(results: Bundle?) {

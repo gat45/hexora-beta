@@ -1891,7 +1891,8 @@ async function toggleMic() {
   btn?.setAttribute('aria-pressed', 'true');
   try {
     // STT natif Android via le pont (SpeechRecognizer), fonctionne dans la WebView.
-    const res = await api('/api/oem/listen', { method: 'POST', body: JSON.stringify({ language: 'fr-FR', timeout_ms: 6000 }) });
+    // 12 s : laisse le temps de commencer à parler (l'ancien délai de 6 s coupait trop tôt).
+    const res = await api('/api/oem/listen', { method: 'POST', body: JSON.stringify({ language: 'fr-FR', timeout_ms: 12000 }) });
     if (res && res.ok && res.text) {
       const base = (input?.value || '').trim();
       if (input) {
@@ -1901,6 +1902,8 @@ async function toggleMic() {
       }
     } else if (res && res.text && /Aucune parole/i.test(res.text)) {
       if (input) input.placeholder = 'Aucune parole reconnue — réessaie et parle plus près du micro.';
+      const btnEl = $('#mic-btn');
+      if (btnEl) btnEl.title = res.text;
     } else {
       alert((res && (res.error || res.text)) || 'Aucune parole reconnue');
     }
