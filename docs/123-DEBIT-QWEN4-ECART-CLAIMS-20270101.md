@@ -1,6 +1,13 @@
 # 123 — Débit Qwen4 : écart avec les claims MobiInfer, reverse et mesures CPH2747
 
 Date : 2027-01-01. Statut : **investigation terminée, mesures réelles sur CPH2747**.
+> **Rectificatif (doc 124)** : les champs `hit=91,4 %` / `hit=99,4 %` de la ligne
+> io-adaptive sont un EMA interne, pas le hit rate réel du cache. Les compteurs `[moe-ssd]`
+> par étape montrent 3767 misses (6 359 Mio) à W=76 contre 3517 misses (5 936 Mio) à W=152,
+> soit seulement −6,6 %, et une attente `wait_b` exposée de 3 432 ms (40,6 % du temps
+> prédit). La conclusion « l'I/O n'est pas le goulot » ci-dessous est donc corrigée par
+> `docs/124-HX64-PROFIL-VERIFICATION-HTP-20270101.md` : la fenêtre n'a pas réduit les
+> misses de longue traîne, mais l'attente I/O exposée reste le premier poste de temps.
 Aucun changement de quantification, de modèle ni de librairie n'est nécessaire pour retrouver
 la référence actuelle : les libs embarquées sont **identiques octet pour octet à l'APK officielle
 v0.5.16.1**. L'écart 38,6 / 76,7 tok/s affiché dans les README est un **choix de charge

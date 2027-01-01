@@ -876,8 +876,9 @@ object QwenEngineHost {
         // (API 8080, 128 jetons prose, budget 10000 Mo, libs officielles 0.5.16.1) :
         // n_max=3 + p_min=0.70 (W=76) = 17,98 tok/s médiane (14,87/18,04/17,98)
         // contre 16,52 pour les défauts adaptatifs (n_base=5/n_max_cap=6, p_min 0.30/0.25, W=84)
-        // (14,30/16,61/16,52). Fenêtre élargie W=152 (hit 99,4 %) : 17,64 tok/s, pas de gain :
-        // le débit est lié au verify HTP et à l'acceptation, pas à l'UFS. Voir docs/123.
+        // (14,30/16,61/16,52). Fenêtre élargie W=152 : 17,64 tok/s, pas de gain ; les compteurs
+        // [moe-ssd] réels montrent 3767 -> 3517 misses seulement (-6,6 %), et 40,6 % du temps
+        // en wait_b I/O exposé. Voir docs/123 (rectifié) et docs/124.
         // Ne touche jamais à cache_slots ni à un runtime.json existant.
         try {
             val runtimeCfg = File(File(root, "models"), "runtime.json")
