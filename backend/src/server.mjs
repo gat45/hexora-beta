@@ -296,6 +296,10 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
         const gpuLabel = tel?.gpu?.label;
         const q = engines.find((e) => e.key === 'qwen4');
         if (q && gpuLabel) q.detail = `${q.detail} — Configuration GPU (activité non vérifiée) : ${gpuLabel}`;
+        if (q && Number.isFinite(tel?.context_size)) {
+          q.contextSize = tel.context_size;
+          if (tel.context_size !== tel.context_size_default) q.detail += ` — contexte ${tel.context_size}`;
+        }
         if (q && Array.isArray(tel?.debug_env_warnings) && tel.debug_env_warnings.length) {
           q.detail += ` — ${tel.debug_env_warnings[0]}`;
         }

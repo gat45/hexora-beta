@@ -28,7 +28,9 @@ object QwenEngineHost {
     private const val TAG = "HexoraQwen"
     private const val MODEL_DIR = "models/qwen4-35b-a3b-q40"
     private const val MEMORY_BUDGET_MB = 10000
-    private const val CONTEXT_SIZE = 16384
+    private const val DEFAULT_CONTEXT_SIZE = 16384
+    private const val MIN_CONTEXT_SIZE = 2048
+    private const val CONTEXT_STEP = 256
     private const val LOCAL_API_PORT = 8080
     private const val EXPECTED_LAYERS = 40
     private const val EXPECTED_LAYER_BYTES = 452_984_832L
@@ -74,6 +76,7 @@ object QwenEngineHost {
     // Diagnostic P0 : configurations GPU ambigues et proprietes debug.mobiinfer.* stale.
     @Volatile private var debugEnvWarnings: List<String> = emptyList()
     @Volatile private var staleDebugProps: List<String> = emptyList()
+    @Volatile private var effectiveContextSize: Int = DEFAULT_CONTEXT_SIZE
 
     /** Cle API locale Qwen (par processus, partagee avec le backend via fichier prive). */
     fun currentLocalApiKey(): String = localApiKey
@@ -640,6 +643,8 @@ object QwenEngineHost {
             o.put("engine_loaded", e != null && !stopping)
             o.put("vision_loaded", synchronized(lock) { !stopping && visionLoadedGeneration == gen && gen >= 0 })
             o.put("generation", gen)
+            o.put("context_size", effectiveContextSize)
+            o.put("context_size_default", DEFAULT_CONTEXT_SIZE)
             o.put("debug_env_warnings", JSONArray(debugEnvWarnings))
             o.put("stale_debug_props", JSONArray(staleDebugProps))
             o.put("gpu", gpuStatusJson())
@@ -859,6 +864,15 @@ object QwenEngineHost {
         }
     }
 
+    /** Taille de contexte effective : HEXORA_CONTEXT_SIZE (debug_env.properties), bornee 2048..16384, multiple de 256. */
+    private fun resolveContextSize(): Int {
+        val raw = System.getenv("HEXORA_CONTEXT_SIZE")?.trim().orEmpty()
+        val requested = raw.toIntOrNull() ?: return DEFAULT_CONTEXT_SIZE
+        val clamped = requested.coerceIn(MIN_CONTEXT_SIZE, DEFAULT_CONTEXT_SIZE)
+        val aligned = clamped - (clamped % CONTEXT_STEP)
+        return if (aligned >= MIN_CONTEXT_SIZE) aligned else DEFAULT_CONTEXT_SIZE
+    }
+
     private fun load(context: Context, gen: Int) {
         synchronized(lock) {
             if (poisoned) {
@@ -968,8 +982,11 @@ object QwenEngineHost {
                 Log.e(TAG, "Os.setenv configuration draft: ${t.javaClass.simpleName}: ${t.message}")
                 detail = "avertissement config env: ${t.message}"
             }
+            val contextSize = resolveContextSize()
+            effectiveContextSize = contextSize
+            Log.i(TAG, "contexte effectif=$contextSize (defaut=$DEFAULT_CONTEXT_SIZE)")
             val t0 = System.currentTimeMillis()
-            val rc = eng.load(model.absolutePath, experts.absolutePath, MEMORY_BUDGET_MB, CONTEXT_SIZE)
+            val rc = eng.load(model.absolutePath, experts.absolutePath, MEMORY_BUDGET_MB, contextSize)
             if (rc != 0) {
                 state = "échec load rc=$rc: ${runCatching { eng.lastErrorNative() }.getOrDefault("")}"
                 Log.e(TAG, state)
