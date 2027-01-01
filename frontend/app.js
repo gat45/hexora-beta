@@ -102,6 +102,14 @@ function mdToHtml(src) {
   return html.replace(/\u0000(\d+)\u0000/g, (_m, i) => blocks[Number(i)]);
 }
 
+function deadlineSignal(controller, ms) {
+  // WebView versions without AbortSignal.any/timeout retain the explicit abort.
+  if (typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function') {
+    return AbortSignal.any([controller.signal, AbortSignal.timeout(ms)]);
+  }
+  return controller.signal;
+}
+
 async function api(path, opts = {}) {
   const res = await fetch(path, {
     ...opts,
@@ -137,10 +145,12 @@ async function streamPost(path, body, onEvent, signal) {
   const dec = new TextDecoder();
   let buf = '';
   let sawDone = false;
+  try {
   outer: for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
     buf += dec.decode(value, { stream: true });
+    if (buf.length > 2_000_000) throw new Error('Flux SSE : trame trop volumineuse');
     let idx;
     while ((idx = buf.indexOf('\n\n')) >= 0) {
       const frame = buf.slice(0, idx);
@@ -150,16 +160,38 @@ async function streamPost(path, body, onEvent, signal) {
         const payload = line.slice(5).trim();
         if (!payload) continue;
         if (payload === '[DONE]') { sawDone = true; break outer; }
-        try { onEvent(JSON.parse(payload)); } catch {}
+        let event;
+        try { event = JSON.parse(payload); } catch { throw new Error('Flux SSE : JSON invalide'); }
+        if (!event || typeof event.type !== 'string') throw new Error('Flux SSE : événement invalide');
+        onEvent(event);
       }
     }
   }
   if (!sawDone) throw new Error('Flux SSE interrompu : marqueur [DONE] absent.');
+  } finally {
+    try { await reader.cancel(); } catch { /* socket déjà fermée */ }
+    reader.releaseLock();
+  }
 }
 
 // ---------- rendu chat ----------
 const messagesEl = $('#messages');
 let live = null; // {turn, textEl, bubbleEl, toolsEl, text, cards:Map}
+let liveFrame = null;
+function flushLiveText() {
+  if (liveFrame !== null) cancelAnimationFrame(liveFrame);
+  liveFrame = null;
+  if (!live || !live.textDirty) return;
+  live.textDirty = false;
+  live.textEl.innerHTML = mdToHtml(live.text);
+  scrollBottom();
+}
+function scheduleLiveText() {
+  if (liveFrame !== null) return;
+  liveFrame = requestAnimationFrame(() => { liveFrame = null; flushLiveText(); });
+}
+let sessionEpoch = 0;
+let refreshEpoch = 0;
 
 function scrollBottom() {
   messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -363,8 +395,8 @@ function handleEvent(e) {
     const l = ensureLive();
     l.text += e.text;
     l.bubbleEl.style.display = '';
-    l.textEl.innerHTML = mdToHtml(l.text);
-    scrollBottom();
+    l.textDirty = true;
+    scheduleLiveText();
     return;
   }
   if (e.type === 'tool_start') {
@@ -390,6 +422,7 @@ function handleEvent(e) {
     return;
   }
   if (e.type === 'done') {
+    flushLiveText();
     if (state.pending) { state.pending = null; renderConfirm(); }
     if (live && live.bubbleEl) {
       const old = live.bubbleEl.querySelector('.msg-metrics');
@@ -403,6 +436,7 @@ function handleEvent(e) {
     return;
   }
   if (e.type === 'error') {
+    flushLiveText();
     live = null;
     state.streamError = e.message || 'Erreur inconnue';
     addError(e.message || 'Erreur inconnue');
@@ -486,9 +520,12 @@ function stopStream() {
 }
 
 async function refreshSession() {
-  if (!state.sessionId) return false;
+  const id = state.sessionId;
+  if (!id) return false;
+  const epoch = sessionEpoch, request = ++refreshEpoch;
   try {
-    const s = await api(`/api/sessions/${state.sessionId}`);
+    const s = await api(`/api/sessions/${id}`);
+    if (state.sessionId !== id || s.id !== id || epoch !== sessionEpoch || request !== refreshEpoch) return false;
     state.session = s;
     state.activeSkillIds = Array.isArray(s.activeSkillIds) ? s.activeSkillIds : [];
     renderActiveSkills();
@@ -514,6 +551,7 @@ async function runStream(path, body) {
   } finally {
     state.abort = null;
     state.streaming = false;
+    flushLiveText();
     live = null;
     updateComposer();
     if (aborted) addError('Génération arrêtée.');
@@ -581,6 +619,7 @@ function startEdit(el, index, oldText) {
 async function ensureSession() {
   if (state.sessionId) return state.sessionId;
   const created = await api('/api/sessions', { method: 'POST', body: JSON.stringify({ provider: state.provider, agentId: state.agentId }) });
+  sessionEpoch++;
   state.sessionId = created.id;
   state.session = created;
   state.activeSkillIds = Array.isArray(created.activeSkillIds) ? created.activeSkillIds : [];
@@ -711,6 +750,7 @@ function renderPlanCard(session) {
 }
 
 function renderSessionMessages(session) {
+  flushLiveText();
   messagesEl.innerHTML = '';
   live = null;
   state.pending = null;
@@ -802,7 +842,9 @@ async function loadSessions() {
 
 async function openSession(id) {
   if (state.streaming) return;
+  const epoch = ++sessionEpoch;
   const session = await api(`/api/sessions/${id}`);
+  if (epoch !== sessionEpoch || state.streaming || session.id !== id) return;
   state.sessionId = session.id;
   state.session = session;
   state.activeSkillIds = Array.isArray(session.activeSkillIds) ? session.activeSkillIds : [];
@@ -820,6 +862,7 @@ async function openSession(id) {
 
 function newChat() {
   if (state.streaming) return;
+  sessionEpoch++;
   state.sessionId = null;
   state.session = null;
   state.pending = null;
@@ -1547,6 +1590,8 @@ async function loadEngines() {
 // ---------- Modèles MobiInfer : catalogue + téléchargement ----------
 const modelState = { root: '', freeBytes: null, models: [], job: null };
 let modelPollTimer = null;
+let modelPollEpoch = 0;
+let modelRequest = null;
 
 function fmtBytes(n) {
   if (n == null || Number.isNaN(Number(n))) return '—';
@@ -1567,36 +1612,53 @@ function jobIsActive(job) {
   return Boolean(job && ['preparing', 'downloading', 'verifying'].includes(job.status));
 }
 function stopModelPolling() {
-  if (modelPollTimer) { clearInterval(modelPollTimer); modelPollTimer = null; }
+  if (modelPollTimer !== null) { clearInterval(modelPollTimer); modelPollTimer = null; }
+  modelPollEpoch++;
+  modelRequest?.abort();
+  modelRequest = null;
 }
 function applyModelPolling() {
-  if (jobIsActive(modelState.job)) {
-    if (!modelPollTimer) modelPollTimer = setInterval(() => { refreshModelJob(); }, 1500);
-  } else {
+  if (state.view === 'engines' && jobIsActive(modelState.job)) {
+    if (modelPollTimer === null) modelPollTimer = setInterval(() => { refreshModelJob(); }, 1500);
+  } else if (modelPollTimer !== null) {
     stopModelPolling();
   }
 }
 async function loadModelsView() {
-  const data = await api('/api/models/catalog');
-  modelState.root = data.root || '';
-  modelState.freeBytes = data.freeBytes;
-  modelState.models = data.models || [];
-  modelState.job = data.job || null;
-  applyModelState();
-  applyModelPolling();
+  if (state.view !== 'engines' || modelRequest) return;
+  const epoch = modelPollEpoch;
+  const ac = new AbortController();
+  modelRequest = ac;
+  try {
+    const data = await api('/api/models/catalog', { signal: deadlineSignal(ac, 15000) });
+    if (epoch !== modelPollEpoch || state.view !== 'engines') return;
+    modelState.root = data.root || '';
+    modelState.freeBytes = data.freeBytes;
+    modelState.models = data.models || [];
+    modelState.job = data.job || null;
+    applyModelState();
+    applyModelPolling();
+  } catch (e) {
+    if (!ac.signal.aborted) throw e;
+  } finally { if (modelRequest === ac) modelRequest = null; }
 }
 async function refreshModelJob() {
+  if (state.view !== 'engines' || document.hidden || modelRequest) return;
+  const epoch = modelPollEpoch;
+  const ac = new AbortController();
+  modelRequest = ac;
+  let reload = false;
   try {
-    const { job } = await api('/api/models/download');
+    const { job } = await api('/api/models/download', { signal: deadlineSignal(ac, 15000) });
+    if (epoch !== modelPollEpoch || state.view !== 'engines') return;
     const wasActive = jobIsActive(modelState.job);
     modelState.job = job || null;
-    if (modelState.job && modelState.job.status === 'completed' && wasActive) {
-      await loadModelsView();
-      return;
-    }
+    reload = Boolean(modelState.job?.status === 'completed' && wasActive);
     applyModelState();
     applyModelPolling();
   } catch { /* prochain tick */ }
+  finally { if (modelRequest === ac) modelRequest = null; }
+  if (reload && state.view === 'engines') await loadModelsView().catch(() => {});
 }
 function applyModelState() {
   const info = $('#models-storage-info');
