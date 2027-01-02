@@ -1,0 +1,559 @@
+{
+  "schema": 1,
+  "revisions": {
+    "beta": {
+      "repo": "gat45/hexora-beta",
+      "sha": "016ceacb9caa5c40f1db4eef242099a17875357d",
+      "ref": "codex/hx78-lifecycle-hardening-20270102",
+      "entries": 628
+    }
+  },
+  "paths": [
+    [
+      {
+        "name": "Hexora · chat",
+        "kind": "group"
+      },
+      {
+        "name": "sendMessage → runStream",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 690,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L690",
+        "anchor": "await runStream(`/api/sessions/${id}/messages`, body);",
+        "matches": 1
+      },
+      {
+        "name": "runStream → streamPost",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 547,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L547",
+        "anchor": "await streamPost(path, body, handleEvent, ac.signal);",
+        "matches": 1
+      },
+      {
+        "name": "POST messages → runMessage",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "backend/src/server.mjs",
+        "line": 520,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/server.mjs#L520",
+        "anchor": "return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, image: body.image, mode: body.mode, deadlineMs: body.deadline_ms, signal }));",
+        "matches": 1
+      },
+      {
+        "name": "runMessage → loop",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 470,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L470",
+        "anchor": "await this.loop(session, emit, signal);",
+        "matches": 3
+      },
+      {
+        "name": "loop → completeImpl",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 1186,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L1186",
+        "anchor": "result = await this.completeImpl(",
+        "matches": 1
+      },
+      {
+        "name": "complete · HTTP provider",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "backend/src/providers.mjs",
+        "line": 425,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/providers.mjs#L425",
+        "anchor": "let res = await callFetch(fetchImpl, endpointOf(provider), {",
+        "matches": 4
+      }
+    ],
+    [
+      {
+        "name": "Hexora · chat",
+        "kind": "group"
+      },
+      {
+        "name": "sendMessage → runStream",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 690,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L690",
+        "anchor": "await runStream(`/api/sessions/${id}/messages`, body);",
+        "matches": 1
+      },
+      {
+        "name": "runStream → streamPost",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 547,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L547",
+        "anchor": "await streamPost(path, body, handleEvent, ac.signal);",
+        "matches": 1
+      },
+      {
+        "name": "POST messages → runMessage",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "backend/src/server.mjs",
+        "line": 520,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/server.mjs#L520",
+        "anchor": "return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, image: body.image, mode: body.mode, deadlineMs: body.deadline_ms, signal }));",
+        "matches": 1
+      },
+      {
+        "name": "runMessage → loop",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 470,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L470",
+        "anchor": "await this.loop(session, emit, signal);",
+        "matches": 3
+      },
+      {
+        "name": "buildMessages",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 1163,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L1163",
+        "anchor": "try { messages = this.buildMessages(session); } catch (e) {",
+        "matches": 1
+      },
+      {
+        "name": "trimContext",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 333,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L333",
+        "anchor": "const recent = this.trimContext(expanded);",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Hexora · outils",
+        "kind": "group"
+      },
+      {
+        "name": "POST messages → runMessage",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "backend/src/server.mjs",
+        "line": 520,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/server.mjs#L520",
+        "anchor": "return sseRun((emit, signal) => agent.runMessage(msgMatch[1], body.text, emit, { provider: body.provider, image: body.image, mode: body.mode, deadlineMs: body.deadline_ms, signal }));",
+        "matches": 1
+      },
+      {
+        "name": "runMessage → loop",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 470,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L470",
+        "anchor": "await this.loop(session, emit, signal);",
+        "matches": 3
+      },
+      {
+        "name": "loop → processCalls",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 1380,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L1380",
+        "anchor": "const pc = await this.processCalls(session, calls, emit, effectiveProvider);",
+        "matches": 1
+      },
+      {
+        "name": "executeWithLedger",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 945,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L945",
+        "anchor": "try { return await this.executeWithLedger(session, c, provider); }",
+        "matches": 1
+      },
+      {
+        "name": "tools.execute",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 775,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L775",
+        "anchor": "result = await this.tools.execute(call.toolId, call.args, {",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Hexora · SSE / UI",
+        "kind": "group"
+      },
+      {
+        "name": "sseStart",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/server.mjs",
+        "line": 75,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/server.mjs#L75",
+        "anchor": "function sseStart(res) {",
+        "matches": 1
+      },
+      {
+        "name": "streamPost → handleEvent",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 166,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L166",
+        "anchor": "onEvent(event);",
+        "matches": 1
+      },
+      {
+        "name": "handleEvent",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 381,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L381",
+        "anchor": "function handleEvent(e) {",
+        "matches": 1
+      },
+      {
+        "name": "scheduleLiveText",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 399,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L399",
+        "anchor": "scheduleLiveText();",
+        "matches": 1
+      },
+      {
+        "name": "flushLiveText",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 191,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L191",
+        "anchor": "liveFrame = requestAnimationFrame(() => { liveFrame = null; flushLiveText(); });",
+        "matches": 5
+      }
+    ],
+    [
+      {
+        "name": "Hexora · sessions / RAM",
+        "kind": "group"
+      },
+      {
+        "name": "save / CAS",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/agent.mjs",
+        "line": 104,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/agent.mjs#L104",
+        "anchor": "save(session, { create = false } = {}) {",
+        "matches": 1
+      },
+      {
+        "name": "lecture JSON",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/store.mjs",
+        "line": 18,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/store.mjs#L18",
+        "anchor": "return JSON.parse(fs.readFileSync(this.file(name), 'utf8'));",
+        "matches": 2
+      },
+      {
+        "name": "écriture atomique",
+        "kind": "code",
+        "repo": "beta",
+        "path": "backend/src/store.mjs",
+        "line": 33,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/backend/src/store.mjs#L33",
+        "anchor": "fs.renameSync(tmp, target);",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Hexora · bulle",
+        "kind": "group"
+      },
+      {
+        "name": "sendCommand",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/OverlayService.kt",
+        "line": 411,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/OverlayService.kt#L411",
+        "anchor": "private fun sendCommand(text: String) {",
+        "matches": 1
+      },
+      {
+        "name": "HTTP / SSE",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/OverlayService.kt",
+        "line": 345,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/OverlayService.kt#L345",
+        "anchor": "val code = conn.responseCode",
+        "matches": 1
+      },
+      {
+        "name": "barrière de fin",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/OverlayService.kt",
+        "line": 455,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/OverlayService.kt#L455",
+        "anchor": "if (!complete) throw IOException(\"Flux interrompu avant [DONE]\")",
+        "matches": 1
+      },
+      {
+        "name": "rendu borné",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/OverlayService.kt",
+        "line": 388,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/OverlayService.kt#L388",
+        "anchor": "rv.text = (if (old.isBlank()) line else \"$old\\n\\n$line\").takeLast(32768)",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Hexora · voix",
+        "kind": "group"
+      },
+      {
+        "name": "toggleMic",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 2137,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L2137",
+        "anchor": "async function toggleMic() {",
+        "matches": 1
+      },
+      {
+        "name": "POST listen",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 2146,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L2146",
+        "anchor": "const res = await api('/api/oem/listen', { method: 'POST', body: JSON.stringify({ language: 'fr-FR', timeout_ms: 12000 }) });",
+        "matches": 1
+      },
+      {
+        "name": "route listen",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/BridgeService.kt",
+        "line": 547,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/BridgeService.kt#L547",
+        "anchor": "method == \"POST\" && path == \"/oem/listen\" -> text = oemListen(args.optLong(\"timeout_ms\", 12000), args.optString(\"language\", \"fr-FR\"))",
+        "matches": 1
+      },
+      {
+        "name": "recognizer.startListening",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/BridgeService.kt",
+        "line": 1507,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/BridgeService.kt#L1507",
+        "anchor": "sr.startListening(intent)",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Hexora · voix",
+        "kind": "group"
+      },
+      {
+        "name": "speakText",
+        "kind": "code",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 2109,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L2109",
+        "anchor": "function speakText(text) {",
+        "matches": 1
+      },
+      {
+        "name": "POST speak",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "frontend/app.js",
+        "line": 2119,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/frontend/app.js#L2119",
+        "anchor": "api('/api/oem/speak', { method: 'POST', body: JSON.stringify({ text: clean }) }).catch(() => {});",
+        "matches": 1
+      },
+      {
+        "name": "route speak",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/BridgeService.kt",
+        "line": 537,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/BridgeService.kt#L537",
+        "anchor": "method == \"POST\" && path == \"/oem/speak\" -> text = oemSpeak(requiredString(args, \"text\"))",
+        "matches": 1
+      },
+      {
+        "name": "TextToSpeech.speak",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/BridgeService.kt",
+        "line": 1232,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/BridgeService.kt#L1232",
+        "anchor": "if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS)",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Hexora · IPC / télémétrie",
+        "kind": "group"
+      },
+      {
+        "name": "route telemetry",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/BridgeService.kt",
+        "line": 518,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/BridgeService.kt#L518",
+        "anchor": "method == \"GET\" && path == \"/qwen/telemetry\" -> { type = \"application/json\"; text = QwenProcessClient.telemetry(applicationContext) }",
+        "matches": 1
+      },
+      {
+        "name": "Binder MSG_TELEMETRY",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/QwenProcessClient.kt",
+        "line": 244,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/QwenProcessClient.kt#L244",
+        "anchor": "fun telemetry(ctx: Context, timeoutMs: Long = 5000L): String =",
+        "matches": 1
+      },
+      {
+        "name": "handle telemetry",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/QwenProcessService.kt",
+        "line": 111,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/QwenProcessService.kt#L111",
+        "anchor": "QwenIpc.MSG_TELEMETRY -> reply = QwenEngineHost.telemetry()",
+        "matches": 1
+      },
+      {
+        "name": "executor + future",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt",
+        "line": 623,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt#L623",
+        "anchor": "val fut = executor.submit(java.util.concurrent.Callable<T> { block() })",
+        "matches": 1
+      },
+      {
+        "name": "nativeMoeStats",
+        "kind": "boundary",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt",
+        "line": 647,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt#L647",
+        "anchor": "o.put(\"moe_stats\", runCatching { e.nativeMoeStats() }.getOrNull() ?: JSONObject.NULL)",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Hexora · chargement",
+        "kind": "group"
+      },
+      {
+        "name": "load",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt",
+        "line": 862,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt#L862",
+        "anchor": "private fun load(context: Context, gen: Int) {",
+        "matches": 1
+      },
+      {
+        "name": "prepare",
+        "kind": "code",
+        "repo": "beta",
+        "path": "android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt",
+        "line": 1003,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/android-app/app/src/main/java/com/hexora/harness/QwenEngineHost.kt#L1003",
+        "anchor": "val prc = eng.prepare()",
+        "matches": 1
+      }
+    ],
+    [
+      {
+        "name": "Harnais · campagne",
+        "kind": "group"
+      },
+      {
+        "name": "run",
+        "kind": "code",
+        "repo": "beta",
+        "path": "tools/hx64_campaign.py",
+        "line": 499,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/tools/hx64_campaign.py#L499",
+        "anchor": "def run(args):",
+        "matches": 1
+      },
+      {
+        "name": "session",
+        "kind": "code",
+        "repo": "beta",
+        "path": "tools/hx64_campaign.py",
+        "line": 531,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/tools/hx64_campaign.py#L531",
+        "anchor": "result = session(urls,args,*step,reference)",
+        "matches": 1
+      },
+      {
+        "name": "validation startup",
+        "kind": "code",
+        "repo": "beta",
+        "path": "tools/hx64_campaign.py",
+        "line": 371,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/tools/hx64_campaign.py#L371",
+        "anchor": "config = startup(app(\"cat \"+MODELS+\"/runtime.log\")+\"\\n\"+logs(),k,p,expected_window(k,args.window))",
+        "matches": 1
+      },
+      {
+        "name": "parse profile",
+        "kind": "code",
+        "repo": "beta",
+        "path": "tools/hx64_campaign.py",
+        "line": 94,
+        "source": "https://github.com/gat45/hexora-beta/blob/016ceacb9caa5c40f1db4eef242099a17875357d/tools/hx64_campaign.py#L94",
+        "anchor": "def parse_profile_logcat(text, n_max=3):",
+        "matches": 3
+      }
+    ]
+  ]
+}
