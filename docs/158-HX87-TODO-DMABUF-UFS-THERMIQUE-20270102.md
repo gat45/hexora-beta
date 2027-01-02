@@ -32,8 +32,8 @@ prédiction/routage    inférence/vérif.   experts prêts, repacking
 ## 3. Priorités HX87
 
 ### P0 — fiabilité mémoire et attentes
-- [ ] **Corriger la propriété DMA-BUF (Mobiinfer-Fix #2)** : séparer `fd_source` (MobiInfer), `fd_import` (OpenCL propriétaire après import réussi, jamais fermé/utilisé par l'app), `fd_maintien` (cache, dupliqué). Ne fermer que les fds possédés ; jamais de double fermeture. Test de réutilisation de numéro de fd avec pilote simulé (`replay.log`).
-- [ ] Recopier le test de régression issu de l'issue #2 et vérifier les chemins HX45/HX47/HX59.
+- [x] **Corrigé HX87 — propriété DMA-BUF (Mobiinfer-Fix #2)** : `FdLease::transfer_to_owner()` après import réussi ; `fd_import` appartient à OpenCL et n'est plus fermé/utilisé par l'app ; `pin_fd` distinct pour le cache HX45 ; fermeture uniquement sur échec encore possédé ; `clReleaseMemObject` contrôlé. Test `test-hx86-dma-fd-opencl.cpp` PASS UBSan. Commit moteur `d576d141`.
+- [x] Test de régression issue #2 intégré (`test-hx86-dma-fd-opencl.cpp`) ; chemins HX45/HX47/HX59 compilent avec `libllama.so`/`libmobiinfer.so`.
 - [ ] **100 cycles GPU/DMA-BUF** : chargement/déchargement, allocations, aucun fd étranger fermé, aucune fuite, aucun blocage.
 - [x] Simpleperf OPPOLL 1 vs 2 : `flush_pending` 28,76→22,16 %, `dspqueue_read_noblock` 16,26→9,98 %, `synchronize_checked` 9,02→8,51 % (source : docs/157).
 - [ ] **Porter/vérifier le watchdog événementiel officiel v0.5.16.1** (`ggml_hexagon_run_event_sync_wait`, handshake virtuel) ; documenter la récupération bornée et les compteurs polls.
