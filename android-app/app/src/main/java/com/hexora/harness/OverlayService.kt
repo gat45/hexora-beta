@@ -73,6 +73,8 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        HexoraTrace.init(this)
+        val __tr = HexoraTrace.begin("ANDROID", "OverlayService.onCreate")
         density = resources.displayMetrics.density
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("overlay", "Mode flottant Hexora", NotificationManager.IMPORTANCE_LOW))
@@ -91,6 +93,7 @@ class OverlayService : Service() {
         createOrb()
         addOrb()
         active = true
+        __tr?.end()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -338,6 +341,7 @@ class OverlayService : Service() {
     }
 
     private fun api(method: String, path: String, json: String? = null, readTimeoutMs: Int = 120000): String {
+        val __tr = HexoraTrace.begin("ANDROID", "overlay.api $method $path", "wait", args = JSONObject().put("method", method).put("path", path))
         val token = BridgeService.getOrCreateToken(this)
         val conn = (URL("http://127.0.0.1:4317$path").openConnection() as HttpURLConnection)
         activeConns.add(conn)
@@ -371,6 +375,7 @@ class OverlayService : Service() {
         } finally {
             activeConns.remove(conn)
             conn.disconnect()
+            __tr?.end()
         }
     }
 
@@ -526,6 +531,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        HexoraTrace.instant("ANDROID", "OverlayService.onDestroy")
         destroyed = true
         active = false
         ui.removeCallbacksAndMessages(null)

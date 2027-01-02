@@ -7,6 +7,8 @@ import { JsonStore } from './store.mjs';
 import { Adb } from './adb.mjs';
 import { ToolRegistry, BUILTIN_APP_CARDS } from './tools.mjs';
 import { Agent } from './agent.mjs';
+import { trace } from './trace.mjs';
+globalThis.__hexoraTrace = trace;
 import { collectOp15Status, runTerminal, killProcess } from './op15.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
 import { inspectSharedModels, summarizeSharedModels } from './shared-models.mjs';
@@ -73,6 +75,11 @@ function readJson(req, maxBytes = 8_000_000) {
 }
 
 function sseStart(res) {
+  const tr = globalThis.__hexoraTrace;
+  const span = tr?.span ? tr.span('sse.stream', { layer: 'BACKEND', phase: 'io', args: {} }) : { end() {}, addArgs() {} };
+  let frames = 0;
+  let bytes = 0;
+  res.on?.('close', () => span.end({ status: res.statusCode, frames, bytes }));
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -86,9 +93,12 @@ function sseStart(res) {
     // Synchronous emitter: bound queued bytes; close rather than drop events or
     // retain arbitrary output when a client stops reading.
     if (res.writableLength + Buffer.byteLength(frame) > 256 * 1024) {
+      span.end({ aborted: true, status: res.statusCode, frames, bytes });
       res.destroy();
       return;
     }
+    frames += 1;
+    bytes += Buffer.byteLength(frame);
     res.write(frame);
   };
 }
@@ -125,7 +135,7 @@ export function createHarness(options = {}) {
   const token = options.token ?? process.env.HARNESS_TOKEN ?? '';
   const frontendDir = options.frontendDir || FRONTEND_DIR;
 
-  const handler = async (req, res) => {
+  const handleHttp = async (req, res) => {
     let pathname = '';
     try {
       const url = new URL(req.url, 'http://localhost');
@@ -192,6 +202,17 @@ export function createHarness(options = {}) {
     }
   };
 
+  const handler = (req, res) => {
+    let path0 = '/';
+    try { path0 = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); } catch { /* ignore */ }
+    const method0 = req.method || 'GET';
+    return trace.withAsync(`http ${method0} ${path0}`, {
+      layer: 'BACKEND', phase: 'cpu', args: { method: method0, path: path0 },
+    }, async (span) => {
+      res.on('finish', () => span.addArgs({ status: res.statusCode }));
+      return handleHttp(req, res);
+    });
+  };
   const server = http.createServer(handler);
   return { server, agent, tools, store, adb, pluginsReady };
 }
@@ -506,7 +527,7 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
     const ac = new AbortController();
     res.on('close', () => { if (!res.writableEnded) ac.abort(); });
     try {
-      await fn(emit, ac.signal);
+      await trace.withAsync('nexus.sseRun', { layer: 'NEXUS', phase: 'cpu', args: {} }, () => fn(emit, ac.signal));
     } catch (e) {
       if (!ac.signal.aborted) emit({ type: 'error', message: String(e?.message || e) });
     } finally {

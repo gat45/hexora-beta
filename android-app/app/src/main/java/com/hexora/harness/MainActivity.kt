@@ -44,6 +44,8 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HexoraTrace.init(this)
+        val __tr = HexoraTrace.begin("ANDROID", "MainActivity.onCreate")
         window.statusBarColor = Color.parseColor("#080d17")
         window.navigationBarColor = Color.parseColor("#080d17")
 
@@ -112,9 +114,11 @@ class MainActivity : Activity() {
                 return !same // navigation hors backend bloquée dans la WebView
             }
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                HexoraTrace.instant("ANDROID", "webview.pageStarted")
                 requestFailed = false
             }
             override fun onPageFinished(view: WebView?, url: String?) {
+                HexoraTrace.instant("ANDROID", "webview.pageFinished")
                 if (requestFailed) return
                 web.removeCallbacks(retry)
                 retryCount = 0
@@ -202,6 +206,7 @@ class MainActivity : Activity() {
             try { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 77) } catch (_: Exception) {}
         }
         web.loadUrl(startUrl)
+        __tr?.end()
     }
 
     private fun normalize(raw: String): String {

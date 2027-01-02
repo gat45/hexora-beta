@@ -338,6 +338,8 @@ object QwenEngineHost {
 
     /** Démarre le moteur une seule fois (idempotent), sérialisé avec stop(). */
     fun ensureStarted(context: Context) {
+        HexoraTrace.init(context)
+        HexoraTrace.instant("MOBIINFER", "engine.ensureStarted.request")
         val app = context.applicationContext
         synchronized(lock) {
             if (poisoned) {
@@ -652,12 +654,14 @@ object QwenEngineHost {
     private fun cancelled(gen: Int): Boolean = stopRequested || generation != gen
 
     private fun cleanupNative(e: com.mobiinfer.demo.LlamaEngine): String {
+        val __tr = HexoraTrace.begin("MOBIINFER", "engine.cleanupNative")
         val errors = mutableListOf<String>()
         visionLoadedGeneration = -1
         try { e.stopLocalApiNative() } catch (t: Throwable) { errors += "stopLocalApi=${t.javaClass.simpleName}:${t.message}" }
         // Cycle officiel de rechargement : stopLocalApi + unload -> état Initialized ; le backend
         // et l'instance LlamaEngine sont conservés pour un load ultérieur dans le même processus.
         try { e.unload() } catch (t: Throwable) { errors += "unload=${t.javaClass.simpleName}:${t.message}" }
+        __tr?.end(JSONObject().put("ok", errors.isEmpty()))
         return if (errors.isEmpty()) "OK (stopLocalApi, unload)" else "ERREURS: ${errors.joinToString("; ")}"
     }
 
@@ -1046,6 +1050,7 @@ object QwenEngineHost {
         android.system.Os.unsetenv("HEXORA_OPENCL")
         android.system.Os.unsetenv("HEXORA_HX39_NO_LOOKAHEAD")
         android.system.Os.unsetenv("HEXORA_HX45")
+        try { android.system.Os.setenv("HEXORA_TRACE_DIR", File(context.filesDir, "trace").absolutePath, true) } catch (_: Throwable) {}
         applyDebugEnvFile(context)
         validateGpuDebugEnv()
         var e: com.mobiinfer.demo.LlamaEngine? = null
@@ -1072,7 +1077,7 @@ object QwenEngineHost {
             if (firstInit) {
                 state = "init backend"
                 val probe = File(context.noBackupFilesDir, "qwen_htp_probe").absolutePath
-                eng.init(nativeDir, true, probe)
+                HexoraTrace.span("MOBIINFER", "engine.init", "cpu") { eng.init(nativeDir, true, probe) }
                 cachedInitDone = true
                 if (cancelled(gen)) return
             } else {
@@ -1116,7 +1121,10 @@ object QwenEngineHost {
                 return
             }
             val t0 = System.currentTimeMillis()
-            val rc = eng.load(model.absolutePath, experts.absolutePath, MEMORY_BUDGET_MB, CONTEXT_SIZE)
+            val rc = HexoraTrace.span("MOBIINFER", "engine.load", "cpu",
+                args = JSONObject().put("budget_mb", MEMORY_BUDGET_MB).put("context", CONTEXT_SIZE)) {
+                eng.load(model.absolutePath, experts.absolutePath, MEMORY_BUDGET_MB, CONTEXT_SIZE)
+            }
             if (rc != 0) {
                 state = "échec load rc=$rc: ${runCatching { eng.lastErrorNative() }.getOrDefault("")}"
                 Log.e(TAG, state)
@@ -1142,7 +1150,7 @@ object QwenEngineHost {
 
             state = "préparation"
             val t1 = System.currentTimeMillis()
-            val prc = eng.prepare()
+            val prc = HexoraTrace.span("MOBIINFER", "engine.prepare", "cpu") { eng.prepare() }
             if (prc != 0) {
                 state = "échec prepare rc=$prc: ${runCatching { eng.lastErrorNative() }.getOrDefault("")}"
                 Log.e(TAG, state)
@@ -1154,7 +1162,9 @@ object QwenEngineHost {
             state = "démarrage API locale"
             // API locale protegee par une cle par processus (pas d'acces anonyme sur loopback).
             val apiKey = ensureLocalApiKey(context)
-            val port = eng.startLocalApiWithHostNative("127.0.0.1", LOCAL_API_PORT, apiKey)
+            val port = HexoraTrace.span("MOBIINFER", "engine.startLocalApi", "cpu") {
+                eng.startLocalApiWithHostNative("127.0.0.1", LOCAL_API_PORT, apiKey)
+            }
             if (port > 0 && !cancelled(gen)) {
                 val apiPort = runCatching { eng.localApiPortNative() }.getOrDefault(-1)
                 val bindHost = runCatching { eng.localApiBindHostNative() }.getOrDefault("?")
@@ -1171,7 +1181,7 @@ object QwenEngineHost {
                     Log.e(TAG, state)
                 } else {
                     state = "vérification génération de contrôle"
-                    val warmErr = warmupGeneration(port)
+                    val warmErr = HexoraTrace.span("MOBIINFER", "engine.warmup", "wait") { warmupGeneration(port) }
                     if (cancelled(gen)) return
                     if (warmErr != null) {
                         state = "échec génération de contrôle: $warmErr"

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { trace } from './trace.mjs';
 
 /**
  * Persistance JSON atomique (ecriture via fichier .tmp puis rename).
@@ -92,11 +93,14 @@ export class JsonStore {
   }
 
   read(name, fallback) {
-    const base = this._readBase(name, fallback);
-    return this._replay(name, base);
+    return trace.withSync('store.read ' + name, { layer: 'BACKEND', phase: 'io', args: { key: name } }, () => {
+      const base = this._readBase(name, fallback);
+      return this._replay(name, base);
+    });
   }
 
   write(name, value) {
+    return trace.withSync('store.write ' + name, { layer: 'BACKEND', phase: 'io', args: { key: name } }, () => {
     const target = this.file(name);
     const tmp = `${target}.${randomUUID()}.tmp`;
     // A corrupted existing file must not be silently replaced.
@@ -114,6 +118,7 @@ export class JsonStore {
     } finally {
       fs.rmSync(tmp, { force: true });
     }
+    });
   }
 
   /**
@@ -124,6 +129,7 @@ export class JsonStore {
    */
   update(name, ops) {
     if (!Array.isArray(ops) || !ops.length) return false;
+    return trace.withSync('store.update ' + name, { layer: 'BACKEND', phase: 'io', args: { key: name, ops: ops.length } }, () => {
     this._validateBase(name);
     const journal = this.journalFile(name);
     const payload = ops.map((o) => JSON.stringify(o)).join('\n') + '\n';
@@ -142,5 +148,6 @@ export class JsonStore {
       return true;
     }
     return false;
+    });
   }
 }

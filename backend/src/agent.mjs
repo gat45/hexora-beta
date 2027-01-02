@@ -6,6 +6,7 @@ import { samplePlatform } from './platform.mjs';
 import { agentContext, getAgent, listSkills, matchesToolPatterns, DEFAULT_AGENT_ID, collectToolAllowlists, sessionPolicy, skillConnectorsAvailable } from './agents.mjs';
 import { searchRag } from './rag.mjs';
 import { researchWeb } from './web.mjs';
+import { trace } from './trace.mjs';
 
 const PENDING_TTL_MS = 120_000;
 const MAX_STEPS = 12;
@@ -409,7 +410,7 @@ export class Agent {
       }
       return m;
     });
-    const recent = this.trimContext(expanded);
+    const recent = trace.withSync('nexus.trimContext', { layer: 'NEXUS', phase: 'cpu', args: { messages: expanded.length } }, () => this.trimContext(expanded));
     const hasImage = (m) => Array.isArray(m.content) && m.content.some((c) => c && c.type === 'image_url');
     let lastImage = -1;
     for (let i = 0; i < recent.length; i++) if (hasImage(recent[i])) lastImage = i;
@@ -816,6 +817,12 @@ export class Agent {
 
   /** Execute une action une seule fois par cle ; rejoue le resultat deja prouve sans double effet. */
   async executeWithLedger(session, call, provider) {
+    return trace.withAsync(`nexus.tool ${call?.toolId || '?'}`, {
+      layer: 'NEXUS', phase: 'cpu', args: { toolId: call?.toolId || '' },
+    }, () => this._executeWithLedgerInner(session, call, provider));
+  }
+
+  async _executeWithLedgerInner(session, call, provider) {
     const task = this.ensureTask(session);
     const key = this.actionKey(call);
     const existing = this.taskStep(session, call);
@@ -1264,6 +1271,9 @@ export class Agent {
       let streamed = '';
       let result;
       const modelStarted = Date.now();
+      const modelSpan = trace.span('mobiinfer.complete', {
+        layer: 'MOBIINFER', phase: 'cpu', args: { step, provider: session.provider },
+      });
       this.addTrace(session, { type: 'model_start', step, provider: session.provider });
       try {
         result = await this.completeImpl(
@@ -1277,12 +1287,18 @@ export class Agent {
           },
           { signal: modelSignal },
         );
+        modelSpan.end({
+          toolCalls: Array.isArray(result?.toolCalls) ? result.toolCalls.length : 0,
+          tokens: result?.usage?.completion_tokens ?? null,
+          duration_ms: Date.now() - modelStarted,
+        });
         this.addTrace(session, {
           type: 'model_end', step, durationMs: Date.now() - modelStarted,
           toolCalls: Array.isArray(result?.toolCalls) ? result.toolCalls.length : 0,
           tokens: result?.usage?.completion_tokens ?? null,
         });
       } catch (e) {
+        modelSpan.end({ ok: false, error: String(e?.message || e).slice(0, 160), duration_ms: Date.now() - modelStarted });
         if (this._deleted.has(session.id)) return;
         this.addTrace(session, { type: 'model_error', step, durationMs: Date.now() - modelStarted, error: String(e?.message || e).slice(0, 200) });
         if (deadlineSignal.aborted) {

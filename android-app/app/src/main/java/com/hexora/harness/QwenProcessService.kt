@@ -44,6 +44,8 @@ class QwenProcessService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        HexoraTrace.init(this)
+        HexoraTrace.instant("ANDROID", "QwenProcessService.onCreate")
         Log.i(tag, "service :qwen cree pid=${Process.myPid()}")
         lifecycleHandler.post {
             try {

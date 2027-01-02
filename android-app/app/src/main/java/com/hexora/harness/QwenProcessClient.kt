@@ -162,7 +162,12 @@ object QwenProcessClient {
         }
     }
 
-    private fun call(ctx: Context, build: (Int) -> Message, timeoutMs: Long): String {
+    private fun call(ctx: Context, build: (Int) -> Message, timeoutMs: Long): String =
+        HexoraTrace.span("ANDROID", "qwen.ipc.call", "wait", args = org.json.JSONObject().put("timeout_ms", timeoutMs)) {
+            callInner(ctx, build, timeoutMs)
+        }
+
+    private fun callInner(ctx: Context, build: (Int) -> Message, timeoutMs: Long): String {
         ensureBound(ctx)
         val id = seq.getAndIncrement()
         val p = Pending()

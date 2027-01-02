@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { externalFetch } from './netfix.mjs';
+import { trace } from './trace.mjs';
 
 /**
  * Fournisseurs d'inference compatibles OpenAI (/v1/chat/completions).
@@ -275,6 +276,12 @@ async function ensureQwenVisionIfNeeded(provider, messages) {
 }
 
 async function callFetch(fetchImpl, url, init) {
+  return trace.withAsync(`provider.fetch ${url.includes(':8080') || /127\.0\.0\.1/.test(url) ? 'local' : 'remote'}`, {
+    layer: url.includes(':8080') || /127\.0\.0\.1/.test(url) ? 'MOBIINFER' : 'BACKEND',
+    phase: 'wait', args: { url: (() => { try { const u = new URL(url); return u.host + u.pathname; } catch { return 'invalid'; } })() },
+  }, () => callFetchInner(fetchImpl, url, init));
+}
+async function callFetchInner(fetchImpl, url, init) {
   try {
     return await fetchImpl(url, init);
   } catch (e) {
@@ -326,6 +333,20 @@ function buildToolCall(index, id, name, rawArguments) {
  * onDelta(delta) est appele pour chaque fragment de texte.
  */
 export async function complete(provider, messages, tools, onDelta = () => {}, opts = {}) {
+  return trace.withAsync('provider.complete', {
+    layer: 'BACKEND', phase: 'cpu',
+    args: { provider: provider.id || provider.name || '', model: provider.model || '', stream: provider.stream === true },
+  }, (span) => completeInner(provider, messages, tools, onDelta, opts).then((r) => {
+    span.addArgs({
+      ...(Number.isFinite(r?.usage?.prompt_tokens) ? { prompt_tokens: r.usage.prompt_tokens } : {}),
+      ...(Number.isFinite(r?.usage?.completion_tokens) ? { completion_tokens: r.usage.completion_tokens } : {}),
+      ...(Number.isFinite(r?.tokensPerSecond) ? { tps: r.tokensPerSecond } : {}),
+    });
+    return r;
+  }));
+}
+
+async function completeInner(provider, messages, tools, onDelta = () => {}, opts = {}) {
   const fetchImpl = opts.fetchImpl || externalFetch;
   const started = Date.now();
   const promptMode = !provider.supportsTools && tools.length > 0;

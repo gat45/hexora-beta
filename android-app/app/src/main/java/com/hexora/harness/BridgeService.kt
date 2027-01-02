@@ -124,6 +124,8 @@ class BridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        HexoraTrace.init(this)
+        HexoraTrace.instant("ANDROID", "BridgeService.onCreate")
         authToken = getOrCreateToken(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("bridge", "Pont natif Hexora", NotificationManager.IMPORTANCE_LOW))
@@ -332,6 +334,7 @@ class BridgeService : Service() {
 
     private fun handle(socket: Socket, acceptedAt: Long) {
         var transferred = false
+        val __tr = HexoraTrace.begin("ANDROID", "bridge.handle", "wait")
         try {
             val headerDeadline = acceptedAt + HEADER_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream())
@@ -427,6 +430,7 @@ class BridgeService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "handle: ${e.message}")
         } finally {
+            __tr?.end()
             if (!transferred) {
                 clients.remove(socket)
                 try { socket.close() } catch (_: Exception) {}
@@ -955,7 +959,13 @@ class BridgeService : Service() {
     }
 
     // ---------- Mesure complète Qwen4 (TTFT / décodage / jetons / fin) via l'API locale ----------
-    private fun qwenComplete(args: JSONObject, deadlineMs: Long = Long.MAX_VALUE): String {
+    private fun qwenComplete(args: JSONObject, deadlineMs: Long = Long.MAX_VALUE): String =
+        HexoraTrace.span("MOBIINFER", "bridge.qwenComplete", "cpu",
+            args = JSONObject().put("max_tokens", args.optInt("max_tokens", 64))) {
+            qwenCompleteInner(args, deadlineMs)
+        }
+
+    private fun qwenCompleteInner(args: JSONObject, deadlineMs: Long): String {
         val prompt = requiredString(args, "prompt")
         // Limite relevee a 512 jetons (l'ancien plafond 128 tronquait les demandes 150/256).
         val maxTokens = args.optInt("max_tokens", 64).coerceIn(1, 1024)
@@ -1207,7 +1217,9 @@ class BridgeService : Service() {
 
     // ---------- OEM / systeme (sans OP15 Toolkit) ----------
     private val speechLock = Any()
-    private fun oemSpeak(text: String): String = synchronized(speechLock) {
+    private fun oemSpeak(text: String): String = HexoraTrace.span("VOICE", "bridge.tts", "cpu") { oemSpeakInner(text) }
+
+    private fun oemSpeakInner(text: String): String = synchronized(speechLock) {
         // Garde-fou doc 03 : un simple panneau de traduction ouvert ne produit aucun texte traduit,
         // la synthese vocale doit rester silencieuse plutot que lire un message technique.
         val t = text.trim()
@@ -1463,7 +1475,9 @@ class BridgeService : Service() {
         }
     }
 
-    private fun oemListen(timeoutMs: Long, language: String): String {
+    private fun oemListen(timeoutMs: Long, language: String): String = HexoraTrace.span("VOICE", "bridge.stt", "wait") { oemListenInner(timeoutMs, language) }
+
+    private fun oemListenInner(timeoutMs: Long, language: String): String {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             return "Permission micro refusee (accorde RECORD_AUDIO a Hexora Harness)"
         }
@@ -1952,6 +1966,7 @@ class BridgeService : Service() {
         synchronized(this) {
             if (backendThread?.isAlive == true) return
             val thread = Thread({
+                val __tr = HexoraTrace.begin("ANDROID", "bridge.backend.launch", "wait")
                 try {
                     if (!running) return@Thread
                     // Backend Node non-root : lancé comme enfant de l'app (même uid),
@@ -2038,6 +2053,7 @@ class BridgeService : Service() {
                         append("export HEXORA_DEVICE_BRIDGE=1\n")
                         append("export NATIVE_BRIDGE_URL='http://127.0.0.1:$PORT'\n")
                         append("export DATA_DIR='${dataDir.absolutePath}'\n")
+                        append("export HEXORA_TRACE_DIR='${File(filesDir, "trace").absolutePath}'\n")
                         append("export PORT=4317 HOST=127.0.0.1\n")
                         append("export HOME='${runtimeDir.absolutePath}' TMPDIR='${runtimeDir.absolutePath}'\n")
                         append("export HEXORA_MODELS_DIR='${File(filesDir, "models").absolutePath}'\n")
@@ -2085,6 +2101,8 @@ class BridgeService : Service() {
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "backend non-root: ${e.message}")
+                } finally {
+                    __tr?.end()
                 }
             }, "hexora-backend-start")
             backendThread = thread
