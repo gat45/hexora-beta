@@ -1,0 +1,15 @@
+{
+  "create_session": {
+    "status": 201,
+    "body": "{\"id\":\"s_ad52ab39\",\"title\":\"HX80 probe\",\"provider\":\"qwen4\",\"mode\":\"LOCAL\",\"agentId\":\"agent_default\",\"activeSkillIds\":[],\"createdAt\":1798883189026,\"updatedAt\":1798883189030,\"messages\":[],\"pending\":null"
+  },
+  "message": {
+    "status": 200,
+    "bytes": 896,
+    "has_done": true
+  },
+  "list_sessions": {
+    "status": 200,
+    "bytes": 3186
+  }
+}

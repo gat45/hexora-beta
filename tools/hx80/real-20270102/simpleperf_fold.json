@@ -1,0 +1,12 @@
+{
+  "cmd": [
+    "C:\\Users\\videl\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+    "-B",
+    "-X",
+    "utf8",
+    "..."
+  ],
+  "rc": 0,
+  "lines": 595,
+  "stderr": "01-02 10:47:24.267 22708 20568 W python.exe: dso.cpp:827 Symbol addresses in /proc/kallsyms on device are all zero. `echo 0 >/proc/sys/kernel/kptr_restrict` if possible.\n"
+}

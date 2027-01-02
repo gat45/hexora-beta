@@ -1,0 +1,92 @@
+[
+  {
+    "layer": "ANDROID",
+    "phase": "cpu",
+    "count": 8,
+    "total_ms": 136.585,
+    "p50_ms": 0.0,
+    "p95_ms": 0.0,
+    "max_ms": 136.585
+  },
+  {
+    "layer": "ANDROID",
+    "phase": "wait",
+    "count": 141,
+    "total_ms": 9383.373,
+    "p50_ms": 1.869,
+    "p95_ms": 61.036,
+    "max_ms": 3004.075
+  },
+  {
+    "layer": "BACKEND",
+    "phase": "cpu",
+    "count": 38,
+    "total_ms": 18216.118,
+    "p50_ms": 10.143,
+    "p95_ms": 1286.107,
+    "max_ms": 8708.588
+  },
+  {
+    "layer": "BACKEND",
+    "phase": "io",
+    "count": 70,
+    "total_ms": 8760.618,
+    "p50_ms": 0.374,
+    "p95_ms": 3.306,
+    "max_ms": 8708.204
+  },
+  {
+    "layer": "MOBIINFER",
+    "phase": "cpu",
+    "count": 8,
+    "total_ms": 12024.585,
+    "p50_ms": 95.613,
+    "p95_ms": 4063.566,
+    "max_ms": 7362.543
+  },
+  {
+    "layer": "MOBIINFER",
+    "phase": "wait",
+    "count": 2,
+    "total_ms": 9150.403,
+    "p50_ms": 2041.91,
+    "p95_ms": 2041.91,
+    "max_ms": 7108.493
+  },
+  {
+    "layer": "MOE",
+    "phase": "cpu",
+    "count": 21038,
+    "total_ms": 36106.474,
+    "p50_ms": 1.202,
+    "p95_ms": 3.991,
+    "max_ms": 96.349
+  },
+  {
+    "layer": "MOE",
+    "phase": "wait",
+    "count": 5894,
+    "total_ms": 9046.822,
+    "p50_ms": 1.55,
+    "p95_ms": 3.18,
+    "max_ms": 6.712
+  },
+  {
+    "layer": "NEXUS",
+    "phase": "cpu",
+    "count": 2,
+    "total_ms": 8707.019,
+    "p50_ms": 0.305,
+    "p95_ms": 0.305,
+    "max_ms": 8706.714
+  },
+  {
+    "layer": "STORAGE",
+    "phase": "io",
+    "count": 24316,
+    "total_ms": 110374.307,
+    "p50_ms": 4.215,
+    "p95_ms": 10.81,
+    "max_ms": 47.801
+  }
+]

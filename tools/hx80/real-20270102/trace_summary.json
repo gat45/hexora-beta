@@ -1,0 +1,13 @@
+{
+  "events": 51517,
+  "chrome_entries": 51547,
+  "layers": {
+    "ANDROID": 149,
+    "MOBIINFER": 10,
+    "BACKEND": 108,
+    "NEXUS": 2,
+    "MOE": 26932,
+    "STORAGE": 24316
+  },
+  "warnings": []
+}

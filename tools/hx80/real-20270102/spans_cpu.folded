@@ -1,0 +1,37 @@
+moe.process 11123930
+moe.prefetch.install_managed 8978419
+moe.install_pending;moe.install_packed_wave 7979653
+http POST /api/sessions/s_ad52ab39/messages;nexus.sseRun;mobiinfer.complete 7362543
+http POST /api/sessions/s_ad52ab39/messages;nexus.sseRun;provider.complete 7362312
+engine.prepare 4063566
+http GET /api/engines 1846368
+engine.cleanupNative 330032
+http GET /api/health 228441
+engine.load 141207
+MainActivity.onCreate 136585
+engine.init 95613
+moe.install_pending 40053
+engine.startLocalApi 31624
+http GET /api/connectors 28028
+http POST /api/sessions 13748
+http GET / 9895
+http POST /api/sessions/s_ad52ab39/messages 8709
+http POST /api/sessions/s_ad52ab39/messages;nexus.sseRun 8707
+http GET /api/procedures 7005
+http GET /api/sessions 5018
+moe.process_prepare_layer 3270
+http GET /api/agents 1345
+http GET /api/providers 814
+http GET /style.css 754
+http GET /api/policy/packages 747
+http GET /app.js 717
+http GET /logo.png 701
+http GET /api/skills 667
+http GET /hx60.mjs 665
+moe.process;moe.process_prepare_layer 568
+http POST /api/sessions/s_ad52ab39/messages;nexus.sseRun;nexus.trimContext 305
+http GET /icon.png 303
+moe.process_begin_round 225
+moe.process_enter_window 101
+moe.prefill_pf_submit 27
+moe.process;moe.process_begin_round 19

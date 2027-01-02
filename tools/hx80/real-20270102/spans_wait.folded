@@ -1,0 +1,9 @@
+moe.io.read_managed 8929721
+bridge.handle;provider.fetch local 7108493
+bridge.handle;qwen.ipc.call 3194559
+engine.warmup 2041910
+bridge.backend.launch 1844337
+bridge.handle 590127
+qwen.ipc.call 560229
+moe.wait_managed 117053
+moe.drain_prefill_workers 48

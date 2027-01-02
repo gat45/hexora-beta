@@ -1,0 +1,42 @@
+[
+  {
+    "name": "flamegraph-static",
+    "rc": 0,
+    "dom_len": 889761,
+    "frames": 54,
+    "stat": "11 chemins recensés",
+    "error": null
+  },
+  {
+    "name": "flamegraph-simpleperf",
+    "rc": 0,
+    "dom_len": 1217466,
+    "frames": 901,
+    "stat": "13 622 857 909 cycles CPU (périodes Simpleperf)",
+    "error": null
+  },
+  {
+    "name": "flamegraph-spans-cpu",
+    "rc": 0,
+    "dom_len": 881987,
+    "frames": 18,
+    "stat": "49 812 684 microsecondes",
+    "error": null
+  },
+  {
+    "name": "flamegraph-spans-wait",
+    "rc": 0,
+    "dom_len": 879656,
+    "frames": 9,
+    "stat": "24 386 477 microsecondes",
+    "error": null
+  },
+  {
+    "name": "comparatif",
+    "rc": 0,
+    "dom_len": 9626,
+    "frames": 0,
+    "stat": null,
+    "error": null
+  }
+]

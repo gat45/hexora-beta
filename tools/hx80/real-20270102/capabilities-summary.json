@@ -1,0 +1,9 @@
+{
+  "device": "CPH2747",
+  "sdk": "36",
+  "apk_sha256": "6b88fc64563f65a2c372171227c4a9778a69ff6ed7de12a2fc5fd6869d3ba636",
+  "qnn_tools": "/odm/lib64/AIMotion/libQnnHtp.so\r\n/odm/lib64/AIMotion/libQnnHtpV81Stub.so\r\n/odm/lib64/AIMotion/libQnnSystem.so",
+  "psi_memory": "cat: /proc/pressure/memory: Permission denied",
+  "psi_cpu": "cat: /proc/pressure/cpu: Permission denied",
+  "kgsl_files": "ls: /sys/class/kgsl/kgsl-3d0: Permission denied"
+}

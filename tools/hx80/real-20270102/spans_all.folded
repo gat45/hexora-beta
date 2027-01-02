@@ -1,0 +1,69 @@
+storage.readv_span 92569283
+moe.process 11123930
+moe.prefetch.install_managed;moe.io.read_managed;storage.read_expert;storage.readv_span 8811668
+http POST /api/sessions/s_ad52ab39/messages 8708588
+storage.readv_span;sse.stream 8708204
+storage.readv_span;nexus.sseRun 8706714
+moe.install_pending;moe.install_packed_wave 7979653
+storage.readv_span;mobiinfer.complete 7362543
+storage.readv_span;provider.complete 7362312
+storage.readv_span;provider.fetch local 7108493
+engine.prepare 4063566
+bridge.handle 3784247
+storage.readv_span;qwen.ipc.call 3194559
+engine.warmup 2041910
+http GET /api/engines 1846368
+bridge.backend.launch 1844337
+qwen.ipc.call 560229
+engine.cleanupNative 330032
+http GET /api/health 228441
+engine.load 141207
+MainActivity.onCreate 136585
+moe.wait_managed 117053
+moe.prefetch.install_managed;moe.io.read_managed;storage.read_expert 96195
+engine.init 95613
+moe.prefetch.install_managed 48708
+moe.install_pending 40053
+engine.startLocalApi 31624
+http GET /api/connectors 28028
+moe.prefetch.install_managed;moe.io.read_managed 22149
+storage.readv_span;store.read sessions 19017
+http POST /api/sessions 13748
+storage.readv_span;store.update sessions 10390
+http GET / 9895
+storage.readv_span;store.read providers 7251
+http GET /api/procedures 7005
+http GET /api/sessions 5018
+moe.process_prepare_layer 3270
+store.read automations 2310
+storage.readv_span;store.read agents 2092
+storage.readv_span;store.read episodes 1945
+storage.readv_span;store.write episodes 1919
+store.read skills_seeded 1478
+http GET /api/agents 1345
+storage.readv_span;store.read procedures 1156
+store.read mcp_servers 1065
+http GET /api/providers 814
+storage.readv_span;store.read skills 810
+http GET /style.css 754
+http GET /api/policy/packages 747
+store.write mcp_servers 720
+http GET /app.js 717
+http GET /logo.png 701
+http GET /api/skills 667
+http GET /hx60.mjs 665
+moe.process;moe.process_prepare_layer 568
+storage.readv_span;store.read rag_index 477
+storage.readv_span;store.read policy 446
+storage.readv_span;store.read memory 420
+store.read skills 374
+storage.readv_span;nexus.trimContext 305
+http GET /icon.png 303
+storage.readv_span;store.read gmail 271
+moe.process_begin_round 225
+storage.readv_span;store.read tool-controls 218
+moe.process_enter_window 101
+storage.readv_span;store.read mcp_servers 56
+moe.drain_prefill_workers 48
+moe.prefill_pf_submit 27
+moe.process;moe.process_begin_round 19
