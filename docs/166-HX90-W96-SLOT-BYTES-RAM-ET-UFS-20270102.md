@@ -84,3 +84,11 @@ Ces chiffres sont une **borne optimiste** : le simulateur est logique (LRU unifo
 - Téléphone : `com.hexora.harness` + libs 0.5.17, **allumé et en cours d'exécution** (PID UI 29303, PID moteur `:qwen` 7841), `GET /health` = `{"status":"ok"}`, backend `NPU_HEXAGON`, `runtime.json` `{"draft_n_max":3,"draft_p_min":0.70}`, `debug.mobiinfer.force_backend` vide, `debug_env.properties` absent, `inference_backend.pref` absent.
 - Port ADB : forward 18080→8080 actif.
 - Preuves : `I:\temps\hx90_w76_20270102\result.json`, `logcat_startup.txt`, `I:\temps\hx90_route_sim.json`, `E:\temp\opencode\hx65_hx65_logcat.txt`, `E:\temp\opencode\hx65_full_startup_logcat.txt`.
+
+## 6. Blocage natif 0.5.17 : redistribution par couche impossible avec `chunk_paging`
+
+Source `moe_config.h` 112-128 : `apply_layer_windows(widths, chunk_paging)` fait `unset("LLAMA_MOE_LAYER_WINDOWS")` et retourne `false` d?s que `chunk_paging` est actif. Appel? dans `moe_runtime.cpp` 1928-1938 avec `chunk_paging_on`. Cons?quence : `runtime.json {"layer_windows": ...}` est ignor? sous chunk_paging (le profil par d?faut `kQwen4Q2k16gDefaultLayerWindows` aussi).
+
+Deuxi?me verrou : `moe_select_nonuniform_chunk_geometry` (`moe_memory.h` 817-856) exige `112 <= phys_avg_w <= 200`. ? W84 (`phys_avg_w=84`), aucune g?om?trie non uniforme native n'est choisie ; le moteur reste en K=4 / chunk_slots=21 uniforme. Les poids `kQwen4ChunkEvictWeights` (property `debug.mobiinfer.chunk_evict_weights`) ne changent que l'?viction/pr?allocation, pas la largeur par couche.
+
+Pour tester la redistribution LRU par couche il faut donc soit d?sactiver chunk_paging (autre r?gime m?moire, ? ne pas confondre), soit modifier le code natif pour autoriser `LLAMA_MOE_LAYER_WINDOWS` avec chunk_paging (recompilation). La valeur exacte reste `slot=67.5MiB = 70 778 880 o`.
