@@ -1980,9 +1980,16 @@ class BridgeService : Service() {
                     val libsStamp = "${pkgInfo.versionCode}:${pkgInfo.versionName}:${pkgInfo.lastUpdateTime}"
                     val marker = File(nodelibsDir, ".synced")
                     val synced = runCatching { marker.readText().trim() }.getOrDefault("")
-                    if (synced != libsStamp) {
-                        copyAssetDir("nodelibs", nodelibsDir)
+                    // Les dependances Node peuvent deja etre presentes dans files/backend/nodelibs
+                    // (APK sans assets/nodelibs) : ne jamais echouer le lancement backend pour autant.
+                    if (assets.list("nodelibs")?.isNotEmpty() == true) {
+                        if (synced != libsStamp) {
+                            copyAssetDir("nodelibs", nodelibsDir)
+                            runCatching { marker.writeText(libsStamp) }
+                        }
+                    } else if (synced != libsStamp) {
                         runCatching { marker.writeText(libsStamp) }
+                        Log.w(TAG, "assets/nodelibs absents : reutilisation de ${nodelibsDir.absolutePath}")
                     }
                     // Migration unique des donnees de l'ancien runtime root (/data/local/tmp/hexora-runtime/data).
                     val oldData = File("/data/local/tmp/hexora-runtime/data")
