@@ -36,7 +36,7 @@ prédiction/routage    inférence/vérif.   experts prêts, repacking
 - [x] Test de régression issue #2 intégré (`test-hx86-dma-fd-opencl.cpp`) ; chemins HX45/HX47/HX59 compilent avec `libllama.so`/`libmobiinfer.so`.
 - [ ] **100 cycles GPU/DMA-BUF** : chargement/déchargement, allocations, aucun fd étranger fermé, aucune fuite, aucun blocage.
 - [x] Simpleperf OPPOLL 1 vs 2 : `flush_pending` 28,76→22,16 %, `dspqueue_read_noblock` 16,26→9,98 %, `synchronize_checked` 9,02→8,51 % (source : docs/157).
-- [ ] **Porter/vérifier le watchdog événementiel officiel v0.5.16.1** (`ggml_hexagon_run_event_sync_wait`, handshake virtuel) ; documenter la récupération bornée et les compteurs polls.
+- [~] **Watchdog événementiel officiel v0.5.16.1** : helpers `ggml_hexagon_run_event_sync_wait`, `handshake_ready`, `plan_session_recovery`, `run_poll_loop` portés dans `ggml-hexagon-wait.h` + test officiel **135/135 PASS** UBSan (commit moteur `f1ac78ca`). Intégration runtime dans `ggml_hexagon_event_synchronize` restante (méthodes `min_batch_rsp_seq`, `want_spin_for_next_seq`, `poll_one_response_locked` absentes du fork).
 - [ ] Refaire une décision de défaut OPPOLL (0/1/2) après A/B/B/A à température comparable.
 
 ### P0 — prélecture UFS pilotée par l'attente exposée
