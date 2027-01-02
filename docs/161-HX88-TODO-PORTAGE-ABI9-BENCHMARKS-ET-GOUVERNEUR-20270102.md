@@ -110,3 +110,13 @@ Critère de sortie : débit soutenu ≥ référence officielle sur 20 min à tem
 - **T05 / T01-T02** : hash divergence observ?e entre 0.5.16.1 et 0.5.17 sur code/prose ; pas d'ex?cution de l'app officielle `com.mobiinfer.demo` 0.5.17 faite (m?mes limites d'acc?s aux mod?les HTP tiled).
 - Rapport de reverse mis ? jour (section 10) dans `I:\hexora\reverse-0517-compare-20270102\REVERSE_REPORT.md` et `docs/165-REVERSE-v0.5.17-vs-v0.5.16.1-vs-v0.5.15-20270102.md` ; preuves `docs/165-v0517-runtime-comparison.json`, `docs/165-v0517-runtime-evidence.txt`.
 - **Suite possible** : (1) t?l?charger le GGUF standard untiled Qwen4-35B-A3B Q4_0 pour tester Vulkan Q4_0/Adreno vs NPU ; (2) auditer la divergence T=0 code/prose 0.5.16.1 vs 0.5.17 (tokens/logits complets) ; (3) reporter les correctifs HX87 (watchdog/DMA-BUF/OpenCL slab) sur l'arbre 0.5.17 ABI 9 si une toolchain Hexagon est disponible.
+
+
+## 11. Progression HX90 (2027-01-02, moteur + Hexora en cours d'ex?cution)
+
+- **W96 / slot_bytes** : plan `MoE memory plan` retrouv? (HX65 et 0.5.17) : `slot=67.5MiB`, W=84 (cache 76 + prefetch 8), `budget=10000MB`, `fixed=3.60GiB`, `pool=5.54GiB`, `est=9.13GiB`. W96 (cache 88 + prefetch 8) = +12 slots = **+810 MiB**, est ~9.92 GiB, budget n?cessaire **>= 10 650 MB** ; 10 200 insuffisant. Mesure r?elle 0.5.17 W76 : MemAvailable 8 708 MiB avant -> 1 245 MiB apr?s chargement (swap utilis? 1 861 -> 2 871 MiB, DMA-BUF 9 334 MiB, PSI 13,9 %), 1 549 MiB apr?s requ?te. **W96 ne tient pas sans swap dans l'?tat actuel.**
+- **UFS** : simulation LRU sur 10 traces r?elles (`routes/p0..p9.txt`) : cache 76->88 = d?fauts d?codage -10,42 % froid (13 972->12 516) et -13,72 % s?quentiel (13 553->11 693), soit -2,58 ? -3,29 GB ; fen?tre 84->96 = -8,27 %/-13,94 %. Projection HX65 id?ale +3,6 ? +4,8 % de d?bit, mais essai r?el W96 historique -2,23 % : gain non d?montr?.
+- **T04 partiel** : pont `/qwen/complete` vs API `/v1/chat/completions` streaming (128 j, T=0,6) : TTFT 1 784 vs 1 408 ms ; total 9 031 vs 8 976 ms ; natif 17,66 vs 16,90 tok/s ; biais (N-1) confirm?. `/completion` du fork non test? dans 0.5.17.
+- **T06 partiel** : `predicted_n=completion_tokens=content_events=128`, `prompt_n=37`; d?bit natif N/ms, valid? (N-1)/ms, pont corrige N-1, end-to-end inclut TTFT.
+- **H02 partiel** : zones NPU identifi?es `thermal_zone28..31` = `nsphvx-0..3`, `thermal_zone32..35` = `nsphmx-0..3`, gpuss 36..46, ddr 47 ; repos ~38-40 ?C. Pas encore de campagne seuils/hyst?r?sis.
+- Rapport d?di? : `docs/167-HX90-T04-T06-H02-PARTIEL-20270102.md` ; `docs/166-HX90-W96-SLOT-BYTES-RAM-ET-UFS-20270102.md` ; issues #10/#11 comment?es. T?l?phone laiss? sur harnais+libs 0.5.17, moteur NPU actif, health OK.
