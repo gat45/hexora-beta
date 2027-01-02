@@ -1,0 +1,54 @@
+{
+  "method": "CPH2747, APK hx82+hx84 engine (OPPOLL prop 0/1/2), K3 p_min=0.70 W=76, 10 prompts, 128 tokens, T=0 seed=42, cache_prompt=false",
+  "modes": [
+    {
+      "mode": 0,
+      "oem_prop": "0",
+      "log_lines": [
+        "HTP response wait: blocking (GGML_HEXAGON_OPPOLL=0)"
+      ],
+      "pid": "9249",
+      "validated_tps_median": 13.872154358767919,
+      "native_tps_median": 13.981383920647982,
+      "wall_decode_s": 99.847,
+      "qwen_cpu_ticks_delta": 8813,
+      "qwen_cpu_seconds": 88.13,
+      "qwen_cpu_cores_avg": 0.883,
+      "thermal_zone0_before": "58500",
+      "thermal_zone0_after": "64000"
+    },
+    {
+      "mode": 1,
+      "oem_prop": "1",
+      "log_lines": [
+        "HTP response wait: poll (GGML_HEXAGON_OPPOLL=1)"
+      ],
+      "pid": "11355",
+      "validated_tps_median": 14.369248125809143,
+      "native_tps_median": 14.482391811839138,
+      "wall_decode_s": 94.33,
+      "qwen_cpu_ticks_delta": 8690,
+      "qwen_cpu_seconds": 86.9,
+      "qwen_cpu_cores_avg": 0.921,
+      "thermal_zone0_before": "60100",
+      "thermal_zone0_after": "67100"
+    },
+    {
+      "mode": 2,
+      "oem_prop": "2",
+      "log_lines": [
+        "HTP response wait: auto (GGML_HEXAGON_OPPOLL=2)"
+      ],
+      "pid": "14127",
+      "validated_tps_median": 14.02281918002312,
+      "native_tps_median": 14.133235079078421,
+      "wall_decode_s": 97.035,
+      "qwen_cpu_ticks_delta": 8050,
+      "qwen_cpu_seconds": 80.5,
+      "qwen_cpu_cores_avg": 0.83,
+      "thermal_zone0_before": "61600",
+      "thermal_zone0_after": "69400"
+    }
+  ],
+  "tokens_hashes_identical_all_modes": true
+}
