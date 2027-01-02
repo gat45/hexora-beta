@@ -91,3 +91,12 @@ Critère de sortie : débit soutenu ≥ référence officielle sur 20 min à tem
 - Preuves locales : `I:\temps\hx87-100gpu-cycles-20270102\`, `I:\temps\hx87-chat-modes-official-20270102\`, `I:\temps\hx87-chat-bench-20270102\`, `I:\temps\hx87-chat-hybrid-20270102\`, `I:\temps\hx87-throttle-60c-20270102\`, `I:\temps\hx87-throttle-60c-strong-20270102\`.
 - Rapports liés : docs 158 (HX87), 159 (100 cycles + débit), 160 (bridage 60 °C).
 - **État : en attente. Ne rien relancer (ni test téléphone, ni changement moteur) sans nouvelle instruction.**
+
+
+## 9. Mise ? jour d'ex?cution (2027-01-02, reprise TODO)
+
+- **Reverse v0.5.17 termin?** et compar? ? 0.5.16.1 et 0.5.15 dans `I:\hexora\reverse-0517-compare-20270102\REVERSE_REPORT.md` (hashes APK/libs, signatures identiques, symboles/cha?nes ELF, manifest/DEX, source diff 349 commits). Points cl?s : v0.5.17 ajoute Vulkan/Adreno Q4_0/Q4_K/Q5_K/Q6_K + BDA UMA z?ro-copie, switch backend AUTO/NPU/VULKAN, hot-experts MoE, DFlashSpine, FA HTP exp2/oscale ; ABI HTP reste 9 ; SM8850 reste whitelist? NPU. **T01/T02 partiels** : APK v0.5.17 `com.mobiinfer.demo` r?cup?r?e et v?rifi?e SHA-256, pas encore ex?cut?e sur t?l?phone.
+- **Phase 0 partielle (harnais + libs 0.5.16.1)** : 3 familles (~430 j, 128 j) ? structur? 19,3?20,2 tok/s, code 13,3?13,5, prose 14,6 ; prompt interne BenchmarkRunner (260 j, 64 j) ? 13,2?19,4 tok/s selon chauffe ; W effectif **76** (budget harnais 10000), `adaptive {}` et `n7` ne d?passent pas la base. Record 38,6 non reproduit.
+- **Toujours ouvert P0** : ex?cuter l'APK officielle 0.5.17 (ou 0.5.7) avec ses propres d?fauts (budget 10200, W=96, draft adaptatif 5?6/p_min0.30, BenchmarkRunner) sur CPH2747 ; comparer natif/API ; auditer les ?carts de hashes T=0 (logits/marges).
+- Blocages : package officiel `com.mobiinfer.demo` n'a pas acc?s aux 31 Go de mod?les du package harnais `com.hexora.harness` ; harnais actuel incompatible JNI avec libs 0.5.7 (m?thodes `setSamplingTemperatureNative`, `startLocalApiNative` etc. absentes) ; REA ELF indisponible sur Windows (limite d'outillage, pas de blocage binaire).
+- T?l?phone : APK harnais officielle restaur?e, `runtime.json` remis `{"draft_n_max":3,"draft_p_min":0.70}`, ADB Wi-Fi port 5038 ; aucun test en cours.
