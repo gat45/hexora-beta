@@ -1,0 +1,17 @@
+propriete debug.mobiinfer.* stale: debug.mobiinfer.force_backend=auto
+propriete debug.mobiinfer.* stale: debug.mobiinfer.q4_force_ckpt=0
+Active runtime backend: NPU_HEXAGON (Hexagon NPU (v81))
+backend=NPU_HEXAGON desc=Hexagon NPU (v81) firstInit=true
+Runtime backend=NPU_HEXAGON (Hexagon NPU (v81)) tight_vmem=0 arch=v81 n_batch=8 n_ctx=16384 moe_bundle=1 dense_sf=0
+MoE runtime: chunk_paging auto-geometry: W=84 (cache=76 + prefetch=8) rows=4 K=4 chunk_slots=21 base=2
+MoE runtime: draft = /data/user/0/com.hexora.harness/files/models/qwen4-35b-a3b-q40/models/Qwen4-35B-A3B-Dflash2-Q4_0.gguf (n_max=3 p_min=0.70 ddtree=0 rows=4 temp=1.30 top_k=4)
+MoE runtime: expert configuration: cache=76 prefetch=8 io_threads=8 dynamic_window=1 baseless=0 chunk_paging=1
+MoE runtime: expert window: ready=1 dynamic_env=1 width=76 window_mib=5670.0 full_mib=0.0 pool_mib=0.0 generation=0 load_ready_ms=8216
+HTP disabled (chipset policy or crash-guard fallback); using Vulkan GPU / CPU
+ggml device[0]: name=Vulkan0 desc=Adreno (TM) 840 type=2 free=19223MiB total=19223MiB
+ggml device[1]: name=CPU desc=CPU type=0 free=15112MiB total=15112MiB
+Active runtime backend: GPU_VULKAN (Vulkan GPU (Adreno (TM) 840))
+backend=GPU_VULKAN desc=Vulkan GPU (Adreno (TM) 840) firstInit=true
+Runtime backend=GPU_VULKAN (Vulkan GPU (Adreno (TM) 840)) tight_vmem=0 arch=v-1 n_batch=8 n_ctx=16384 moe_bundle=1 dense_sf=0
+HTP tiled expert bundle cannot run on backend GPU_VULKAN; switch to standard un-tiled GGUF
+échec load rc=3: [soc=SM8850, arch=unavailable, htp=0] HTP tiled expert bundle cannot run on backend GPU_VULKAN; switch to standard un-tiled GGUF
