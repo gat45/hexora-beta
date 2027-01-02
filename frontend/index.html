@@ -418,13 +418,13 @@
   <dialog id="local-dialog" class="dialog" aria-labelledby="local-title">
     <form class="dialog-body" id="local-form">
       <h2 id="local-title">Assistant local</h2>
-      <p>Aucun enregistrement dans le chat. Sans recherche web. Essaie « Batterie », « RAM », « Thermique » ou « Résume : … ».</p>
+      <p>Aucun enregistrement dans le chat. Sans recherche web. Essaie « Quelle est la température de mon téléphone ? », « RAM », « Thermique » ou « Version ColorOS ». Pour AICore : « Résume : … ». Qwen4 est proposé uniquement si nécessaire, avec ton accord.</p>
       <textarea id="local-input" rows="4" maxlength="4096" required aria-label="Demande locale" style="width:100%;font:inherit"></textarea>
       <p id="local-output" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:32vh;overflow:auto"></p>
       <div class="dialog-actions" style="flex-wrap:wrap">
         <button type="button" id="local-close" class="btn">Fermer</button>
         <button type="submit" class="btn primary" value="auto">Répondre en local</button>
-        <button type="submit" class="btn" value="qwen4">Demander à Qwen4 (reste chargé)</button>
+        <button type="submit" class="btn" id="local-qwen" value="qwen4" hidden>Demander à Qwen4 (peut rester chargé)</button>
       </div>
     </form>
   </dialog>
