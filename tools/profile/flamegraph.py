@@ -30,32 +30,41 @@ def _filter(events: list[dict], phase: str, layers: set[str] | None) -> list[dic
 
 
 def build_tree(events: list[dict]) -> list[dict]:
+    """Only infer nesting on one emitter/process/thread and valid intervals.
+    Cross-thread/IPC relations are not CPU stacks. Ambiguous IDs remain roots.
+    Weights are aggregate scoped wall durations, never CPU sampling time.
+    """
     nodes = []
-    by_id = {}
+    by_id = defaultdict(list)
     for idx, ev in enumerate(events):
+        if ev.get("ph", "X") != "X" or float(ev.get("dur_ns", 0)) <= 0:
+            continue
+        lane = (str(ev.get("trace_source", "")), ev.get("pid", 0), ev.get("tid", 0))
+        start = float(ev.get("ts_ns", 0))
+        dur = float(ev.get("dur_ns", 0))
         node = {
             "idx": idx, "span_id": ev.get("span_id", 0), "parent_id": ev.get("parent_id", 0),
             "name": str(ev.get("name", "")), "layer": ev.get("layer", "CPU"),
-            "phase": ev.get("phase", "cpu"), "dur_ns": float(ev.get("dur_ns", 0)),
-            "children": [], "self_ns": 0.0,
+            "phase": ev.get("phase", "cpu"), "dur_ns": dur, "start": start, "end": start + dur,
+            "lane": lane, "children": [], "self_ns": 0.0,
         }
         nodes.append(node)
         if node["span_id"]:
-            by_id[node["span_id"]] = node
+            by_id[(lane, node["span_id"])].append(node)
     roots = []
-    for node in nodes:
-        parent = by_id.get(node["parent_id"]) if node["parent_id"] else None
-        if parent is not None and parent is not node:
+    for node in sorted(nodes, key=lambda n: (n["start"], -n["dur_ns"], n["idx"])):
+        matches = by_id.get((node["lane"], node["parent_id"]), [])
+        parent = matches[0] if node["parent_id"] and len(matches) == 1 else None
+        # Strict containment (one strict bound) prevents cycles and ambiguous equal intervals.
+        contained = parent and parent is not node and parent["start"] <= node["start"] and node["end"] <= parent["end"] and (parent["start"] < node["start"] or node["end"] < parent["end"])
+        # Synchronous sibling scopes cannot overlap. Do not invent exclusive time.
+        disjoint = contained and all(c["end"] <= node["start"] or node["end"] <= c["start"] for c in parent["children"])
+        if disjoint:
             parent["children"].append(node)
         else:
             roots.append(node)
-    # temps exclusif = duree - somme des enfants directs (borne a 0)
     for node in nodes:
-        child_sum = sum(c["dur_ns"] for c in node["children"])
-        self_ns = node["dur_ns"] - min(node["dur_ns"], child_sum)
-        if not node["children"] and self_ns <= 0:
-            self_ns = node["dur_ns"]
-        node["self_ns"] = max(self_ns, node["dur_ns"] * 0.001 if node["dur_ns"] > 0 else 0.0)
+        node["self_ns"] = max(0.0, node["dur_ns"] - sum(c["dur_ns"] for c in node["children"]))
     return roots
 
 
@@ -110,7 +119,7 @@ def render_svg(events: list[dict], width: int = 1400, row_height: int = 18,
         max_d = max(max_d, depth_of(root))
     height = min(max_depth, max_d) * row_height + 28
     header = (f'<text x="8" y="16" font-size="12" font-family="sans-serif" fill="#e6e6e6">'
-              f'{html.escape(title)} — {len(events)} spans — {total / 1_000_000.0:.1f} ms</text>')
+              f'{html.escape(title)} — {len(events)} entrées — {total / 1_000_000.0:.1f} ms agrégées (pas CPU)</text>')
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}">'

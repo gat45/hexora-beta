@@ -60,7 +60,7 @@ def compare_traces(baseline: list[dict], candidate: list[dict], threshold_pct: f
             bp95 = b.get("p95_ms", 0.0)
             cp95 = c.get("p95_ms", 0.0)
             delta = None
-            if bp95 > 0:
+            if b and c and bp95 > 0:
                 delta = round((cp95 - bp95) / bp95 * 100.0, 2)
             rows.append({
                 "key": list(key),
@@ -76,7 +76,7 @@ def compare_traces(baseline: list[dict], candidate: list[dict], threshold_pct: f
         for row in rows:
             if not row["baseline"] or not row["candidate"]:
                 continue
-            if row["baseline"].get("count", 0) < min_count:
+            if min(row["baseline"].get("count", 0), row["candidate"].get("count", 0)) < min_count:
                 continue
             delta = row["p95_delta_pct"]
             if delta is None:
@@ -92,6 +92,7 @@ def compare_traces(baseline: list[dict], candidate: list[dict], threshold_pct: f
     span_rows = mk_rows(base_spans, cand_spans)
     regressions, improvements = classify(span_rows)
     return {
+        "metric": "scoped wall durations, not exclusive CPU; compare only matched workload and build provenance",
         "threshold_pct": threshold_pct,
         "min_count": min_count,
         "layers": mk_rows(base_layers, cand_layers),
@@ -102,7 +103,7 @@ def compare_traces(baseline: list[dict], candidate: list[dict], threshold_pct: f
 
 
 def to_markdown(report: dict, title: str = "Comparaison Hexora-Beta vs Nexus-Hexora") -> str:
-    lines = [f"# {title}", "", "## Par couche", "",
+    lines = [f"# {title}", "", "Durées de spans (temps écoulé), pas temps CPU exclusif. Comparer uniquement à charge et provenance identiques.", "", "## Par couche", "",
              "| Couche | Base n | Base p50 ms | Base p95 ms | Candidat n | Candidat p50 ms | Candidat p95 ms | Delta p95 |",
              "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for row in report["layers"]:
@@ -116,7 +117,7 @@ def to_markdown(report: dict, title: str = "Comparaison Hexora-Beta vs Nexus-Hex
         )
     lines += ["", "## Regressions p95", ""]
     if not report["regressions"]:
-        lines.append("Aucune regression au seuil.")
+        lines.append("Aucune regression classée au seuil (couverture et effectifs à vérifier).")
     else:
         lines += ["| Couche | Span | Phase | Base p95 ms | Candidat p95 ms | Delta |",
                   "|---|---|---|---:|---:|---:|"]
@@ -126,7 +127,7 @@ def to_markdown(report: dict, title: str = "Comparaison Hexora-Beta vs Nexus-Hex
                          f"{row['candidate']['p95_ms']:.3f} | {row['p95_delta_pct']:+.1f} % |")
     lines += ["", "## Ameliorations p95", ""]
     if not report["improvements"]:
-        lines.append("Aucune amelioration au seuil.")
+        lines.append("Aucune amelioration classée au seuil (couverture et effectifs à vérifier).")
     else:
         lines += ["| Couche | Span | Phase | Base p95 ms | Candidat p95 ms | Delta |",
                   "|---|---|---|---:|---:|---:|"]

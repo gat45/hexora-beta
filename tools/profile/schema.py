@@ -39,7 +39,7 @@ def validate_event(event: dict) -> list[str]:
 def read_jsonl(paths: Iterable[str | Path]) -> tuple[list[dict], list[str]]:
     events: list[dict] = []
     warnings: list[str] = []
-    for raw_path in paths:
+    for source_index, raw_path in enumerate(paths):
         p = Path(raw_path)
         if not p.exists():
             warnings.append(f"missing trace file: {p}")
@@ -60,6 +60,8 @@ def read_jsonl(paths: Iterable[str | Path]) -> tuple[list[dict], list[str]]:
             if errs:
                 warnings.append(f"{p.name}:{lineno}: " + "; ".join(errs))
                 continue
+            # File namespace: independent emitters restart their local counters.
+            ev["trace_source"] = f"{source_index}:{p.name}"
             events.append(ev)
     return events, warnings
 
@@ -72,16 +74,20 @@ def to_chrome(events: Iterable[dict], separate_accel: bool = True) -> list[dict]
     out: list[dict] = []
     seen_tracks: set[tuple[int, int, str]] = set()
     seen_processes: dict[int, str] = {}
+    lane_ids: dict[tuple, int] = {}
     for ev in events:
         layer = ev["layer"]
         phase = ev["phase"]
         pid = int(ev.get("pid", 0))
         tid = int(ev.get("tid", 0))
-        if separate_accel and (layer in ACCEL_LAYERS or phase == "accel"):
-            pid = _synthetic_pid(layer)
-            tid = 1
+        original_pid, original_tid = pid, tid
+        source = str(ev.get("trace_source", ""))
         name = str(ev["name"])
         track = str(ev.get("track") or layer)
+        if separate_accel and (layer in ACCEL_LAYERS or phase == "accel"):
+            pid = _synthetic_pid(layer)
+            lane_key = (pid, source, original_pid, original_tid, track)
+            tid = lane_ids.setdefault(lane_key, len(lane_ids) + 1)
         if pid not in seen_processes:
             seen_processes[pid] = layer if pid >= 900000 else f"pid:{pid}"
             out.append({
@@ -99,6 +105,7 @@ def to_chrome(events: Iterable[dict], separate_accel: bool = True) -> list[dict]
         args.update({
             "layer": layer, "phase": phase, "track": track,
             "span_id": ev.get("span_id", 0), "parent_id": ev.get("parent_id", 0),
+            "trace_source": source, "original_pid": original_pid, "original_tid": original_tid,
         })
         chrome = {
             "name": name,
@@ -149,11 +156,13 @@ def load_events(path: str | Path) -> list[dict]:
         events.append({
             "schema": SCHEMA,
             "span_id": args.get("span_id", 0), "parent_id": args.get("parent_id", 0),
-            "pid": item.get("pid", 0), "tid": item.get("tid", 0),
+            "pid": args.get("original_pid", item.get("pid", 0)),
+            "tid": args.get("original_tid", item.get("tid", 0)),
+            "trace_source": args.get("trace_source", ""),
             "layer": layer, "phase": phase, "track": args.get("track", ""),
             "name": item.get("name", ""), "ph": item.get("ph", "X"),
             "ts_ns": float(item.get("ts", 0)) * 1000.0,
             "dur_ns": float(item.get("dur", 0)) * 1000.0,
-            "args": {k: v for k, v in args.items() if k not in ("layer", "phase", "track", "span_id", "parent_id")},
+            "args": {k: v for k, v in args.items() if k not in ("layer", "phase", "track", "span_id", "parent_id", "trace_source", "original_pid", "original_tid")},
         })
     return events
