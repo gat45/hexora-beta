@@ -392,7 +392,14 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
     body.tool_choice = 'auto';
   }
   if (provider.thinkingKwarg) body.chat_template_kwargs = { enable_thinking: false };
-  if (provider.extraBody && typeof provider.extraBody === 'object') Object.assign(body, provider.extraBody);
+  if (provider.extraBody && typeof provider.extraBody === 'object') {
+    if (strict && Object.keys(provider.extraBody).length) throw new Error('Contrat Hexora Q40 : extraBody interdit.');
+    Object.assign(body, provider.extraBody);
+  }
+  if (strict && (body.max_tokens > 128 || Buffer.byteLength(JSON.stringify(body), 'utf8') > 65536 ||
+      body.tools || body.messages.some(m => m.role === 'tool'))) {
+    throw new Error('Contrat Hexora Q40 : charge finale invalide.');
+  }
 
   const headers = { 'Content-Type': 'application/json' };
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;

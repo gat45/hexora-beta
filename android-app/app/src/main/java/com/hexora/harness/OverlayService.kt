@@ -59,7 +59,17 @@ class OverlayService : Service() {
     @Volatile private var destroyed = false
     private var density = 1f
     private val ui = Handler(Looper.getMainLooper())
-    private fun onUi(block: () -> Unit) { ui.post(block) }
+    private val sendOps = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "hexora-overlay-chat").apply { isDaemon = true }
+    }
+    private val speakOps = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "hexora-overlay-speak").apply { isDaemon = true }
+    }
+    private val activeConns = java.util.Collections.synchronizedSet(mutableSetOf<HttpURLConnection>())
+    private fun onUi(block: () -> Unit) {
+        if (destroyed) return
+        ui.post { if (!destroyed) block() }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -329,24 +339,37 @@ class OverlayService : Service() {
 
     private fun api(method: String, path: String, json: String? = null, readTimeoutMs: Int = 120000): String {
         val token = BridgeService.getOrCreateToken(this)
-        val conn = (URL("http://127.0.0.1:4317$path").openConnection() as HttpURLConnection).apply {
-            requestMethod = method
-            connectTimeout = 4000
-            readTimeout = readTimeoutMs
-            setRequestProperty("Authorization", "Bearer $token")
-            if (json != null) {
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-            }
-        }
+        val conn = (URL("http://127.0.0.1:4317$path").openConnection() as HttpURLConnection)
+        activeConns.add(conn)
         try {
+            conn.apply {
+                requestMethod = method
+                connectTimeout = 4000
+                readTimeout = readTimeoutMs
+                setRequestProperty("Authorization", "Bearer $token")
+                if (json != null) {
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    outputStream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                }
+            }
             val code = conn.responseCode
             val stream = if (code >= 400) conn.errorStream else conn.inputStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val body = StringBuilder()
+                val buffer = CharArray(4096)
+                while (true) {
+                    val count = reader.read(buffer)
+                    if (count < 0) break
+                    if (body.length + count > 2_000_000) throw IOException("Réponse trop volumineuse")
+                    body.append(buffer, 0, count)
+                }
+                body.toString()
+            } ?: ""
             if (code >= 400) throw IOException("HTTP $code ${text.take(180)}")
             return text
         } finally {
+            activeConns.remove(conn)
             conn.disconnect()
         }
     }
@@ -374,7 +397,7 @@ class OverlayService : Service() {
         onUi {
             val rv = responseView ?: return@onUi
             val old = rv.text?.toString().orEmpty()
-            rv.text = if (old.isBlank()) line else "$old\n\n$line"
+            rv.text = (if (old.isBlank()) line else "$old\n\n$line").takeLast(32768)
             scrollView?.post { scrollView?.fullScroll(View.FOCUS_DOWN) }
         }
     }
@@ -402,8 +425,9 @@ class OverlayService : Service() {
         busy = true
         appendLine("Vous : $text")
         setUiState("réflexion…", true)
-        Thread {
+        sendOps.execute {
             try {
+                if (destroyed) return@execute
                 var sid = ensureSession()
                 var raw = try {
                     api("POST", "/api/sessions/$sid/messages", JSONObject().put("text", text).toString(), 180000)
@@ -415,29 +439,39 @@ class OverlayService : Service() {
                     } else throw e
                 }
                 var answer = ""
-                var streamed = ""
+                val streamed = StringBuilder()
+                var complete = false
+                var receivedAnswer = false
                 var error = ""
                 var pending = false
                 for (line in raw.lineSequence()) {
                     val l = line.trim()
                     if (!l.startsWith("data:")) continue
                     val payload = l.removePrefix("data:").trim()
-                    if (payload == "[DONE]" || payload.isEmpty()) continue
+                    if (payload == "[DONE]") { complete = true; break }
+                    if (payload.isEmpty()) continue
                     try {
                         val o = JSONObject(payload)
                         when (o.optString("type")) {
-                            "text" -> streamed += o.optString("text", "")
-                            "done" -> answer = o.optString("message", streamed)
+                            "text" -> streamed.append(o.optString("text", ""))
+                            "done" -> {
+                                receivedAnswer = true
+                                answer = o.optString("message", streamed.toString())
+                            }
                             "error" -> error = o.optString("message", "erreur agent")
                             "confirmation" -> pending = true
                         }
-                    } catch (_: Exception) {}
+                    } catch (e: org.json.JSONException) {
+                        throw IOException("Événement SSE invalide", e)
+                    }
                 }
+                if (!complete) throw IOException("Flux interrompu avant [DONE]")
+                if (!receivedAnswer && !pending && error.isEmpty()) throw IOException("Réponse sans événement final")
                 val finalText = when {
                     pending -> "Action sensible en attente de confirmation : ouvre l'application Hexora pour valider ou refuser."
                     error.isNotEmpty() -> "Erreur : $error"
                     answer.isNotBlank() -> answer
-                    streamed.isNotBlank() -> streamed
+                    streamed.isNotBlank() -> streamed.toString()
                     else -> "Réponse vide."
                 }
                 appendLine("Hexora : $finalText")
@@ -449,24 +483,26 @@ class OverlayService : Service() {
             } finally {
                 busy = false
             }
-        }.start()
+        }
     }
 
     private fun speak(text: String) {
         val clean = text.replace(Regex("```[\\s\\S]*?```"), " ").replace(Regex("[#*`_>]"), " ")
             .take(1000)
         if (clean.isBlank()) return
-        Thread {
+        speakOps.execute {
+            if (destroyed) return@execute
             try { api("POST", "/api/oem/speak", JSONObject().put("text", clean).toString(), 120000) } catch (_: Exception) {}
-        }.start()
+        }
     }
 
     private fun listen() {
         if (busy) return
         busy = true
         setUiState("écoute…", true)
-        Thread {
+        sendOps.execute {
             try {
+                if (destroyed) return@execute
                 val raw = api("POST", "/api/oem/listen", JSONObject().put("language", "fr-FR").put("timeout_ms", 6000).toString(), 25000)
                 val o = JSONObject(raw)
                 val text = o.optString("text", "").trim()
@@ -486,17 +522,31 @@ class OverlayService : Service() {
                 busy = false
                 onUi { micBtn?.isEnabled = true; sendBtn?.isEnabled = true; inputView?.isEnabled = true }
             }
-        }.start()
+        }
     }
 
     override fun onDestroy() {
         destroyed = true
         active = false
+        ui.removeCallbacksAndMessages(null)
+        sendOps.shutdownNow()
+        speakOps.shutdownNow()
+        synchronized(activeConns) {
+            for (c in activeConns) runCatching { c.disconnect() }
+            activeConns.clear()
+        }
         try { panel?.let { if (it.parent != null) wm.removeView(it) } } catch (_: Exception) {}
         try { orb?.let { if (orbAdded) wm.removeView(it) } } catch (_: Exception) {}
         orbAdded = false
         panel = null
         orb = null
+        responseView = null
+        inputView = null
+        statusView = null
+        sendBtn = null
+        micBtn = null
+        ttsBtn = null
+        scrollView = null
         super.onDestroy()
     }
 }

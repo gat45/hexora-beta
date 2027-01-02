@@ -10,9 +10,12 @@ import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -34,9 +37,15 @@ object QwenEngineHost {
     private const val EXPECTED_LAYER_BYTES = 452_984_832L
 
     private val lock = Any()
-    private val executor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "hexora-qwen-native").apply { isDaemon = true }
-    }
+    // File native bornee : evite l'accumulation de telemetries/reset en attente.
+    private val executor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(32),
+        { r -> Thread(r, "hexora-qwen-native").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy()
+    )
+    private val pendingNative = AtomicInteger(0)
+    private val pendingCancel = AtomicBoolean(false)
+    private val MAX_PENDING_NATIVE = 8
 
     @Volatile private var state: String = "idle"
     @Volatile private var detail: String = ""
@@ -55,7 +64,7 @@ object QwenEngineHost {
     private var cachedInitDone = false
     @Volatile private var hasSuccessfulLoad = false
     private var engineGeneration = -1
-    private class StopResult(val latch: CountDownLatch, val report: AtomicReference<String>)
+    private class StopResult(val gen: Int, val latch: CountDownLatch, val report: AtomicReference<String>)
     private var currentStop: StopResult? = null
     @Volatile private var handoffTracePath: String = ""
     // P24 : la vision n'est valide que pour une generation de moteur precise.
@@ -347,7 +356,7 @@ object QwenEngineHost {
             identity = ""
             stats = ""
             // Publication sous le même verrou que la décision : l'ordre de la file suit l'état.
-            executor.execute {
+            val submitted = try { executor.execute {
                 try {
                     Thread.sleep(1500)
                     if (cancelled(gen)) return@execute
@@ -369,6 +378,10 @@ object QwenEngineHost {
                     failStart(gen, "erreur: ${t.javaClass.simpleName}: ${t.message}")
                     Log.e(TAG, "chargement moteur: ${t.message}", t)
                 }
+            }; true } catch (_: Throwable) { false }
+            if (!submitted) {
+                started = false
+                state = "erreur: file native saturee"
             }
         }
     }
@@ -543,10 +556,10 @@ object QwenEngineHost {
         val stopGen = generation
         started = false
         if (!poisoned) state = "arrêt demandé"
-        val sr = StopResult(CountDownLatch(1), AtomicReference(""))
+        val sr = StopResult(stopGen, CountDownLatch(1), AtomicReference(""))
         currentStop = sr
         // Publication sous le même verrou que la décision (ordre FIFO avec start/cancel).
-        executor.execute {
+        val queued = try { executor.execute {
             val e: com.mobiinfer.demo.LlamaEngine? = synchronized(lock) {
                 val cur = engine
                 // Ne retirer que le moteur qui n'appartient pas à une génération plus récente.
@@ -557,7 +570,7 @@ object QwenEngineHost {
                 } else null
             }
             val report = if (e != null) cleanupNative(e) else "OK (aucun moteur chargé)"
-            sr.report.set(report)
+            sr.report.set("gen=$stopGen pid=${android.os.Process.myPid()} $report")
             synchronized(lock) {
                 if (!report.startsWith("OK")) {
                     poisoned = true
@@ -575,6 +588,10 @@ object QwenEngineHost {
                 }
                 sr.latch.countDown()
             }
+        }; true } catch (_: Throwable) { false }
+        if (!queued) {
+            sr.report.set("ERREURS: file native saturee")
+            sr.latch.countDown()
         }
         return sr
     }
@@ -589,7 +606,47 @@ object QwenEngineHost {
         val done = try { sr.latch.await(timeoutMs, TimeUnit.MILLISECONDS) } catch (e: InterruptedException) {
             Thread.currentThread().interrupt(); false
         }
-        return if (done) "arrêt terminé : ${sr.report.get()}" else "arrêt en cours (délai ${timeoutMs} ms dépassé)"
+        return if (done) "arrêt terminé [gen=${sr.gen} pid=${android.os.Process.myPid()}] : ${sr.report.get()}"
+        else "arrêt en cours [gen=${sr.gen} pid=${android.os.Process.myPid()} délai ${timeoutMs} ms dépassé]"
+    }
+
+    /** Libère aussi le cache natif (shutdown) : utilisé uniquement à la destruction du service :qwen. */
+    fun shutdownBlocking(timeoutMs: Long = 10000L): String {
+        val sr = synchronized(lock) { requestStopLocked() }
+        try { sr.latch.await((timeoutMs / 2).coerceAtLeast(1000L), TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        val latch = CountDownLatch(1)
+        val report = AtomicReference("ERREURS: arret du moteur non confirme")
+        val queued = try { executor.execute {
+            try {
+                val e = synchronized(lock) {
+                    val cur = cachedEngine
+                    cachedEngine = null
+                    cachedInitDone = false
+                    hasSuccessfulLoad = false
+                    engine = null
+                    engineGeneration = -1
+                    visionLoadedGeneration = -1
+                    visionInFlight?.abandoned = true
+                    visionInFlight = null
+                    cur
+                }
+                report.set(if (e == null) "OK (aucun moteur en cache)" else try {
+                    e.shutdown()
+                    "OK (shutdown natif)"
+                } catch (t: Throwable) {
+                    "ERREURS: shutdown=${t.javaClass.simpleName}:${t.message}"
+                })
+            } finally {
+                latch.countDown()
+            }
+        }; true } catch (_: Throwable) { false }
+        if (!queued) { report.set("ERREURS: file native saturee"); latch.countDown() }
+        try { latch.await(timeoutMs, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        return report.get()
     }
 
     private fun cancelled(gen: Int): Boolean = stopRequested || generation != gen
@@ -609,20 +666,50 @@ object QwenEngineHost {
         synchronized(lock) {
             val e = engine ?: return
             val gen = engineGeneration
-            executor.execute {
-                val stillOwner = synchronized(lock) {
-                    engine === e && engineGeneration == gen && !stopRequested
+            // Coalescing : une seule annulation en attente suffit.
+            if (!pendingCancel.compareAndSet(false, true)) return
+            val queued = try { executor.execute {
+                try {
+                    val stillOwner = synchronized(lock) {
+                        engine === e && engineGeneration == gen && !stopRequested
+                    }
+                    if (stillOwner) try { e.nativeCancelGeneration() } catch (t: Throwable) { Log.w(TAG, "cancel: ${t.message}") }
+                } finally {
+                    pendingCancel.set(false)
                 }
-                if (stillOwner) try { e.nativeCancelGeneration() } catch (t: Throwable) { Log.w(TAG, "cancel: ${t.message}") }
-            }
+            }; true } catch (_: Throwable) { pendingCancel.set(false); false }
+            if (!queued) Log.w(TAG, "cancel: file native saturee")
         }
     }
 
     private fun <T> onNativeSerialized(timeoutMs: Long, fallback: T, block: () -> T): T {
+        if (pendingNative.incrementAndGet() > MAX_PENDING_NATIVE) {
+            pendingNative.decrementAndGet()
+            return fallback
+        }
+        val accounted = AtomicBoolean(true)
+        fun release() { if (accounted.compareAndSet(true, false)) pendingNative.decrementAndGet() }
+        val expired = AtomicBoolean(false)
+        val fut = try {
+            executor.submit(java.util.concurrent.Callable<T> {
+                try {
+                    if (expired.get()) throw java.util.concurrent.CancellationException("expire avant execution")
+                    block()
+                } finally {
+                    release()
+                }
+            })
+        } catch (_: Throwable) {
+            release()
+            return fallback
+        }
         return try {
-            val fut = executor.submit(java.util.concurrent.Callable<T> { block() })
             fut.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (t: Throwable) {
+            // La tache en attente est annulee : elle ne s'executera pas tardivement.
+            expired.set(true)
+            fut.cancel(false)
+            release()
             if (t is InterruptedException) Thread.currentThread().interrupt()
             fallback
         }
@@ -643,6 +730,8 @@ object QwenEngineHost {
             o.put("debug_env_warnings", JSONArray(debugEnvWarnings))
             o.put("stale_debug_props", JSONArray(staleDebugProps))
             o.put("gpu", gpuStatusJson())
+            o.put("dmabuf", dmabufStats())
+            o.put("contention", contentionInfo())
             if (e != null && !stopping) {
                 o.put("moe_stats", runCatching { e.nativeMoeStats() }.getOrNull() ?: JSONObject.NULL)
                 o.put("perf_stats", runCatching { e.readPerformanceStatsNative()?.toList() }.getOrNull() ?: JSONObject.NULL)
@@ -655,8 +744,9 @@ object QwenEngineHost {
     }
 
     fun resetTelemetry(): String {
+        val expectedGen = synchronized(lock) { generation }
         return onNativeSerialized(3000L, "erreur: télémétrie occupée") {
-            val e = synchronized(lock) { if (stopRequested) null else engine }
+            val e = synchronized(lock) { if (stopRequested || generation != expectedGen) null else engine }
             if (e == null) "moteur non chargé" else {
                 val errs = mutableListOf<String>()
                 try { e.resetPerformanceStatsNative() } catch (t: Throwable) { errs += "perf:${t.message}" }
@@ -775,6 +865,52 @@ object QwenEngineHost {
         return out.toString()
     }
 
+    /** Comptage des descripteurs DMA-BUF du processus moteur (fuite = croissance monotone). */
+    private fun dmabufStats(): JSONObject {
+        val out = JSONObject()
+        var fds = 0
+        var dmabuf = 0
+        var bytes = 0L
+        try {
+            val dir = File("/proc/self/fd").listFiles() ?: return out.put("fds", -1)
+            for (fd in dir) {
+                fds += 1
+                val target = try { android.system.Os.readlink(fd.absolutePath) } catch (_: Throwable) { continue }
+                if (!target.contains("dmabuf") && !target.contains("/dma_heap/")) continue
+                dmabuf += 1
+                try {
+                    val info = File("/proc/self/fdinfo/" + fd.name).readText()
+                    val size = Regex("^size:\\s+(\\d+)", RegexOption.MULTILINE).find(info)?.groupValues?.get(1)?.toLongOrNull()
+                    if (size != null) bytes += size
+                } catch (_: Throwable) {}
+            }
+            out.put("fds", fds).put("dmabuf_fds", dmabuf).put("dmabuf_bytes", bytes)
+        } catch (_: Throwable) {
+            out.put("fds", -1)
+        }
+        return out
+    }
+
+    private fun memAvailableKb(): Long = try {
+        val mem = File("/proc/meminfo").readText()
+        Regex("^MemAvailable:\\s+(\\d+)", RegexOption.MULTILINE).find(mem)?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+    } catch (_: Throwable) { -1L }
+
+    /** Indicateurs de contention memoire CPU/GPU/NPU (lecture seule, sans modifier le moteur). */
+    private fun contentionInfo(): JSONObject {
+        val availKb = memAvailableKb()
+        val gpuCompute = (System.getenv("HEXORA_OPENCL") ?: "") == "1" &&
+            listOf("shadow", "mix62", "serial62").contains(System.getenv("HEXORA_HX45") ?: "")
+        val warnings = mutableListOf<String>()
+        if (availKb in 1 until 1200000L) warnings.add("memoire disponible faible (<1.2 Go)")
+        if (gpuCompute) warnings.add("GPU OpenCL compute actif avec HTP : contention memoire/DDR")
+        return JSONObject()
+            .put("mem_available_kb", availKb)
+            .put("gpu_compute", gpuCompute)
+            .put("budget_mb", MEMORY_BUDGET_MB)
+            .put("warnings", JSONArray(warnings))
+    }
+
     /** Lit les props systeme debug.mobiinfer.* non vides (stale apres un sweep). */
     private fun readStaleDebugProps(): List<String> {
         val out = mutableListOf<String>()
@@ -824,7 +960,7 @@ object QwenEngineHost {
             when (hx45) {
                 "" -> warnings.add("HEXORA_OPENCL=1 sans HEXORA_HX45 : HX39 enumere OpenCL seulement, aucun calcul GPU")
                 "control" -> warnings.add("HEXORA_OPENCL=1 + HEXORA_HX45=control : aucun calcul GPU et vpref=0 au resize (pas un controle propre)")
-                "shadow", "mix62", "serial62" -> warnings.add("HEXORA_HX45=$hx45 : mode GPU experimental ; shared_pf/stage2/overlap/prefetch desactives (comparer a restricted)")
+                "shadow", "mix62", "serial62" -> warnings.add("HEXORA_HX45=$hx45 : mode GPU experimental ; shared_pf/stage2/overlap/prefetch desactives (comparer a restricted) ; contention memoire/DDR possible avec HTP/CPU")
                 else -> warnings.add("HEXORA_HX45=$hx45 inconnu de Hexora (aucun mode GPU actif)")
             }
         }
@@ -972,6 +1108,12 @@ object QwenEngineHost {
                 // P28 : ne jamais ignorer silencieusement un echec de configuration native.
                 Log.e(TAG, "Os.setenv configuration draft: ${t.javaClass.simpleName}: ${t.message}")
                 detail = "avertissement config env: ${t.message}"
+            }
+            val availKb = memAvailableKb()
+            if (availKb in 1 until 1500000L) {
+                state = "échec load: mémoire disponible insuffisante (${availKb / 1024} Mo < 1500 Mo)"
+                Log.e(TAG, state)
+                return
             }
             val t0 = System.currentTimeMillis()
             val rc = eng.load(model.absolutePath, experts.absolutePath, MEMORY_BUDGET_MB, CONTEXT_SIZE)

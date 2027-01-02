@@ -163,6 +163,8 @@ class TestHX64(unittest.TestCase):
             return "test"
         calls=[]
         def post(url,body,headers):
+            if url.endswith("/qwen/stop"):
+                return "arr\u00eat termin\u00e9 [gen=1 pid=42] : gen=1 pid=42 OK (stopLocalApi, unload)"
             if body.get("n_predict")==128:
                 calls.append(body["prompt"])
                 return json.dumps(response(body["prompt"]))

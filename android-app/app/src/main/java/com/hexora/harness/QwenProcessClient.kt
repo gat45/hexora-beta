@@ -9,6 +9,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
+import android.os.SystemClock
 import android.util.Log
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -174,6 +175,10 @@ object QwenProcessClient {
         return try {
             val m = build(id)
             m.replyTo = replyMessenger
+            val deadline = android.os.Bundle()
+            deadline.putLong("deadline_ms", SystemClock.elapsedRealtime() + timeoutMs)
+            deadline.putInt("request_id", id)
+            m.data = deadline
             rm.send(m)
             if (p.latch.await(timeoutMs, TimeUnit.MILLISECONDS)) {
                 p.reply ?: ""

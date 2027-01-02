@@ -34,6 +34,75 @@ function contentText(content) {
   return '';
 }
 
+// Estimation conservatrice du nombre de jetons (sans tokenizer cote backend) :
+// ~4 caracteres ASCII par jeton, ~1 jeton par CJK, ~0.75 par autre non-ASCII.
+function estimateTokens(text) {
+  if (!text) return 0;
+  const s = String(text);
+  let units = 0;
+  for (const ch of s) {
+    const cp = ch.codePointAt(0);
+    if ((cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xffef)) units += 4;
+    else if (cp >= 0x80) units += 3;
+    else units += 1;
+  }
+  return Math.ceil(units / 4);
+}
+
+const CONTEXT_TOKEN_BUDGET = 6144;
+const CONTEXT_BYTE_BUDGET = 32768;
+const IMAGE_TOKEN_COST = 256;
+
+function messageSize(message) {
+  let tokens = estimateTokens(contentText(message?.content));
+  let bytes = Buffer.byteLength(contentText(message?.content), 'utf8');
+  if (Array.isArray(message?.content)) {
+    for (const part of message.content) {
+      if (part && part.type === 'image_url') {
+        tokens += IMAGE_TOKEN_COST;
+        bytes += 4096;
+      }
+    }
+  }
+  if (message?.tool_calls) {
+    for (const call of message.tool_calls) {
+      const raw = String(call?.function?.name || '') + String(call?.function?.arguments || '');
+      tokens += estimateTokens(raw);
+      bytes += Buffer.byteLength(raw, 'utf8');
+    }
+  }
+  return { tokens, bytes };
+}
+
+// Delta compact d'une session par rapport a la precedente : un tour qui ajoute
+// des messages n'ecrit que les nouveaux elements dans le journal JSON.
+function sessionDelta(previous, next) {
+  const set = {};
+  const del = [];
+  const append = {};
+  const keys = new Set([...Object.keys(previous || {}), ...Object.keys(next || {})]);
+  for (const key of keys) {
+    if (!(key in (next || {}))) {
+      if (previous && key in previous) del.push(key);
+      continue;
+    }
+    const before = previous ? previous[key] : undefined;
+    const after = next[key];
+    if (key === 'messages' && Array.isArray(before) && Array.isArray(after) && after.length >= before.length) {
+      let prefix = true;
+      for (let i = 0; i < before.length; i++) {
+        if (JSON.stringify(before[i]) !== JSON.stringify(after[i])) { prefix = false; break; }
+      }
+      if (prefix) {
+        if (after.length > before.length) append.messages = after.slice(before.length);
+        continue;
+      }
+    }
+    if (JSON.stringify(before) !== JSON.stringify(after)) set[key] = after;
+  }
+  return { op: 'patch', key: next.id, set, del, append };
+}
+
 // Outils de lecture : ils sont toujours reexecutes, sinon une ancienne mesure serait presentee comme actuelle.
 const READ_ONLY_KINDS = new Set(['device-read', 'diagnostic', 'forensics', 'web', 'text', 'aicore', 'mcp']);
 const READ_ONLY_IDS = new Set([
@@ -83,7 +152,10 @@ export class Agent {
   _releaseSession(sessionId, ac) {
     if (ac && this._aborts.get(sessionId) === ac) this._aborts.delete(sessionId);
     this._active.delete(sessionId);
+    this._deleted.delete(sessionId);
   }
+
+  isSessionActive(id) { return this._active.has(id); }
 
   _combinedSignal(ac, external) {
     if (!external) return ac.signal;
@@ -98,12 +170,24 @@ export class Agent {
     this.store.write('sessions', all);
   }
 
-  save(session) {
+  save(session, { create = false } = {}) {
     if (!session || this._deleted.has(session.id)) return false;
-    session.updatedAt = Date.now();
     const all = this.sessions();
-    all[session.id] = session;
-    this.saveSessions(all);
+    const previous = all[session.id];
+    // No implicit insertion or resurrection; reject stale snapshots.
+    if (create ? Boolean(previous) : !previous) return false;
+    const revision = session._revision ?? 0;
+    if (previous && (previous._revision ?? 0) !== revision) return false;
+    const updated = { ...session, updatedAt: Date.now(), _revision: revision + 1 };
+    if (typeof this.store.update === 'function' && previous) {
+      this.store.update('sessions', [sessionDelta(previous, updated)]);
+    } else if (typeof this.store.update === 'function') {
+      this.store.update('sessions', [{ op: 'set', key: updated.id, value: updated }]);
+    } else {
+      all[session.id] = updated;
+      this.saveSessions(all);
+    }
+    Object.assign(session, updated);
     return true;
   }
 
@@ -163,7 +247,7 @@ export class Agent {
       pending: null,
     };
     this._deleted.delete(session.id);
-    this.save(session);
+    if (!this.save(session, { create: true })) throw new Error("Collision identifiant session");
     return session;
   }
 
@@ -172,26 +256,31 @@ export class Agent {
     const existed = Boolean(all[id]);
     if (!existed && !this._active.has(id)) return false;
     // Toute ecriture ulterieure du tour en cours est ignoree (session supprimee) et le travail est annule.
-    this._deleted.add(id);
+    if (this._active.has(id)) this._deleted.add(id);
     const ac = this._aborts.get(id);
     if (ac) { try { ac.abort(); } catch { /* ignore */ } }
     if (existed) {
-      delete all[id];
-      this.saveSessions(all);
+      if (typeof this.store.update === 'function') {
+        this.store.update('sessions', [{ op: 'del', key: id }]);
+      } else {
+        delete all[id];
+        this.saveSessions(all);
+      }
     }
     return existed;
   }
 
-  setModel(sessionId, provider) {
+  setModel(sessionId, provider, { internal = false } = {}) {
+    if (!internal && this.isSessionActive(sessionId)) return false;
     const session = this.getSession(sessionId);
     const providers = loadProviders(this.store);
     if (!session || !providers[provider]) return false;
     session.provider = provider;
-    this.save(session);
-    return true;
+    return this.save(session);
   }
 
   setAgent(sessionId, agentId) {
+    if (this.isSessionActive(sessionId)) return false;
     const session = this.getSession(sessionId);
     const ag = getAgent(this.store, agentId);
     if (!session || !ag) return false;
@@ -199,12 +288,12 @@ export class Agent {
     if (ag.provider && loadProviders(this.store)[ag.provider]) session.provider = ag.provider;
     if (MODES.includes(ag.mode)) session.mode = ag.mode;
     session.activeSkillIds = Array.isArray(ag.skills) ? [...ag.skills] : [];
-    this.save(session);
-    return true;
+    return this.save(session);
   }
 
   /** Active des competences (skills) pour cette session ; renvoie les avertissements connecteurs. */
   setSkills(sessionId, ids) {
+    if (this.isSessionActive(sessionId)) return null;
     const session = this.getSession(sessionId);
     if (!session) return null;
     const all = listSkills(this.store);
@@ -220,7 +309,7 @@ export class Agent {
     }
     const policy = sessionPolicy(skills, getAgent(this.store, session.agentId));
     if (policy.mode && MODES.includes(policy.mode)) session.mode = policy.mode;
-    this.save(session);
+    if (!this.save(session)) return null;
     return { activeSkillIds: active, warnings };
   }
 
@@ -343,17 +432,22 @@ export class Agent {
   /** Compaction simple par budget de caracteres (~24k), sans jamais couper un appel d'outil
    * de son resultat : on retire les tours les plus anciens jusqu'au prochain message user. */
   trimContext(all) {
-    const sizeOf = (m) =>
-      contentText(m.content).length +
-      (m.tool_calls ? m.tool_calls.reduce((n, c) => n + String(c.function?.name || '').length + String(c.function?.arguments || '').length, 0) : 0);
     let msgs = all.slice();
-    let total = msgs.reduce((n, m) => n + sizeOf(m), 0);
-    const budget = 24000;
-    while (total > budget && msgs.length > 6) {
+    const sizes = msgs.map(messageSize);
+    let tokens = sizes.reduce((n, s) => n + s.tokens, 0);
+    let bytes = sizes.reduce((n, s) => n + s.bytes, 0);
+    const over = () => tokens > CONTEXT_TOKEN_BUDGET || bytes > CONTEXT_BYTE_BUDGET;
+    while (over() && msgs.length > 1) {
+      // Retire des tours complets (jusqu'au prochain message user) sans jamais
+      // couper un appel d'outil de son resultat.
       const cut = msgs.findIndex((m, i) => i > 0 && m.role === 'user');
       if (cut <= 0) break;
-      total -= msgs.slice(0, cut).reduce((n, m) => n + sizeOf(m), 0);
+      for (let i = 0; i < cut; i++) { tokens -= sizes[i].tokens; bytes -= sizes[i].bytes; }
       msgs = msgs.slice(cut);
+      sizes.splice(0, cut);
+    }
+    if (over()) {
+      throw new Error(`Dernier tour au-delà du budget de contexte (${CONTEXT_TOKEN_BUDGET} jetons / ${CONTEXT_BYTE_BUDGET} octets)`);
     }
     return msgs;
   }
@@ -366,11 +460,15 @@ export class Agent {
     if (!ac) return session.id;
     const signal = this._combinedSignal(ac, opts.signal);
     try {
-      if (opts.provider) this.setModel(session.id, opts.provider);
+      if (opts.provider) this.setModel(session.id, opts.provider, { internal: true });
       session = this.getSession(session.id);
       if (!session) return sessionId || '';
 
       const clean = String(text ?? '').trim();
+      if (clean.length > 24000 || (typeof opts.image === 'string' && opts.image.length > 2_000_000)) {
+        emit({ type: 'error', message: 'Message ou image au-delà du budget de contexte.' });
+        return session.id;
+      }
       if (!clean) {
         emit({ type: 'error', message: 'Message vide.' });
         return session.id;
@@ -921,7 +1019,7 @@ export class Agent {
       // Lectures independantes consecutives : executees en parallele (ordre des resultats conserve).
       if (isReadCall(calls[i])) {
         let j = i;
-        while (j < calls.length && isReadCall(calls[j])) j++;
+        while (j < calls.length && j - i < 4 && isReadCall(calls[j])) j++;
         const batch = calls.slice(i, j);
         if (batch.length > 1) {
           for (const c of batch) emit({ type: 'tool_start', id: c.id, toolId: c.toolId, args: c.args });
@@ -1144,12 +1242,25 @@ export class Agent {
       const effectiveProvider = platformState?.ok && platformState.policy?.maxTokens
         ? { ...provider, maxTokens: Math.min(Number(provider.maxTokens) || 768, platformState.policy.maxTokens) }
         : provider;
-      const messages = this.buildMessages(session);
+      let messages;
+      try { messages = this.buildMessages(session); } catch (e) {
+        this.blockTask(session, "contexte hors budget");
+        emit({ type: "error", message: String(e.message || e) });
+        return;
+      }
       if (truncationNote) messages.push({ role: 'system', content: truncationNote });
       if (invalidArgsNote) messages.push({ role: 'system', content: invalidArgsNote });
       if (ndguardNote) messages.push({ role: 'system', content: ndguardNote });
       if (actionNote) messages.push({ role: 'system', content: actionNote });
       if (replanNote) messages.push({ role: 'system', content: replanNote });
+      const remaining = taskNow.deadline ? taskNow.deadline - Date.now() : DEFAULT_DEADLINE_MS;
+      if (remaining <= 0) {
+        this.blockTask(session, 'echeance depassee');
+        emit({ type: 'error', message: 'Echeance de tâche dépassée.' });
+        return;
+      }
+      const deadlineSignal = AbortSignal.timeout(Math.min(remaining, 2147483647));
+      const modelSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
       let streamed = '';
       let result;
       const modelStarted = Date.now();
@@ -1160,10 +1271,11 @@ export class Agent {
           messages,
           tools,
           (delta) => {
+            if (modelSignal.aborted) return;
             streamed += delta;
             emit({ type: 'text', text: delta });
           },
-          { signal },
+          { signal: modelSignal },
         );
         this.addTrace(session, {
           type: 'model_end', step, durationMs: Date.now() - modelStarted,
@@ -1173,6 +1285,11 @@ export class Agent {
       } catch (e) {
         if (this._deleted.has(session.id)) return;
         this.addTrace(session, { type: 'model_error', step, durationMs: Date.now() - modelStarted, error: String(e?.message || e).slice(0, 200) });
+        if (deadlineSignal.aborted) {
+          this.blockTask(session, "echeance depassee");
+          emit({ type: "error", message: "Echeance de tâche dépassée." });
+          return;
+        }
         if (e?.name === 'AbortError' || signal?.aborted) {
           emit({ type: 'error', message: 'Generation arretee.' });
           this.blockTask(session, 'arret demande');
@@ -1192,6 +1309,11 @@ export class Agent {
       if (signal?.aborted) {
         emit({ type: 'error', message: 'Generation arretee.' });
         this.blockTask(session, 'arret demande');
+        return;
+      }
+      if (deadlineSignal.aborted || (taskNow.deadline && Date.now() >= taskNow.deadline)) {
+        this.blockTask(session, 'echeance depassee');
+        emit({ type: 'error', message: 'Echeance de tâche dépassée.' });
         return;
       }
       transientRetries = 0;

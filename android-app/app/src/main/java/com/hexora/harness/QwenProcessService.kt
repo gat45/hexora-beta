@@ -59,15 +59,44 @@ class QwenProcessService : Service() {
     override fun onDestroy() {
         Log.i(tag, "service :qwen detruit pid=${Process.myPid()}")
         try { QwenEngineHost.stop() } catch (_: Throwable) {}
-        worker.quitSafely()
-        lifecycle.quitSafely()
+        // Libere aussi le cache natif (shutdown) hors du thread principal pour
+        // relacher DMA-BUF/HTP ; le thread non-daemon garde le processus le temps du cleanup.
+        Thread({
+            val r = try { QwenEngineHost.shutdownBlocking(10000L) } catch (t: Throwable) {
+                "ERREURS: ${t.javaClass.simpleName}: ${t.message}"
+            }
+            Log.i(tag, "arret moteur complet: $r")
+            worker.quitSafely()
+            lifecycle.quitSafely()
+        }, "qwen-shutdown").apply { isDaemon = false }.start()
         super.onDestroy()
+    }
+
+    private fun sendReply(msg: Message, reply: String) {
+        val target = msg.replyTo ?: return
+        try {
+            val r = Message.obtain()
+            r.what = msg.arg1
+            val b = android.os.Bundle()
+            b.putString("reply", reply)
+            r.data = b
+            target.send(r)
+        } catch (t: Throwable) {
+            Log.w(tag, "reponse IPC impossible: ${t.message}")
+        }
     }
 
     private fun handle(msg: Message) {
         val id = msg.arg1
         var reply = ""
         var restartAfterReply = false
+        val deadline = msg.data?.getLong("deadline_ms", 0L) ?: 0L
+        if (deadline > 0L && android.os.SystemClock.elapsedRealtime() > deadline) {
+            // Requete expiree cote client : ne jamais executer stop/start/vision tardivement.
+            Log.w(tag, "requete IPC ${msg.what} id=$id expiree, ignoree")
+            sendReply(msg, "erreur: requete expiree")
+            return
+        }
         try {
             when (msg.what) {
                 QwenIpc.MSG_ENSURE_STARTED -> {
@@ -123,20 +152,7 @@ class QwenProcessService : Service() {
             reply = "erreur: ${t.javaClass.simpleName}: ${t.message}"
             Log.e(tag, "traitement ${msg.what}: ${t.message}", t)
         }
-        if (msg.replyTo != null) {
-            try {
-                // Messenger ne marshal que des Bundle/Parcelable dans Message.obj :
-                // la reponse texte passe donc par data.
-                val r = Message.obtain()
-                r.what = id
-                val b = android.os.Bundle()
-                b.putString("reply", reply)
-                r.data = b
-                msg.replyTo.send(r)
-            } catch (t: Throwable) {
-                Log.w(tag, "reponse IPC impossible: ${t.message}")
-            }
-        }
+        sendReply(msg, reply)
         if (restartAfterReply) {
             // A03 : tuer depuis le looper principal ; worker.quitSafely() dans onDestroy
             // n'annule pas ce message (contrairement a un post sur le HandlerThread).

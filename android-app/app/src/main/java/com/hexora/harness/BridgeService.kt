@@ -75,8 +75,15 @@ class BridgeService : Service() {
     private val closer = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "hexora-bridge-deadline").apply { isDaemon = true }
     }
-    private val controlOps = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "hexora-bridge-control").apply { isDaemon = true }
+    // File de controle bornee : un stop/relance tardif est rejete rapidement (503).
+    private val controlOps = java.util.concurrent.ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue<Runnable>(4),
+        { r -> Thread(r, "hexora-bridge-control").apply { isDaemon = true } },
+        java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+    )
+    // Annulation de generation hors du thread watchdog (IPC potentiellement bloquant).
+    private val cancelOps = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "hexora-bridge-cancel").apply { isDaemon = true }
     }
     private val aiCoreLogLock = Any()
     private val generationLock = ReentrantLock()
@@ -187,10 +194,13 @@ class BridgeService : Service() {
         Thread({
             runCatching {
                 val pid = File(filesDir, "backend/backend.pid").readText().trim().toIntOrNull()
-                if (pid != null && pid > 0) {
+                // N'arrete le backend que si son identite PID+starttime correspond encore
+                // (evite de tuer un processus recent reutilisant le meme PID).
+                if (pid != null && pid > 0 && isSameBackend(pid)) {
                     runCatching { android.system.Os.kill(pid, 15) }
                 }
-                // Le processus Node lance via su vit en domaine magisk : pkill root fiable.
+                // Le processus Node lance via su vit en domaine magisk : pkill root fiable
+                // uniquement si la ligne de commande correspond au backend embarque.
                 rootExec("pkill -f \"[l]ibnode.so ./server.mjs\" 2>/dev/null; true", 4000)
             }
         }, "hexora-bridge-teardown").apply { isDaemon = true }.start()
@@ -203,6 +213,7 @@ class BridgeService : Service() {
         workers.shutdownNow()
         longOps.shutdownNow()
         controlOps.shutdownNow()
+        cancelOps.shutdownNow()
         closer.shutdownNow()
         super.onDestroy()
     }
@@ -369,7 +380,9 @@ class BridgeService : Service() {
             val timer = closer.schedule({
                 runCatching { socket.close() }
                 if (path == "/qwen/complete") {
-                    runCatching { QwenProcessClient.cancelGeneration(applicationContext) }
+                    try {
+                        cancelOps.execute { runCatching { QwenProcessClient.cancelGeneration(applicationContext) } }
+                    } catch (_: Throwable) {}
                 }
             }, remaining, TimeUnit.MILLISECONDS)
             if (control) {
@@ -1867,11 +1880,53 @@ class BridgeService : Service() {
     private fun backendHealthy(): Boolean =
         httpOk("http://127.0.0.1:4317/api/health", mapOf("Authorization" to "Bearer $authToken"))
 
+    private fun procStartTicks(pid: Int): Long? {
+        fun parse(text: String): Long? {
+            val end = text.lastIndexOf(')')
+            if (end < 0) return null
+            val rest = text.substring(end + 1).trim().split(Regex("\\s+"))
+            // field 3 = state -> index 0 ; field 22 = starttime -> index 19
+            return rest.getOrNull(19)?.toLongOrNull()
+        }
+        return try { parse(File("/proc/$pid/stat").readText()) } catch (_: Throwable) {
+            try { parse(rootExec("cat /proc/$pid/stat 2>/dev/null", 2000)) } catch (_: Throwable) { null }
+        }
+    }
+
+    private fun readBackendIdentity(pid: Int): Long? {
+        return try {
+            val parts = File(filesDir, "backend/backend.identity").readText().trim().split(Regex("\\s+"))
+            if (parts.getOrNull(0)?.toIntOrNull() != pid) return null
+            parts.getOrNull(1)?.toLongOrNull()
+        } catch (_: Throwable) { null }
+    }
+
+    /** Verifie PID + starttime (et cmdline si lisible) avant tout signal au backend. */
+    private fun isSameBackend(pid: Int): Boolean {
+        if (pid <= 0 || pid == android.os.Process.myPid()) return false
+        val recorded = readBackendIdentity(pid)
+        val actual = procStartTicks(pid)
+        if (recorded != null) {
+            if (actual == null || actual != recorded) return false
+        } else {
+            val cmd = runCatching {
+                String(File("/proc/$pid/cmdline").readBytes(), Charsets.UTF_8).replace('\u0000', ' ')
+            }.getOrNull()
+            if (cmd.isNullOrBlank() || !(cmd.contains("libnode.so") && cmd.contains("server.mjs"))) return false
+        }
+        val cmd = runCatching {
+            String(File("/proc/$pid/cmdline").readBytes(), Charsets.UTF_8).replace('\u0000', ' ')
+        }.getOrNull()
+        if (!cmd.isNullOrBlank() && !(cmd.contains("libnode.so") && cmd.contains("server.mjs"))) return false
+        return true
+    }
+
     private fun backendProcessAlive(): Boolean {
         val pid = runCatching {
             File(filesDir, "backend/backend.pid").readText().trim().toIntOrNull()
         }.getOrNull() ?: return false
         if (pid <= 0) return false
+        if (!isSameBackend(pid)) return false
         // Le backend tourne sous le meme uid mais en domaine magisk : /proc/<pid> est refuse par
         // SELinux. Un signal 0 (existence) est autorise pour le meme uid et ne depend pas de /proc.
         return try {
@@ -1969,9 +2024,11 @@ class BridgeService : Service() {
                     logFile.appendText("--- demarrage non-root ${java.util.Date()} ---\n")
                     val libPath = applicationInfo.nativeLibraryDir + ":" + nodelibsDir.absolutePath
                     val launch = File(runtimeDir, "launch.sh")
+                    val identityFile = File(runtimeDir, "backend.identity")
                     launch.writeText(buildString {
                         append("#!/system/bin/sh\n")
                         append("echo \$\$ > '${pidFile.absolutePath}'\n")
+                        append("echo \"\$\$ \$(awk '{print \$22}' /proc/\$\$/stat 2>/dev/null)\" > '${identityFile.absolutePath}'\n")
                         append("exec >> '${logFile.absolutePath}' 2>&1\n")
                         append("echo \"start uid=\$(id -u) ctx=\$(cat /proc/self/attr/current 2>/dev/null)\"\n")
                         val srcDir = runCatching { server.parentFile!!.canonicalPath }.getOrDefault(server.parentFile!!.absolutePath)

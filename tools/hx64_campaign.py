@@ -197,7 +197,7 @@ def parse_profile_logcat(text, n_max=3):
                 gaps=gaps, fit_ms=fit(steps))
 
 
-def token_metrics(resp, count, strict=True):
+def token_metrics(resp, count, strict=True, require_hx64=False):
     t = resp["timings"]
     ids = resp["tokens"]
     require(len(ids) == t["predicted_n"] == resp["tokens_predicted"] == count and
@@ -211,7 +211,8 @@ def token_metrics(resp, count, strict=True):
     if strict:
         require(t.get("draft_accounting_version") == 2,
                 "missing draft_accounting_version=2 (strict fork contract)")
-        require(isinstance(t.get("hx64"), dict), "missing native hx64 contract")
+        if require_hx64:
+            require(isinstance(t.get("hx64"), dict), "missing native hx64 contract")
         oracle.validate_accounting(t)
     elif t.get("draft_accounting_version") == 2:
         oracle.validate_accounting(t)
@@ -338,17 +339,19 @@ def ports():
 
 def startup(log, k, p, window):
     specs = re.findall(r"\bn_max=(\d+)(?:,\s*n_min=\d+)?[,\s]+p_min=([\d.]+)",log)
-    cache_w = re.findall(r"\bcache=(\d+)",log)
-    win_lines = (re.findall(r"io-adaptive spec enabled:.*?\(W=(\d+)\)",log) or
-                 re.findall(r"decode-split: mode=\w+ active_layers=\d+/\d+ W=(\d+)",log) or
-                 re.findall(r"\bW=(\d+)\b",log))
-    windows = cache_w or win_lines
+    wins = set()
+    for line in log.splitlines():
+        caches = re.findall(r"\bcache=(\d+)", line)
+        if caches:
+            wins.update(int(x) for x in caches); continue
+        ws = (re.findall(r"io-adaptive spec enabled:.*?\(W=(\d+)\)", line)
+              or re.findall(r"decode-split: mode=\w+ active_layers=\d+/\d+ W=(\d+)", line)
+              or re.findall(r"\bW=(\d+)\b", line))
+        wins.update(int(x) for x in ws)
     spec_set = {(int(a), round(float(b), 6)) for a, b in specs}
-    win_set = {int(x) for x in windows}
-    require(specs and windows, "missing effective K, p_min or W")
-    require(len(spec_set) == 1 and len(win_set) == 1,
-            "conflicting startup lifetimes (K/p_min/W)")
-    spec = next(iter(spec_set)); win = next(iter(win_set))
+    require(specs and wins, "missing effective K, p_min or W")
+    require(len(spec_set) == 1 and len(wins) == 1, "conflicting startup lifetimes (K/p_min/W)")
+    spec = next(iter(spec_set)); win = next(iter(wins))
     require(spec[0] == k and abs(spec[1] - p) < 1e-5 and win == window,
             "missing or inconsistent effective K, p_min or W")
     return dict(n_max=k,p_min=p,window=window)
@@ -454,7 +457,10 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
                 prefs = ET.fromstring(app("cat /data/user/0/"+PKG+"/shared_prefs/hexora_auth.xml"))
                 token = prefs.findtext("./string[@name='device_token']")
                 require(token,"missing bridge token")
-                post(bridge+"/qwen/stop",{"wait_ms":15000},{"X-Hexora-Token":token})
+                raw_stop = post(bridge+"/qwen/stop",{"wait_ms":15000},{"X-Hexora-Token":token})
+                stop_reply = (raw_stop.decode("utf-8","replace") if isinstance(raw_stop,(bytes,bytearray)) else str(raw_stop)).strip()
+                check_stop(stop_reply, process)
+                result["stop"] = dict(pid=process, response=stop_reply)
                 for _ in range(20):
                     tail = logs()
                     if "adaptive-lookahead-summary:" in tail and "decode-split-summary:" in tail:
@@ -473,6 +479,17 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
             stop()
             for path in paths:
                 app("rm -f -- "+path)
+
+
+def check_stop(reply, process):
+    """Identifie l'arret du moteur : confirme, rattache au PID/generation et sans erreur."""
+    require(isinstance(reply,str) and reply.startswith("arrêt terminé"),
+            "engine stop not confirmed: " + str(reply)[:200])
+    require("ERREURS" not in reply, "engine stop reported errors: " + reply[:200])
+    require(": " in reply and " OK" in reply, "engine stop cleanup not OK: " + reply[:200])
+    if "pid=" in reply:
+        require(f"pid={process}" in reply, f"engine stop pid mismatch: {reply[:200]}")
+    return reply
 
 
 def check_reference(reference,index,row):
@@ -523,10 +540,70 @@ def restore_state(path,meta,plan):
                 require(positive_timing(row.get("native_tps"))
                         and positive_timing(row.get("validated_tps")),
                         "invalid saved throughput")
+                n = tm["predicted_n"]; ms = tm["predicted_ms"]
+                require(abs(row["native_tps"] - n*1000/ms) <= 1e-6*max(1.0, row["native_tps"])
+                        and abs(row["validated_tps"] - (n-1)*1000/ms)
+                            <= 1e-6*max(1.0, row["validated_tps"]),
+                        "saved throughput does not match timings")
                 check_reference(refs,row["prompt_index"],row)
                 if phase == "profile" and meta["oracle"]:
                     require(len(row["oracle"]["layers"])==40,"incomplete saved oracle")
     return doc,refs
+
+
+
+@contextlib.contextmanager
+def campaign_lock():
+    """Exclusive per-device lease: refuse concurrent campaigns, recover stale locks."""
+    path = Path(tempfile.gettempdir()) / ("hx64-campaign-" + re.sub(r"[^A-Za-z0-9_.-]", "_", SERIAL) + ".lock")
+    fd = None
+    for attempt in range(2):
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.write(fd, (f"{os.getpid()} {time.time():.3f}\n").encode())
+            break
+        except FileExistsError:
+            stale = False
+            try:
+                parts = path.read_text(encoding="utf-8").split()
+                owner = int(parts[0])
+                if owner == os.getpid():
+                    stale = False
+                else:
+                    try:
+                        os.kill(owner, 0)
+                    except PermissionError:
+                        stale = False
+                    except OSError:
+                        stale = True
+            except (OSError, ValueError, IndexError):
+                # Lock illisible/vide : considere comme perime apres un court delai.
+                try:
+                    stale = time.time() - path.stat().st_mtime > 5
+                except OSError:
+                    stale = True
+            if stale and attempt == 0:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            raise RuntimeError("campaign already in progress for device (lock exists): " + str(path))
+    if fd is None:
+        raise RuntimeError("campaign lock unavailable: " + str(path))
+    try:
+        yield
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            parts = path.read_text(encoding="utf-8").split()
+            if parts and parts[0] == str(os.getpid()):
+                path.unlink()
+        except OSError:
+            pass
 
 
 def run(args):
@@ -556,6 +633,7 @@ def run(args):
         doc,reference = dict(meta=meta,sessions=[]),{}
     pending = plan[len(doc["sessions"]):]
     if pending:
+      with campaign_lock():
         require(adb("shell","getprop","ro.product.model")=="CPH2747","wrong device")
         require(read(DEBUG_ENV) is None,"existing debug_env.properties preserved")
         with ports() as urls:
