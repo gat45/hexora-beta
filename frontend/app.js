@@ -150,6 +150,7 @@ async function streamPost(path, body, onEvent, signal) {
     const { value, done } = await reader.read();
     if (done) break;
     buf += dec.decode(value, { stream: true });
+    if (buf.includes('\r')) buf = buf.replace(/\r\n/g, '\n');
     if (buf.length > 2_000_000) throw new Error('Flux SSE : trame trop volumineuse');
     let idx;
     while ((idx = buf.indexOf('\n\n')) >= 0) {

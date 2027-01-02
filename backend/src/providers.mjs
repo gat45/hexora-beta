@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+import { localOutput } from './local-output.mjs';
 import fs from 'node:fs';
 import { externalFetch } from './netfix.mjs';
 import { trace } from './trace.mjs';
@@ -251,7 +253,7 @@ function hasImageContent(messages) {
 }
 
 /** Charge le projecteur vision Qwen4 a la demande via le pont natif (lazy mmproj). */
-async function ensureQwenVisionIfNeeded(provider, messages) {
+async function ensureQwenVisionIfNeeded(provider, messages, signal) {
   if (!hasImageContent(messages)) return;
   if (!String(provider?.baseUrl || '').includes(':8080')) return;
   const base = String(process.env.NATIVE_BRIDGE_URL || '').replace(/\/+$/, '');
@@ -262,7 +264,7 @@ async function ensureQwenVisionIfNeeded(provider, messages) {
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const r = await fetch(`${base}/qwen/vision/ensure`, {
-        method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(45000),
+        method: 'POST', headers, body: '{}', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(45000)]) : AbortSignal.timeout(45000),
       });
       const text = (await r.text()).trim();
       if (r.ok && /^vision (deja )?chargee/i.test(text)) return;
@@ -270,7 +272,8 @@ async function ensureQwenVisionIfNeeded(provider, messages) {
     } catch (e) {
       lastErr = e;
     }
-    if (attempt === 1) await new Promise((resolve) => setTimeout(resolve, 600));
+    signal?.throwIfAborted();
+    if (attempt === 1) await delay(600, undefined, { signal });
   }
   throw new Error(`Chargement vision Qwen4 impossible apres 2 essais : ${lastErr?.message || 'inconnu'}. Verifie la memoire libre ou relance Qwen4.`);
 }
@@ -425,7 +428,11 @@ async function completeInner(provider, messages, tools, onDelta = () => {}, opts
   const headers = { 'Content-Type': 'application/json' };
   if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
 
-  await ensureQwenVisionIfNeeded(provider, outbound);
+  opts.signal?.throwIfAborted();
+  await ensureQwenVisionIfNeeded(provider, outbound, opts.signal);
+  opts.signal?.throwIfAborted();
+  const local = qwen4Provider || /:8899\b/.test(provider.baseUrl || '') || strict;
+  const filter = local ? localOutput() : null;
 
   let content = '';
   let nativeCalls = [];
@@ -446,10 +453,10 @@ async function completeInner(provider, messages, tools, onDelta = () => {}, opts
     let res = await callFetch(fetchImpl, endpointOf(provider), {
       method: 'POST', headers, body: streamBody, signal: opts.signal,
     });
-    if (res.status === 503) {
+    if (opts.retry503 !== false && res.status === 503) {
       const firstErr = await res.text().catch(() => '');
       if (/Memory safety limit|Shared MoE prefill pool|retry|temporar|indisponible/i.test(firstErr)) {
-        await new Promise((r) => setTimeout(r, 1800));
+        await delay(1800, undefined, { signal: opts.signal });
         res = await callFetch(fetchImpl, endpointOf(provider), {
           method: 'POST', headers, body: streamBody, signal: opts.signal,
         });
@@ -465,19 +472,36 @@ async function completeInner(provider, messages, tools, onDelta = () => {}, opts
       const errText = await res.text().catch(() => '');
       throw new Error(`HTTP ${res.status} : ${errText.slice(0, 300)}`);
     }
+    if (res.status === 206) {
+      await res.body.cancel().catch(() => {});
+      throw new Error('Flux SSE partiel (HTTP 206)');
+    }
     const reader = res.body.getReader();
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const cancel = () => { reader.cancel().catch(() => {}); };
+    opts.signal?.addEventListener('abort', cancel, { once: true });
+    function publish(text) {
+      if (!text) return;
+      if (ttftMs === null && text.trim()) ttftMs = Math.round(clock() - streamStart);
+      content += text;
+      onDelta(text);
+    }
     let buffer = '';
     let sawDone = false;
     const callsByIndex = new Map();
     try {
       outer: for (;;) {
+        opts.signal?.throwIfAborted();
         const { value, done } = await reader.read();
+        opts.signal?.throwIfAborted();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split(/\r?\n/);
         buffer = lines.pop() || '';
+        if (buffer.length > 2_000_000 || lines.some(line => line.length > 2_000_000))
+          throw new Error('Flux SSE : trame trop volumineuse');
         for (let li = 0; li < lines.length; li++) {
+          opts.signal?.throwIfAborted();
           const line = lines[li];
           const trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
@@ -494,8 +518,10 @@ async function completeInner(provider, messages, tools, onDelta = () => {}, opts
           try {
             chunk = JSON.parse(payload);
           } catch {
-            throw new Error(`Flux SSE JSON invalide : ${payload.slice(0, 160)}`);
+            throw new Error('Flux SSE JSON invalide');
           }
+          if (!chunk || typeof chunk !== 'object' || chunk.error)
+            throw new Error('Erreur moteur dans le flux SSE');
           if (chunk.usage) usage = chunk.usage;
           const t = chunk.timings || {};
           if (Object.keys(t).length) lastTimings = t;
@@ -507,12 +533,7 @@ async function completeInner(provider, messages, tools, onDelta = () => {}, opts
           const delta = chunk.choices?.[0]?.delta;
           if (!delta) continue;
           if (typeof delta.content === 'string' && delta.content) {
-            // TTFT = premier fragment non blanc, même si des espaces ont déjà été reçus.
-            if (ttftMs === null && delta.content.trim()) {
-              ttftMs = Math.round(clock() - streamStart);
-            }
-            content += delta.content;
-            onDelta(delta.content);
+            publish(filter ? filter.push(delta.content) : delta.content);
           }
           if (Array.isArray(delta.tool_calls)) {
             for (const tc of delta.tool_calls) {
@@ -528,9 +549,12 @@ async function completeInner(provider, messages, tools, onDelta = () => {}, opts
       }
       if (!sawDone) throw new Error('Flux SSE incomplet : marqueur [DONE] absent');
       buffer += decoder.decode();
-      if (buffer.trim()) throw new Error(`Flux SSE tronque : fragment sans fin de ligne (${buffer.slice(0, 80)})`);
+      if (buffer.trim()) throw new Error('Flux SSE tronque : fragment sans fin de ligne');
+      if (filter) publish(filter.finish());
     } finally {
-      try { await reader.cancel(); } catch {}
+      opts.signal?.removeEventListener('abort', cancel);
+      cancel();
+      reader.releaseLock();
     }
     nativeCalls = [...callsByIndex.entries()]
       .sort((a, b) => a[0] - b[0])
@@ -543,25 +567,27 @@ async function completeInner(provider, messages, tools, onDelta = () => {}, opts
       ...(strict ? { redirect: 'error' } : {}),
     });
     let raw = await res.text();
-    if (res.status === 503 && /Memory safety limit|Shared MoE prefill pool|retry|temporar|indisponible/i.test(raw)) {
-      await new Promise((r) => setTimeout(r, 1800));
+    if (opts.retry503 !== false && res.status === 503 && /Memory safety limit|Shared MoE prefill pool|retry|temporar|indisponible/i.test(raw)) {
+      await delay(1800, undefined, { signal: opts.signal });
       res = await callFetch(fetchImpl, endpointOf(provider), {
         method: 'POST', headers, body: rawBody, signal: opts.signal,
         ...(strict ? { redirect: 'error' } : {}),
       });
       raw = await res.text();
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status} : ${raw.slice(0, 300)}`);
+    if (!res.ok || res.status === 206) throw new Error(`HTTP ${res.status} : ${raw.slice(0, 300)}`);
     let json;
     try {
       json = JSON.parse(raw);
     } catch {
       throw new Error(`Reponse non JSON : ${raw.slice(0, 200)}`);
     }
-    const message = json.choices?.[0]?.message;
+    if (json?.error) throw new Error('Erreur moteur dans la réponse JSON');
+    const message = json?.choices?.[0]?.message;
     if (!message) throw new Error(`Reponse sans choices/message : ${raw.slice(0, 200)}`);
     finishReason = json.choices?.[0]?.finish_reason || null;
     content = typeof message.content === 'string' ? message.content : '';
+    if (filter) content = filter.push(content) + filter.finish();
     usage = json.usage || null;
     if (json.timings && typeof json.timings === 'object') lastTimings = json.timings;
     if (json.timings?.predicted_per_second) {

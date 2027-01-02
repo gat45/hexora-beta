@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { complete as defaultComplete, loadProviders } from './providers.mjs';
 import { searchMemory } from './memory.mjs';
@@ -1202,6 +1203,11 @@ export class Agent {
     let actionRetries = 0;
     let actionNote = '';
     let transientRetries = 0;
+    // Une seule échéance monotone pour les tours, reprises et contrôles critiques.
+    const wallDeadline = this.ensureTask(session).deadline;
+    const budget = wallDeadline ? wallDeadline - Date.now() : DEFAULT_DEADLINE_MS;
+    const deadlineSignal = AbortSignal.timeout(Math.max(0, Math.min(Math.ceil(budget), 2147483647)));
+    const modelSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
     const toolCallCounts = new Map();
     const transientError = (msg) => /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|timeout|temporar|HTTP 503|HTTP 502|Moteur injoignable|fetch failed|socket|network/i.test(String(msg || ''));
     const loopCtx = agentContext(this.store, session.agentId, session.activeSkillIds);
@@ -1215,7 +1221,7 @@ export class Agent {
         return;
       }
       const taskNow = this.ensureTask(session);
-      if (taskNow.deadline && Date.now() > taskNow.deadline) {
+      if (deadlineSignal.aborted || (taskNow.deadline && Date.now() >= taskNow.deadline)) {
         taskNow.status = 'blocked';
         taskNow.blockedReason = 'echeance depassee';
         taskNow.updatedAt = Date.now();
@@ -1233,6 +1239,9 @@ export class Agent {
         this.blockTask(session, 'plateforme bloquee');
         return;
       }
+      // Seul l’agent décide d’une reprise de transport. Ne pas empiler les
+      // reprises du fournisseur et de la boucle sur un moteur déjà saturé.
+      const canRetry = !platformState?.ok || platformState.policy?.allowHeavy !== false;
       const rawTools = await this.tools.availableForModel(lastUserText);
       const activeMode = MODES.includes(session.mode) ? session.mode : 'LOCAL';
       let tools = activeMode === 'LOCAL' ? rawTools.filter((t) => !WEB_TOOL_IDS.has(t.id)) : rawTools;
@@ -1261,13 +1270,11 @@ export class Agent {
       if (actionNote) messages.push({ role: 'system', content: actionNote });
       if (replanNote) messages.push({ role: 'system', content: replanNote });
       const remaining = taskNow.deadline ? taskNow.deadline - Date.now() : DEFAULT_DEADLINE_MS;
-      if (remaining <= 0) {
+      if (deadlineSignal.aborted || remaining <= 0) {
         this.blockTask(session, 'echeance depassee');
         emit({ type: 'error', message: 'Echeance de tâche dépassée.' });
         return;
       }
-      const deadlineSignal = AbortSignal.timeout(Math.min(remaining, 2147483647));
-      const modelSignal = signal ? AbortSignal.any([signal, deadlineSignal]) : deadlineSignal;
       let streamed = '';
       let result;
       const modelStarted = Date.now();
@@ -1285,7 +1292,7 @@ export class Agent {
             streamed += delta;
             emit({ type: 'text', text: delta });
           },
-          { signal: modelSignal },
+          { signal: modelSignal, retry503: false },
         );
         modelSpan.end({
           toolCalls: Array.isArray(result?.toolCalls) ? result.toolCalls.length : 0,
@@ -1311,10 +1318,14 @@ export class Agent {
           this.blockTask(session, 'arret demande');
           return;
         }
-        if (transientError(e.message) && transientRetries < 1 && !signal?.aborted) {
+        const retryMs = /HTTP 503/.test(e.message) ? 1800 : 900;
+        const hasTime = !taskNow.deadline || taskNow.deadline - Date.now() > retryMs;
+        if (canRetry && hasTime && !streamed && transientError(e.message) && transientRetries < 1 && !modelSignal.aborted) {
           transientRetries += 1;
           emit({ type: 'status', message: 'Erreur moteur temporaire : nouvelle tentative unique…' });
-          await new Promise((resolve) => setTimeout(resolve, 900));
+          await delay(retryMs, undefined, { signal: modelSignal }).catch(err => {
+            if (!modelSignal.aborted) throw err;
+          });
           continue;
         }
         emit({ type: 'error', message: `Erreur moteur (${session.provider}) : ${e.message}` });
@@ -1422,10 +1433,19 @@ export class Agent {
           let guardRes = null;
           let guardErr = '';
           try {
-            guardRes = await this.completeImpl(effectiveProvider, messages, tools, () => {}, { signal });
+            guardRes = await this.completeImpl(effectiveProvider, messages, tools, () => {}, { signal: modelSignal, retry503: false });
           } catch (e) { guardErr = String(e?.message || e); }
+          if (this._deleted.has(session.id)) return;
+          if (modelSignal.aborted || (taskNow.deadline && Date.now() >= taskNow.deadline)) {
+            this.blockTask(session, signal?.aborted ? 'arret demande' : 'echeance depassee');
+            emit({ type: 'error', message: 'Contrôle interrompu, aucune action exécutée.' });
+            return;
+          }
           const calls2 = Array.isArray(guardRes?.toolCalls) ? guardRes.toolCalls : [];
-          const agree = !guardErr && calls2.length > 0 && this.decisionSignature(calls2) === sig1;
+          const agree = !guardErr && !guardRes?.truncated
+            && !['length', 'max_tokens'].includes(guardRes?.finishReason)
+            && calls2.length > 0 && calls2.every(c => c && !c.invalidArgs && !c.argsError)
+            && this.decisionSignature(calls2) === sig1;
           this.addTrace(session, {
             type: 'ndguard', step, agree, tools: calls.map((c) => c.toolId),
             ...(guardErr ? { error: guardErr.slice(0, 160) } : {}),
@@ -1485,6 +1505,12 @@ export class Agent {
           : '';
         continue;
       }
+      const text = result.content || streamed;
+      if (!text.trim()) {
+        this.blockTask(session, 'reponse vide');
+        emit({ type: 'error', message: 'Aucune réponse visible du moteur.' });
+        return;
+      }
       const taskEnd = this.ensureTask(session);
       const hasEffectingStep = (taskEnd.steps || []).some((s) => {
         const t = this.tools.get(s?.toolId);
@@ -1498,7 +1524,6 @@ export class Agent {
         emit({ type: 'status', message: 'Aucune action exécutée : relance unique pour exiger un outil.' });
         continue;
       }
-      const text = result.content || streamed || 'Reponse vide';
       const metrics = result.metrics || { decode_tps: null, prefill_tps: null, ttft_ms: null };
       session.messages.push({ role: 'assistant', content: text, metrics });
       const task = this.ensureTask(session);

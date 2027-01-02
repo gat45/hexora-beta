@@ -30,7 +30,7 @@ function ui() {
     clearInterval(id){active.delete(id)},requestAnimationFrame(fn){const id=++timer;frames.set(id,fn);return id},cancelAnimationFrame(id){frames.delete(id)},console,active
   });
   const src = fs.readFileSync(path.join(root,'frontend/app.js'),'utf8')
-    .replace(/^import .*\n/m,'').replace(/\binit\(\);\s*$/,'');
+    .replace(/^import .*\r?\n/gm,'').replace(/\binit\(\);\s*$/,'');
   vm.runInContext(src,c);
   return {c, active, frames, run:s=>vm.runInContext(s,c)};
 }
@@ -188,4 +188,17 @@ test('A03: token budget accounts Unicode, tool calls and images', t=>{
   assert.throws(()=>agent.trimContext([img]),/budget/);
   const ok=agent.trimContext([{role:'user',content:'bonjour'}]);
   assert.equal(ok.length,1);
+});
+
+test('HX88: frontend accepts CRLF split between chunks',async()=>{
+  const {c,run}=ui();
+  c.events=[];
+  c.fetch=async()=>new Response(new ReadableStream({start(ctl){
+    for(const s of ['data: {"type":"text","text":"ok"}\r','\n\r','\ndata: [DONE]\r\n\r','\n']){
+      ctl.enqueue(new TextEncoder().encode(s));
+    }
+    ctl.close();
+  }}),{headers:{'content-type':'text/event-stream'}});
+  await run("streamPost('/fixture',{},v=>events.push(v),undefined)");
+  assert.equal(c.events[0].text,'ok');
 });
