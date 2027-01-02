@@ -12,7 +12,7 @@ Protocole : OPPOLL A=1 (poll) vs B=2 (auto), K3 / p_min=0.70 / W=76, 10 prompts,
 | Médiane native | 14,300 tok/s | 14,138 tok/s | -1,13 % |
 | Cœurs CPU qwen médians | 0,929 | 0,821 | **-11,625 %** |
 | CPU qwen (s) | 89,46 | 80,28 | -10,27 % |
-| Mur décode (s) | 96,26 | 97,78 | +1,57 % |
+| Mur de campagne (s) | 96,26 | 97,78 | +1,57 % |
 | Hashes tokens | 100 % identiques | 4 passes confondues | — |
 
 Le mode Auto réduit bien le CPU, mais reste ~1,1 % plus lent en médiane (moyenne appariée -2,31 % sur 10 prompts) ; températures non strictement comparables malgré l'alternance A/B/B/A.
@@ -44,7 +44,7 @@ APK `I:\temps\app-debug-hx86-oppoll2.apk`, Simpleperf `-p :qwen --call-graph fp 
 | `flush_pending` | 28,76 % | 22,16 % | −6,60 pts |
 | `dspqueue_read_noblock` | 16,26 % | 9,98 % | −6,28 pts |
 | `synchronize_checked` | 9,02 % | 8,51 % | −0,51 pt |
-| Somme des 3 | **54,04 %** | **40,65 %** | **−13,39 pts** |
+| Somme des 3 | **54,03 %** | **40,65 %** | **−13,39 pts** |
 | CPU qwen fenêtre | 11,49 s | 11,01 s | −4,2 % |
 | Mur fenêtre | 13,26 s | 13,45 s | +1,4 % |
 
@@ -93,3 +93,32 @@ Document amont v0.5.16.1 : `docs/mobiinfer-negative-results.md` (33 466 o) archi
 - Classificateur HX86 : `tools/hx86/oppoll2_classifier_summary.json`
 - QAIRT ELF : `profiler-v3` branche `codex/hx85-qairt-elf-20270102` commit `b110da7156997bfbf61e1aee21a47922f2354ae9`
 - Mémoire expériences négatives : MemLLM branche `codex/hx85-qairt-20270102` (mise à jour HX86).
+
+## 7. HX87 — débit soutenu sur CPH2747, 2 janvier 2027
+
+### Contrôle hors ligne des trois JSON du §6
+
+Révision de référence [17699cb](https://github.com/gat45/hexora-beta/commit/17699cb3818ae591773339d7c95ec91d47e8e199). Les séries utilisent deux APK différentes.
+
+- HX84 avant port. Pour chaque prompt, calculer 100 × ((B1+B2)/(A1+A2) − 1) sur les débits validés. Les dix écarts sont négatifs, de −4,930 % (p6) à −0,475 % (p1). Moyenne −2,312 %. Les quatre empreintes concordent pour chaque index. Les mêmes prompts partagent les mêmes passes thermiques.
+- HX86 après port. Une passe par mode, départs séparés de 7 °C sur zone0. Conserver le mode 1 comme référence. Le seul nom zone0 ne permet pas d’identifier la température du HTP.
+- Simpleperf HX86. 4 986 et 4 671 échantillons, zéro perdu déclaré. Les captures durent environ 18 s, les charges 13,26 et 13,45 s. Aligner les fenêtres avant toute attribution.
+- Somme des trois feuilles calculée avant arrondi, 6 902 109 279 / 12 773 438 874 et 3 838 684 851 / 9 444 116 506. Le 54,04 % initial additionnait les valeurs arrondies. Ne pas ajouter les parents inclusifs ni le filtre générique synchronize.
+- La feuille `readv_span_direct` passe de 5,95 à 8,81 % (760 338 365 puis 832 107 841 cycles pondérés). Mesurer séparément octets, temps bloqué et recouvrement. Ces profils CPU ne donnent ni la durée DSP ni une fenêtre GPU libre.
+
+### P0 — fiabilité avant comparaison
+
+- [ ] Même APK après port, ABBA puis BAAB, repos jusqu’au retour à un état thermique comparable. Vérifier mode effectif, PID stable, modèle, W, K, prélecture et empreintes. Séparer durée HTTP, préremplissage et décodage. Restaurer les propriétés même sur erreur.
+- [ ] Tester le watchdog sur réponse immédiate, retard, erreur fatale, expiration et réponse tardive après redémarrage. Vérifier que la génération précédente ne valide aucune nouvelle requête.
+- [ ] Avant essai Adreno, valider la propriété des descripteurs après import, les échecs et les fins d’accès GPU avant réemploi HTP. Tester avec et sans cache. Sur 100 cycles, suivre fd, objets OpenCL, mémoire partagée et erreurs.
+- [ ] Relier les horodatages OPBATCH, lectures UFS et synchronisations par requête et couche. Distinguer travail CPU, attente active et sommeil. Faire les mesures de vitesse sans trace.
+
+### P1 — expérience thermique proposée
+
+1. Stabiliser OPPOLL et conserver les mêmes poids, KV, prélecture et capacité. A désactive le GPU. B déporte uniquement des experts entiers résidents indépendants. Vérifier les kernels réellement exécutés.
+2. Alterner ABBA puis BAAB, 20 minutes minimum par passe, même alimentation, ventilation et charge. Prolonger si le régime reste instable. Enregistrer état thermique, capteurs identifiés, fréquences disponibles et durée HTP. Laisser inconnues les valeurs inaccessibles.
+3. Comparer jetons validés par seconde sur toute la passe et les cinq dernières minutes, latence p95, PSS, DMA-BUF et énergie par jeton si instrumentée. Contrôler les sorties par requête complète, y compris les échecs.
+4. Si A ne ralentit pas, le maintien sous bridage reste indéterminé. Retenir B seulement si l’avantage soutenu dépasse la variabilité des témoins, sans divergence ni duplication des poids ou du KV.
+5. Tester ensuite la bascule adaptative séparément. Inclure transfert, files, fences et ralentissement HTP dans le coût. Revenir à A si le bénéfice disparaît. Conserver les protections thermiques du système.
+
+Suivi public [prélecture #8](https://github.com/gat45/hexora-beta/issues/8) et [validation #6](https://github.com/gat45/hexora-beta/issues/6). Aucun essai physique supplémentaire dans cette révision.
