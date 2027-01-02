@@ -1,0 +1,435 @@
+{
+  "protocol": "Simpleperf sur :qwen, OPPOLL=1 vs 2, APK hx86, 4 prompts x 32 jetons, -f 500 --call-graph fp --duration 18",
+  "modes": [
+    {
+      "mode": 1,
+      "prop": "1",
+      "wait_log": [
+        "HTP response wait: poll (GGML_HEXAGON_OPPOLL=1)"
+      ],
+      "pid": "17074",
+      "simpleperf_rc": 0,
+      "simpleperf_out": "simpleperf I cmd_record.cpp:840] Recorded for 17.9877 seconds. Start post processing.\r\nsimpleperf I cmd_record.cpp:941] Samples recorded: 4,986. Samples lost: 0.\r\n",
+      "workload_tps": [
+        15.23851470688717,
+        9.06117991761926,
+        15.77931759032514,
+        12.803187745945106
+      ],
+      "qwen_cpu_seconds": 11.49,
+      "wall_s": 13.26,
+      "folded_lines": 571,
+      "fold_rc": 0,
+      "fold_err": "",
+      "summary": {
+        "label": "OPPOLL=1",
+        "total_cycles": 12773438874,
+        "watched_leaf": {
+          "flush_pending": {
+            "cycles": 3673551437,
+            "pct": 28.76
+          },
+          "dspqueue_read_noblock": {
+            "cycles": 2077008859,
+            "pct": 16.26
+          },
+          "synchronize_checked": {
+            "cycles": 1151548983,
+            "pct": 9.02
+          },
+          "ggml_backend_hexagon_synchronize": {
+            "cycles": 1233087836,
+            "pct": 9.65
+          }
+        },
+        "watched_inclusive": {
+          "flush_pending": {
+            "cycles": 5949591607,
+            "pct": 46.58
+          },
+          "dspqueue_read_noblock": {
+            "cycles": 2078523360,
+            "pct": 16.27
+          },
+          "synchronize_checked": {
+            "cycles": 6201820697,
+            "pct": 48.55
+          },
+          "ggml_backend_hexagon_synchronize": {
+            "cycles": 6631221002,
+            "pct": 51.91
+          }
+        },
+        "top_leaf": [
+          {
+            "symbol": "ggml_hexagon_session::flush_pending(bool, bool)",
+            "cycles": 3673551437,
+            "pct": 28.76
+          },
+          {
+            "symbol": "dspqueue_read_noblock.cfi",
+            "cycles": 2077008859,
+            "pct": 16.26
+          },
+          {
+            "symbol": "ggml_backend_hexagon_synchronize_checked(ggml_backend*)",
+            "cycles": 1151548983,
+            "pct": 9.02
+          },
+          {
+            "symbol": "llama_moe_slot_runtime::impl::readv_span_direct(int, unsigned long, iovec*, int, llama_moe_io_span_timing*)",
+            "cycles": 760338365,
+            "pct": 5.95
+          },
+          {
+            "symbol": "std::__ndk1::__function::__func<bool llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3::operator()<bool llama_moe_run_chunk_steal<$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&>(llama_moe_chunk_unit_desc const*, unsigned long, std::__ndk1::vector<llama_moe_chunk_task, std::__ndk1::allocator<llama_moe_chunk_task>> const&, std::__ndk1::vector<int, std::__ndk1::allocator<int>> const&, int, $_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&, std::__ndk1::vector<llama_moe_io_span_timing, std::__ndk1::allocator<llama_moe_io_span_timing>>&, std::__ndk1::vector<std::exception_ptr, std::__ndk1::allocator<std::exception_ptr>>&)::'lambda'()>(int, $_3& const&) const::'lambda'(), std::__ndk1::allocator<bool llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3::operator()<bool llama_moe_run_chunk_steal<$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&>(llama_moe_chunk_unit_desc const*, unsigned long, std::__ndk1::vector<llama_moe_chunk_task, std::__ndk1::allocator<llama_moe_chunk_task>> const&, std::__ndk1::vector<int, std::__ndk1::allocator<int>> const&, int, $_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&, std::__ndk1::vector<llama_moe_io_span_timing, std::__ndk1::allocator<llama_moe_io_span_timing>>&, std::__ndk1::vector<std::exception_ptr, std::__ndk1::allocator<std::exception_ptr>>&)::'lambda'()>(int, $_3& const&) const::'lambda'()>, void ()>::operator()()",
+            "cycles": 652100802,
+            "pct": 5.11
+          },
+          {
+            "symbol": "bool llama_moe_run_chunk_steal<llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&>(llama_moe_chunk_unit_desc const*, unsigned long, std::__ndk1::vector<llama_moe_chunk_task, std::__ndk1::allocator<llama_moe_chunk_task>> const&, std::__ndk1::vector<int, std::__ndk1::allocator<int>> const&, int, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&, std::__ndk1::vector<llama_moe_io_span_timing, std::__ndk1::allocator<llama_moe_io_span_timing>>&, std::__ndk1::vector<std::exception_ptr, std::__ndk1::allocator<std::exception_ptr>>&)::'lambda'()::operator()() const",
+            "cycles": 449952363,
+            "pct": 3.52
+          },
+          {
+            "symbol": "wake_up_q",
+            "cycles": 229061062,
+            "pct": 1.79
+          },
+          {
+            "symbol": "llama_moe_slot_runtime::impl::read_expert_directv(llama_moe_slot_runtime::impl::layer_state const&, int, int, bool, llama_moe_io_span_timing*)",
+            "cycles": 212349257,
+            "pct": 1.66
+          },
+          {
+            "symbol": "ggml_hexagon_session::has_error() const",
+            "cycles": 198898386,
+            "pct": 1.56
+          },
+          {
+            "symbol": "pin_user_pages_fast",
+            "cycles": 187079776,
+            "pct": 1.46
+          },
+          {
+            "symbol": "(anonymous namespace)::shared_pf_installer<llama_moe_slot_runtime::impl, llama_moe_slot_runtime::impl::layer_state, llama_moe_slot_runtime::impl::bank_pf_state>::execute_run(unsigned long)",
+            "cycles": 170282381,
+            "pct": 1.33
+          },
+          {
+            "symbol": "prep_new_page",
+            "cycles": 117152027,
+            "pct": 0.92
+          },
+          {
+            "symbol": "iomap_dio_bio_iter",
+            "cycles": 109205740,
+            "pct": 0.85
+          },
+          {
+            "symbol": "fast_smmu_map_sg [qcom_iommu_util]",
+            "cycles": 108372527,
+            "pct": 0.85
+          },
+          {
+            "symbol": "scsi_alloc_sgtables",
+            "cycles": 104607262,
+            "pct": 0.82
+          }
+        ],
+        "top_inclusive": [
+          {
+            "symbol": "__start_thread",
+            "cycles": 12760647878,
+            "pct": 99.9
+          },
+          {
+            "symbol": "__pthread_start(void*)",
+            "cycles": 12760625710,
+            "pct": 99.9
+          },
+          {
+            "symbol": "mobiinfer-infer",
+            "cycles": 9049578828,
+            "pct": 70.85
+          },
+          {
+            "symbol": "void* std::__ndk1::__thread_proxy[abi:ne180000]<std::__ndk1::tuple<std::__ndk1::unique_ptr<std::__ndk1::__thread_struct, std::__ndk1::default_delete<std::__ndk1::__thread_struct>>, MoeRuntime::start()::$_5>>(void*)",
+            "cycles": 9039202666,
+            "pct": 70.77
+          },
+          {
+            "symbol": "server_queue::start_loop(long)",
+            "cycles": 9037635891,
+            "pct": 70.75
+          },
+          {
+            "symbol": "server_context_impl::update_slots()",
+            "cycles": 9037632436,
+            "pct": 70.75
+          },
+          {
+            "symbol": "llama_context::decode_run(llama_batch const&, llama_context::decode_tree_verify const&)",
+            "cycles": 8855188369,
+            "pct": 69.33
+          },
+          {
+            "symbol": "llama_decode",
+            "cycles": 8855188369,
+            "pct": 69.33
+          },
+          {
+            "symbol": "llama_context::decode(llama_batch const&)",
+            "cycles": 8855188369,
+            "pct": 69.33
+          },
+          {
+            "symbol": "llama_context::decode_run_ubatches(llama_memory_context_i*, llama_context::decode_batch_info const&)",
+            "cycles": 8798272604,
+            "pct": 68.88
+          },
+          {
+            "symbol": "llama_context::process_ubatch(llama_ubatch const&, llm_graph_type, llama_memory_context_i*, ggml_status&)",
+            "cycles": 7701576843,
+            "pct": 60.29
+          },
+          {
+            "symbol": "llama_context::graph_compute(ggml_cgraph*, bool)",
+            "cycles": 6920491594,
+            "pct": 54.18
+          },
+          {
+            "symbol": "ggml_backend_sched_graph_compute_async",
+            "cycles": 6916090867,
+            "pct": 54.14
+          },
+          {
+            "symbol": "ggml_backend_hexagon_synchronize_checked(ggml_backend*)",
+            "cycles": 6201820697,
+            "pct": 48.55
+          },
+          {
+            "symbol": "ggml_hexagon_session::flush_pending(bool, bool)",
+            "cycles": 5949591607,
+            "pct": 46.58
+          }
+        ]
+      }
+    },
+    {
+      "mode": 2,
+      "prop": "2",
+      "wait_log": [
+        "HTP response wait: auto (GGML_HEXAGON_OPPOLL=2)"
+      ],
+      "pid": "20157",
+      "simpleperf_rc": 0,
+      "simpleperf_out": "simpleperf I cmd_record.cpp:840] Recorded for 17.9904 seconds. Start post processing.\r\nsimpleperf I cmd_record.cpp:941] Samples recorded: 4,671. Samples lost: 0.\r\n",
+      "workload_tps": [
+        14.576457516444359,
+        8.885072447734277,
+        15.48654219483269,
+        12.355121257544097
+      ],
+      "qwen_cpu_seconds": 11.01,
+      "wall_s": 13.45,
+      "folded_lines": 665,
+      "fold_rc": 0,
+      "fold_err": "",
+      "summary": {
+        "label": "OPPOLL=2",
+        "total_cycles": 9444116506,
+        "watched_leaf": {
+          "flush_pending": {
+            "cycles": 2092736727,
+            "pct": 22.16
+          },
+          "dspqueue_read_noblock": {
+            "cycles": 942419039,
+            "pct": 9.98
+          },
+          "synchronize_checked": {
+            "cycles": 803529085,
+            "pct": 8.51
+          },
+          "ggml_backend_hexagon_synchronize": {
+            "cycles": 803529085,
+            "pct": 8.51
+          }
+        },
+        "watched_inclusive": {
+          "flush_pending": {
+            "cycles": 3163851093,
+            "pct": 33.5
+          },
+          "dspqueue_read_noblock": {
+            "cycles": 947513863,
+            "pct": 10.03
+          },
+          "synchronize_checked": {
+            "cycles": 3541639601,
+            "pct": 37.5
+          },
+          "ggml_backend_hexagon_synchronize": {
+            "cycles": 3543305521,
+            "pct": 37.52
+          }
+        },
+        "top_leaf": [
+          {
+            "symbol": "ggml_hexagon_session::flush_pending(bool, bool)",
+            "cycles": 2092736727,
+            "pct": 22.16
+          },
+          {
+            "symbol": "dspqueue_read_noblock.cfi",
+            "cycles": 942419039,
+            "pct": 9.98
+          },
+          {
+            "symbol": "llama_moe_slot_runtime::impl::readv_span_direct(int, unsigned long, iovec*, int, llama_moe_io_span_timing*)",
+            "cycles": 832107841,
+            "pct": 8.81
+          },
+          {
+            "symbol": "ggml_backend_hexagon_synchronize_checked(ggml_backend*)",
+            "cycles": 803529085,
+            "pct": 8.51
+          },
+          {
+            "symbol": "std::__ndk1::__function::__func<bool llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3::operator()<bool llama_moe_run_chunk_steal<$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&>(llama_moe_chunk_unit_desc const*, unsigned long, std::__ndk1::vector<llama_moe_chunk_task, std::__ndk1::allocator<llama_moe_chunk_task>> const&, std::__ndk1::vector<int, std::__ndk1::allocator<int>> const&, int, $_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&, std::__ndk1::vector<llama_moe_io_span_timing, std::__ndk1::allocator<llama_moe_io_span_timing>>&, std::__ndk1::vector<std::exception_ptr, std::__ndk1::allocator<std::exception_ptr>>&)::'lambda'()>(int, $_3& const&) const::'lambda'(), std::__ndk1::allocator<bool llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3::operator()<bool llama_moe_run_chunk_steal<$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&>(llama_moe_chunk_unit_desc const*, unsigned long, std::__ndk1::vector<llama_moe_chunk_task, std::__ndk1::allocator<llama_moe_chunk_task>> const&, std::__ndk1::vector<int, std::__ndk1::allocator<int>> const&, int, $_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&, std::__ndk1::vector<llama_moe_io_span_timing, std::__ndk1::allocator<llama_moe_io_span_timing>>&, std::__ndk1::vector<std::exception_ptr, std::__ndk1::allocator<std::exception_ptr>>&)::'lambda'()>(int, $_3& const&) const::'lambda'()>, void ()>::operator()()",
+            "cycles": 545360137,
+            "pct": 5.77
+          },
+          {
+            "symbol": "pin_user_pages_fast",
+            "cycles": 372188949,
+            "pct": 3.94
+          },
+          {
+            "symbol": "bool llama_moe_run_chunk_steal<llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&>(llama_moe_chunk_unit_desc const*, unsigned long, std::__ndk1::vector<llama_moe_chunk_task, std::__ndk1::allocator<llama_moe_chunk_task>> const&, std::__ndk1::vector<int, std::__ndk1::allocator<int>> const&, int, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_3&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_4&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_5&, llama_moe_slot_runtime::impl::install_packed_wave(llama_moe_slot_runtime::impl::layer_state&, std::__ndk1::vector<llama_moe_slot_runtime::impl::pending_install, std::__ndk1::allocator<llama_moe_slot_runtime::impl::pending_install>>&, bool, llama_moe_slot_runtime::impl::bank_pf_state*)::$_6&, std::__ndk1::vector<llama_moe_io_span_timing, std::__ndk1::allocator<llama_moe_io_span_timing>>&, std::__ndk1::vector<std::exception_ptr, std::__ndk1::allocator<std::exception_ptr>>&)::'lambda'()::operator()() const",
+            "cycles": 295968733,
+            "pct": 3.13
+          },
+          {
+            "symbol": "(anonymous namespace)::shared_pf_installer<llama_moe_slot_runtime::impl, llama_moe_slot_runtime::impl::layer_state, llama_moe_slot_runtime::impl::bank_pf_state>::execute_run(unsigned long)",
+            "cycles": 247133469,
+            "pct": 2.62
+          },
+          {
+            "symbol": "wake_up_q",
+            "cycles": 148784430,
+            "pct": 1.58
+          },
+          {
+            "symbol": "llama_moe_slot_runtime::impl::read_expert_directv(llama_moe_slot_runtime::impl::layer_state const&, int, int, bool, llama_moe_io_span_timing*)",
+            "cycles": 145727899,
+            "pct": 1.54
+          },
+          {
+            "symbol": "iomap_dio_bio_iter",
+            "cycles": 137724206,
+            "pct": 1.46
+          },
+          {
+            "symbol": "scsi_alloc_sgtables",
+            "cycles": 122999422,
+            "pct": 1.3
+          },
+          {
+            "symbol": "ggml_hexagon_session::has_error() const",
+            "cycles": 120393895,
+            "pct": 1.27
+          },
+          {
+            "symbol": "fast_smmu_map_sg [qcom_iommu_util]",
+            "cycles": 113129375,
+            "pct": 1.2
+          },
+          {
+            "symbol": "__filemap_get_folio",
+            "cycles": 97321054,
+            "pct": 1.03
+          }
+        ],
+        "top_inclusive": [
+          {
+            "symbol": "__start_thread",
+            "cycles": 9441087141,
+            "pct": 99.97
+          },
+          {
+            "symbol": "__pthread_start(void*)",
+            "cycles": 9440992931,
+            "pct": 99.97
+          },
+          {
+            "symbol": "mobiinfer-infer",
+            "cycles": 5624996170,
+            "pct": 59.56
+          },
+          {
+            "symbol": "void* std::__ndk1::__thread_proxy[abi:ne180000]<std::__ndk1::tuple<std::__ndk1::unique_ptr<std::__ndk1::__thread_struct, std::__ndk1::default_delete<std::__ndk1::__thread_struct>>, MoeRuntime::start()::$_5>>(void*)",
+            "cycles": 5621943342,
+            "pct": 59.53
+          },
+          {
+            "symbol": "server_queue::start_loop(long)",
+            "cycles": 5621943342,
+            "pct": 59.53
+          },
+          {
+            "symbol": "server_context_impl::update_slots()",
+            "cycles": 5618517211,
+            "pct": 59.49
+          },
+          {
+            "symbol": "llama_context::decode(llama_batch const&)",
+            "cycles": 5418841145,
+            "pct": 57.38
+          },
+          {
+            "symbol": "llama_decode",
+            "cycles": 5418841145,
+            "pct": 57.38
+          },
+          {
+            "symbol": "llama_context::decode_run(llama_batch const&, llama_context::decode_tree_verify const&)",
+            "cycles": 5413447396,
+            "pct": 57.32
+          },
+          {
+            "symbol": "llama_context::decode_run_ubatches(llama_memory_context_i*, llama_context::decode_batch_info const&)",
+            "cycles": 5353260141,
+            "pct": 56.68
+          },
+          {
+            "symbol": "llama_context::process_ubatch(llama_ubatch const&, llm_graph_type, llama_memory_context_i*, ggml_status&)",
+            "cycles": 4833366506,
+            "pct": 51.18
+          },
+          {
+            "symbol": "llama_context::graph_compute(ggml_cgraph*, bool)",
+            "cycles": 4118939241,
+            "pct": 43.61
+          },
+          {
+            "symbol": "ggml_backend_sched_graph_compute_async",
+            "cycles": 4115391205,
+            "pct": 43.58
+          },
+          {
+            "symbol": "ggml_backend_hexagon_synchronize_checked(ggml_backend*)",
+            "cycles": 3541639601,
+            "pct": 37.5
+          },
+          {
+            "symbol": "ggml_hexagon_session::flush_pending(bool, bool)",
+            "cycles": 3163851093,
+            "pct": 33.5
+          }
+        ]
+      }
+    }
+  ]
+}

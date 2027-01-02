@@ -35,6 +35,21 @@ Mesure après port (une passe, même protocole) :
 
 Hashes identiques. Le classificateur officiel ne supprime pas l'écart de débit du mode 2 sur cette passe ; il corrige la classification des graphes mixtes sans gain mesuré ici.
 
+## 2bis. Simpleperf réel OPPOLL=1 vs OPPOLL=2
+
+APK `I:\temps\app-debug-hx86-oppoll2.apk`, Simpleperf `-p :qwen --call-graph fp -f 500 --duration 18`, 4 prompts × 32 jetons, stacks repliées via `stackcollapse.py` + symfs APK.
+
+| Fonction feuille | OPPOLL=1 | OPPOLL=2 | Écart |
+|---|---:|---:|---:|
+| `flush_pending` | 28,76 % | 22,16 % | −6,60 pts |
+| `dspqueue_read_noblock` | 16,26 % | 9,98 % | −6,28 pts |
+| `synchronize_checked` | 9,02 % | 8,51 % | −0,51 pt |
+| Somme des 3 | **54,04 %** | **40,65 %** | **−13,39 pts** |
+| CPU qwen fenêtre | 11,49 s | 11,01 s | −4,2 % |
+| Mur fenêtre | 13,26 s | 13,45 s | +1,4 % |
+
+Les 3 fonctions d’attente confirmées par HX83 baissent bien en mode auto (−13,4 points de cycles échantillonnés), sans gain de temps mural sur cette courte fenêtre. Résumé : `tools/hx86/simpleperf_oppoll_summary.json`.
+
 ## 3. Différences watchdog / OPPOLL official vs fork
 
 - Fork : `ggml_hexagon_wait_state` (escalade 50 ms, timeout 30 s, stride 4096) + `ggml_hexagon_is_fatal_fastrpc_err` + poll loop dans `flush_pending`.
@@ -54,7 +69,7 @@ Document amont v0.5.16.1 : `docs/mobiinfer-negative-results.md` (33 466 o) archi
 ### P0
 - [x] Comparer le classificateur OPPOLL officiel et le porter avec tests host.
 - [ ] Mesurer A/B/B/A propre après port classificateur (refaire avec température contrôlée).
-- [ ] Profil Simpleperf OPPOLL=1 vs 2 : vérifier `flush_pending` / `dspqueue_read_noblock` / `synchronize_checked`.
+- [x] Profil Simpleperf OPPOLL=1 vs 2 : `flush_pending` 28,76→22,16 %, `dspqueue_read_noblock` 16,26→9,98 %, `synchronize_checked` 9,02→8,51 % (somme −13,39 pts).
 - [ ] Vérifier/porter le watchdog événementiel officiel (`run_event_sync_wait`, handshake virtuel).
 - [x] Intégrer `mobiinfer-negative-results.md` à MemLLM (référence v0.5.16.1).
 - [ ] 100 cycles load/unload DMA-BUF (fd + cl_mem) sans croissance.
@@ -74,6 +89,7 @@ Document amont v0.5.16.1 : `docs/mobiinfer-negative-results.md` (33 466 o) archi
 ## 6. Artefacts
 
 - A/B/B/A OPPOLL : `tools/hx86/oppoll_abba_summary.json`
+- Simpleperf OPPOLL 1 vs 2 : `tools/hx86/simpleperf_oppoll_summary.json`
 - Classificateur HX86 : `tools/hx86/oppoll2_classifier_summary.json`
 - QAIRT ELF : `profiler-v3` branche `codex/hx85-qairt-elf-20270102` commit `b110da7156997bfbf61e1aee21a47922f2354ae9`
 - Mémoire expériences négatives : MemLLM branche `codex/hx85-qairt-20270102` (mise à jour HX86).
