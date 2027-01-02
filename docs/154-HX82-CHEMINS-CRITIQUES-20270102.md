@@ -20,7 +20,7 @@ La fixture de rendu force une frame par fragment ; auparavant 1024 analyses de p
 ## Tests réels sur hôte
 
 - Node 24 : `cd backend && node --test` : 108/108 PASS (inclut tests de harnais, SSE, store, outils et nouveau chemin).
-- Python : `cd tools && python -m unittest test_hx64_campaign test_hx64_verify_campaign test_hx82_snapshot` : 18/18 PASS.
+- Python : `cd tools && python -m unittest test_hx64_campaign test_hx64_verify_campaign test_hx82_snapshot` : 19/19 PASS.
 - Tests avec doubles et serveurs loopback, pas de téléphone. Identité des tokens et performances physiques non évaluées.
 - La collecte cumulative relit toujours logcat ; cette correction n'implique pas de gain I/O physique. La comparaison de lignes brutes ne prouve pas une absence de rotation si le contenu est identique. Pour cette preuve, utiliser des séquences natives ou des horodatages et un compteur de pertes.
 
