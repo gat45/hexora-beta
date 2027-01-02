@@ -120,3 +120,14 @@ Critère de sortie : débit soutenu ≥ référence officielle sur 20 min à tem
 - **T06 partiel** : `predicted_n=completion_tokens=content_events=128`, `prompt_n=37`; d?bit natif N/ms, valid? (N-1)/ms, pont corrige N-1, end-to-end inclut TTFT.
 - **H02 partiel** : zones NPU identifi?es `thermal_zone28..31` = `nsphvx-0..3`, `thermal_zone32..35` = `nsphmx-0..3`, gpuss 36..46, ddr 47 ; repos ~38-40 ?C. Pas encore de campagne seuils/hyst?r?sis.
 - Rapport d?di? : `docs/167-HX90-T04-T06-H02-PARTIEL-20270102.md` ; `docs/166-HX90-W96-SLOT-BYTES-RAM-ET-UFS-20270102.md` ; issues #10/#11 comment?es. T?l?phone laiss? sur harnais+libs 0.5.17, moteur NPU actif, health OK.
+
+
+## 12. HX91 valid? sur appareil (2027-01-02)
+
+- Patch HX91 compil? sur sources v0.5.17 (Hexagon SDK local `D:\oneplus\6.6.0.0`, NDK 27, CMake 4.1.2 ; contournement qaic/WSL2 par `htp_iface` pr?-g?n?r?) et ex?cut? sur CPH2747 en NPU.
+- **Bug du patch publi?** : seule la branche pr?remplissage `llama-moe-slot-process.cpp` ?tait trac?e (468 lignes BANK, 0 d?codage). Correctif : trace ajout?e dans `llama-moe-slot-decode.cpp` (fonction `hx91_route` partag?e). Patch corrig? : `docs/168-hx91-v0517-ondevice.patch`.
+- Logs appareil : `HX91 slot_bytes=70778880 pool_bytes=5945425920 cache=76 prefetch=8` ? slot 67,5 MiB et pool 5 670 MiB confirm?s ; `layer_bytes` vide sur ce chemin (0 ligne).
+- Capture r?elle 0.5.17 (10 prompts ? 32 j, T=0 seed 42) : 7 680 lignes RT2, 190 ?poques prompts ? 40 couches, 92 107 demandes d?codage ; `read_bytes` physique 52,569 GB ; routes brutes non publi?es.
+- Rejeu HX91 sur routes r?elles : 12 264 -> 11 788 d?fauts (-476, **-3,88 %**) ; 8 prompts mieux, p0 ?gal, p1 +4 (d?grad?). ?quivalent 803,25 MiB, ~1,6 % des lectures physiques. **Aucun gain tok/s/UFS physique d?montr?** ; blocage chunk_paging/layer_windows inchang?.
+- T?l?phone restaur? sur harnais propre + libs 0.5.17, moteur NPU en cours d'ex?cution, `runtime.json` 3/0.70, debug_env et RT2 supprim?s.
+- Rapport : `docs/168-HX91-VALIDATION-APPAREIL-ET-CORRECTIF-DECODE-20270102.md`.

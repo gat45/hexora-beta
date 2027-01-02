@@ -1,0 +1,84 @@
+diff --git a/Android-App/MobiInfer-Android/app/src/main/cpp/moe_runtime.cpp b/Android-App/MobiInfer-Android/app/src/main/cpp/moe_runtime.cpp
+index 1992c452..6ccb0198 100644
+--- a/Android-App/MobiInfer-Android/app/src/main/cpp/moe_runtime.cpp
++++ b/Android-App/MobiInfer-Android/app/src/main/cpp/moe_runtime.cpp
+@@ -1468,6 +1468,11 @@ MoeRuntime::MoeRuntime(const std::string & model, const std::string & experts, i
+                  (long long) estimate.estimated_bytes, plan.budget_mb);
+         }
+     }
++    LOGi("HX91 slot_bytes=%lld pool_bytes=%lld cache=%d prefetch=%d",
++         (long long) plan.slot_bytes, (long long) estimate.pool_bytes, impl->cache_slots, prefetch);
++    for (const auto & entry : probe.layout.layer_bytes) {
++        LOGi("HX91 layer=%d layer_bytes=%lld", (int) entry.first, (long long) entry.second);
++    }
+     LOGi("MoE memory plan: budget=%dMB ctx=%d kv=%s/%s dkv=%s/%s kv_paged=%d(%u/%u) kv_stream=%d extra_ctx=%.1fMiB layers=%d n_expert=%d slot=%.1fMiB dense=%.2fGiB fixed=%.2fGiB "
+          "pool=%.2fGiB est=%.2fGiB dec_est=%.2fGiB shared_pf=%d -> W=%d (cache=%d + prefetch=%d) ubatch=%d batch=%d banks=%d",
+          plan.budget_mb, probe.context_size, ggml_type_name(resolved_kv_k), ggml_type_name(resolved_kv_v),
+diff --git a/src/llama-moe-slot-decode.cpp b/src/llama-moe-slot-decode.cpp
+index f739c221..3db5ec7b 100644
+--- a/src/llama-moe-slot-decode.cpp
++++ b/src/llama-moe-slot-decode.cpp
+@@ -4,6 +4,8 @@
+ #include "llama-moe-slot-impl.h"
+ #include "llama-moe-yield-internal.h"
+ 
++void hx91_route(unsigned long long epoch, int layer, int rows, int used, bool window, const std::vector<int32_t> & ids);
++
+ using namespace llama_moe_detail;
+ 
+ void llama_moe_slot_runtime::discard_deferred() {
+@@ -259,6 +261,7 @@ void llama_moe_slot_runtime::process_decode_phase_a(
+         pimpl->read_i32_ids(expert_ids, experts);
+         pimpl->readids_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
+     }
++    hx91_route(pimpl->graph_epoch, layer, n_rows, int(expert_ids->ne[0]), true, experts);
+     if (layer == pimpl->first_moe_layer) {
+         observe_l0_experts(experts.data(), n_rows, (int32_t) expert_ids->ne[0]);
+         if (pimpl->hot_cache_active && n_rows > 0) {
+diff --git a/src/llama-moe-slot-process.cpp b/src/llama-moe-slot-process.cpp
+index ae3a96c3..2e6021a6 100644
+--- a/src/llama-moe-slot-process.cpp
++++ b/src/llama-moe-slot-process.cpp
+@@ -8,6 +8,34 @@
+ #include "llama-moe-yield-internal.h"
+ 
+ #include <cstring>
++#include <cstdio>
++#include <cstdlib>
++#include <cstdint>
++#include <vector>
++#include <fcntl.h>
++#include <unistd.h>
++
++// Diagnostic uniquement. D├®finir un nouveau chemin priv├® avant le premier graphe.
++void hx91_route(unsigned long long epoch, int layer, int rows, int used,
++                       bool window, const std::vector<int32_t> & ids) {
++    static FILE * const stream = []() -> FILE * {
++        const char * path = std::getenv("HEXORA_RT2_PATH");
++        if (!path || *path != '/') return nullptr;
++        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
++        if (fd < 0) { std::perror("HX91 open"); return nullptr; }
++        FILE * f = fdopen(fd, "w");
++        if (!f) close(fd);
++        return f;
++    }();
++    if (!stream) return;
++    flockfile(stream);
++    std::fprintf(stream, "RT2 %llu %d %d %d %d %s", epoch, layer, rows, used,
++                 int(window), window ? "WINDOW" : "BANK");
++    for (auto id : ids) std::fprintf(stream, " %d", int(id));
++    std::fputc('\n', stream);
++    if (std::fflush(stream) || std::ferror(stream)) std::perror("HX91 write");
++    funlockfile(stream);
++}
+ 
+ namespace llama_moe_detail {
+ namespace {
+@@ -1318,6 +1346,7 @@ void llama_moe_slot_runtime::process(
+         pimpl->read_i32_ids(expert_ids, experts);
+         pimpl->readids_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
+     }
++    hx91_route(pimpl->graph_epoch, layer, n_rows, int(expert_ids->ne[0]), window_mode, experts);
+     if (layer == pimpl->first_moe_layer) {
+         observe_l0_experts(experts.data(), n_rows, (int32_t) expert_ids->ne[0]);
+         if (pimpl->hot_cache_active && n_rows > 0) {
