@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { localAnswer } from './local-assistant.mjs';
 import './netfix.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -193,6 +194,25 @@ let op15Cache = { at: 0, data: null };
 let healthCache = { at: 0, val: null };
 
 async function handleApi({ req, res, url, pathname, method, store, tools, agent, adb, token }) {
+  if (method === 'POST' && pathname === '/api/assistant/local') {
+    if (!token || req.headers.authorization !== 'Bearer ' + token)
+      return sendJson(res, 401, { error: 'Authentification locale requise.' });
+    const body = await readJson(req, 32768);
+    if (!body || typeof body.text !== 'string' || !body.text.trim() || body.text.length > 4096 ||
+        !['auto', 'qwen4'].includes(body.engine === undefined ? 'auto' : body.engine))
+      return sendJson(res, 400, { error: 'Demande locale invalide.' });
+    const controller = new AbortController();
+    const close = () => { if (!res.writableEnded) controller.abort(); };
+    res.once('close', close);
+    try {
+      if (res.destroyed) controller.abort();
+      const answer = await localAnswer(body, undefined, { signal: controller.signal });
+      if (!res.destroyed) return sendJson(res, 200, answer);
+    } catch (e) {
+      if (!res.destroyed) return sendJson(res, 503, { error: e instanceof SyntaxError ? 'Réponse locale invalide.' : e.message });
+    } finally { res.off('close', close); }
+    return;
+  }
   // --- sante ---
   if (method === 'GET' && pathname === '/api/health') {
     const now = Date.now();

@@ -2356,7 +2356,59 @@ function initAgentsUI() {
   loadProcedures().catch(() => {});
 }
 
+function initLocalAssistant() {
+  const local = $('#local-dialog');
+  const output = $('#local-output');
+  const form = $('#local-form');
+  const input = $('#local-input');
+  const qwen = $('#local-qwen');
+  if (!local || !form || !input || !qwen || !output) return;
+  const controls = form.querySelectorAll('button[type=submit],textarea');
+  let active = null;
+  let offeredFor = null;
+  const clearOffer = () => { offeredFor = null; qwen.hidden = true; };
+  const cancel = () => {
+    const pending = active;
+    active = null;
+    pending?.abort();
+    controls.forEach(el => { el.disabled = false; });
+    clearOffer();
+    output.textContent = '';
+  };
+  $('#local-open').onclick = () => { cancel(); local.showModal(); };
+  $('#local-close').onclick = () => { cancel(); local.close(); };
+  local.addEventListener('cancel', cancel);
+  local.addEventListener('close', () => { if (!local.open) cancel(); });
+  input.addEventListener('input', clearOffer);
+  form.onsubmit = async ev => {
+    ev.preventDefault();
+    if (active || !local.open) return;
+    const engine = ev.submitter === qwen ? 'qwen4' : 'auto';
+    const text = input.value.trim();
+    if (!text || (engine === 'qwen4' && offeredFor !== text)) return;
+    clearOffer();
+    const controller = new AbortController();
+    active = controller;
+    controls.forEach(el => { el.disabled = true; });
+    output.textContent = engine === 'auto' ? 'Traitement local…' : 'Vérification et utilisation de Qwen4…';
+    try {
+      const r = await api('/api/assistant/local', { method: 'POST', body: JSON.stringify({ text, engine }), signal: controller.signal });
+      if (active !== controller || !local.open) return;
+      output.textContent = r.source + '\n' + r.answer;
+      if (engine === 'auto' && r.escalation === 'qwen4') { offeredFor = text; qwen.hidden = false; }
+    } catch (err) {
+      if (active === controller && local.open) output.textContent = err.message;
+    } finally {
+      if (active === controller) {
+        active = null;
+        controls.forEach(el => { el.disabled = false; });
+      }
+    }
+  };
+}
+
 function init() {
+  initLocalAssistant();
   document.querySelectorAll('.tab').forEach((t) => {
     t.onclick = () => { switchView(t.dataset.view); closeDrawer(); };
   });

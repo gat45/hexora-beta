@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { embedded, ensureQwen } from './local-assistant.mjs';
 import { externalFetch } from './netfix.mjs';
 
 /**
@@ -395,7 +396,14 @@ export async function complete(provider, messages, tools, onDelta = () => {}, op
   if (provider.extraBody && typeof provider.extraBody === 'object') Object.assign(body, provider.extraBody);
 
   const headers = { 'Content-Type': 'application/json' };
-  if (provider.apiKey) headers.Authorization = `Bearer ${provider.apiKey}`;
+  let key = provider.apiKey;
+  if (embedded() && provider.baseUrl === DEFAULT_PROVIDERS.qwen4.baseUrl) {
+    await ensureQwen(opts.signal);
+    // Le démarrage ou un redémarrage IPC peut avoir renouvelé la clé.
+    if (process.env.HEXORA_QWEN_KEY_FILE)
+      key = fs.readFileSync(process.env.HEXORA_QWEN_KEY_FILE, 'utf8').trim();
+  }
+  if (key) headers.Authorization = `Bearer ${key}`;
 
   await ensureQwenVisionIfNeeded(provider, outbound);
 

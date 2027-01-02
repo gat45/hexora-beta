@@ -45,13 +45,7 @@ class QwenProcessService : Service() {
     override fun onCreate() {
         super.onCreate()
         Log.i(tag, "service :qwen cree pid=${Process.myPid()}")
-        lifecycleHandler.post {
-            try {
-                QwenEngineHost.ensureStarted(applicationContext)
-            } catch (t: Throwable) {
-                Log.e(tag, "demarrage moteur: ${t.message}", t)
-            }
-        }
+        // La liaison IPC et la télémétrie doivent rester possibles sans charger les poids.
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder

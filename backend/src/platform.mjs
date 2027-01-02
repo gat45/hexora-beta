@@ -141,12 +141,7 @@ export async function samplePlatform({ force = false } = {}) {
 export async function tickPlatform({ force = true } = {}) {
   const state = await samplePlatform({ force });
   const actions = [];
-  if (state.bridge.ok && !state.caps.qwen) {
-    const r = await jsonFetch(`${bridgeBase()}/qwen/start`, {
-      method: 'POST', headers: bridgeHeaders({ 'Content-Type': 'application/json' }), body: '{}',
-    }, 25000);
-    actions.push({ action: 'qwen_start', ok: r.ok, detail: (r.text || '').slice(0, 200) });
-  }
+  // Un moteur arrêté est normal lorsque le chargement est à la demande.
   if (state.states.thermal === 'critical' && state.caps.qwen) {
     // Frein thermique : on n'arrete le moteur que si l'utilisateur l'a demande via applyStop.
     actions.push({ action: 'shed_load_recommended', applied: false, reason: 'thermal_critical' });
