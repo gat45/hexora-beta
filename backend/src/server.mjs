@@ -8,6 +8,7 @@ import { Adb } from './adb.mjs';
 import { ToolRegistry, BUILTIN_APP_CARDS } from './tools.mjs';
 import { Agent } from './agent.mjs';
 import { trace } from './trace.mjs';
+import { chatEngineStatus, probeEngine } from './engine-status.mjs';
 globalThis.__hexoraTrace = trace;
 import { collectOp15Status, runTerminal, killProcess } from './op15.mjs';
 import { loadProviders, publicProvider, DEFAULT_PROVIDERS } from './providers.mjs';
@@ -283,30 +284,12 @@ async function handleApi({ req, res, url, pathname, method, store, tools, agent,
   // --- etat des moteurs (MobiInfer Qwen4, OP15 HTP, OP15 Toolkit, ponts Android) ---
   if (method === 'GET' && pathname === '/api/engines') {
     const providers = loadProviders(store);
+    if (url.searchParams.get('scope') === 'chat') {
+      return sendJson(res, 200, await chatEngineStatus(providers, url.searchParams.get('provider')));
+    }
     const engines = [];
     for (const key of ['qwen4', 'hexora', 'op15']) {
-      const p = providers[key];
-      const startedAt = Date.now();
-      try {
-        const headers = p.apiKey ? { Authorization: `Bearer ${p.apiKey}` } : {};
-        const r = await fetch(`${String(p.baseUrl).replace(/\/+$/, '')}/models`, { headers, signal: AbortSignal.timeout(2500) });
-        const txt = await r.text();
-        let models = [];
-        try { models = (JSON.parse(txt).data || []).map((m) => m.id); } catch {}
-        engines.push({
-          key, label: p.label || key, kind: 'engine',
-          ok: r.ok, status: r.status, latencyMs: Date.now() - startedAt, baseUrl: p.baseUrl,
-          detail: r.ok ? `modèle ${models.join(', ') || p.model}` : txt.slice(0, 140),
-        });
-      } catch (e) {
-        const optional = key === 'hexora' || key === 'op15';
-        const code = e?.cause?.code || e?.message || 'injoignable';
-        engines.push({
-          key, label: p.label || key, kind: 'engine', optional,
-          ok: false, latencyMs: Date.now() - startedAt, baseUrl: p.baseUrl,
-          detail: optional ? `non lancé (optionnel) — ${code}` : code,
-        });
-      }
+      engines.push(await probeEngine(key, providers[key]));
     }
     const tkUrl = (process.env.OP15_TOOLKIT_URL || 'http://127.0.0.1:8766').replace(/\/+$/, '');
     try {

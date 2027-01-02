@@ -98,7 +98,7 @@ def fit(rows):
                 rmse=math.sqrt(statistics.mean((k-u*i-v*j)**2 for i,j,k in zip(a,b,c))))
 
 
-def parse_profile_logcat(text, n_max=3):
+def parse_profile_logcat(text, n_max=3, *, dedup_identical=True):
     # Native step counters can restart between the warmup and each request of a
     # session (e.g. several decode #0 with different counters).  Keep every
     # real step in its epoch instead of treating a key collision as an error.
@@ -130,7 +130,7 @@ def parse_profile_logcat(text, n_max=3):
         name, index = m[1], int(m[2])
         key = (name, index)
         if key in current:
-            if current[key]["raw"] == body and key == last_key:
+            if dedup_identical and current[key]["raw"] == body and key == last_key:
                 duplicates += 1
                 continue
             # Same native index after another step or with different counters:
@@ -363,6 +363,17 @@ def trace_chunk(path, offset):
     return data.decode(), offset+len(data)
 
 
+def extend_profile_snapshot(previous, raw):
+    """Cumulative PID-filtered logcat snapshots must be append-only.
+    A truncated/rotated/changed ring cannot prove the same campaign.
+    Preserve all events, including two distinct identical lines.
+    """
+    current = [line for line in raw.splitlines() if "[moe-ssd]" in line]
+    require(len(current) >= len(previous) and current[:len(previous)] == previous,
+            "profile logcat lost or reordered history; reject incomplete campaign")
+    return current
+
+
 def session(urls, args, phase, rep, k, p, indexes, reference):
     url, bridge = urls
     profiling = phase == "profile"
@@ -410,7 +421,6 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
                     max_tokens=1,temperature=0,seed=42,stream=False),auth)
             offsets = [int(app(f"if test -f {path}; then wc -c < {path}; else echo 0; fi")) for path in paths]
             rows = []
-            captured = []
             prev_moe = []
             for index in indexes:
                 t0 = time.monotonic()
@@ -443,13 +453,7 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
                         chunks.append(chunk)
                     row["oracle"] = oracle.audit(*chunks,cold=False)
                 if profiling:
-                    moe = [line for line in logs().splitlines() if "[moe-ssd]" in line]
-                    prefix = 0
-                    while (prefix < len(prev_moe) and prefix < len(moe)
-                           and prev_moe[prefix] == moe[prefix]):
-                        prefix += 1
-                    captured.extend(moe[prefix:])
-                    prev_moe = moe
+                    prev_moe = extend_profile_snapshot(prev_moe, logs())
                 rows.append(row)
                 print(phase,rep,k,p,index,row["validated_tps"],flush=True)
             result = dict(phase=phase,rep=rep,startup=config,requests=rows)
@@ -466,13 +470,8 @@ def session(urls, args, phase, rep, k, p, indexes, reference):
                     if "adaptive-lookahead-summary:" in tail and "decode-split-summary:" in tail:
                         break
                     time.sleep(.25)
-                moe = [line for line in tail.splitlines() if "[moe-ssd]" in line]
-                prefix = 0
-                while (prefix < len(prev_moe) and prefix < len(moe)
-                       and prev_moe[prefix] == moe[prefix]):
-                    prefix += 1
-                captured.extend(moe[prefix:])
-                result["profile"] = parse_profile_logcat("\n".join(captured),k)
+                prev_moe = extend_profile_snapshot(prev_moe, tail)
+                result["profile"] = parse_profile_logcat("\n".join(prev_moe), k, dedup_identical=False)
                 print("lookahead",rep,k,p,result["profile"]["lookahead"],flush=True)
             return result
         finally:
@@ -621,7 +620,7 @@ def run(args):
     require(len(set(modes))==len(modes) and all(1<=k<=5 and 0<=p<=1 for k,p in modes),"invalid modes")
     require(not args.oracle or "profile" in phases,"oracle requires profile phase")
     plan = list(schedule(modes,phases,reps,indexes))
-    meta = dict(schema=4,serial=SERIAL,modes=[list(m) for m in modes],phases=phases,reps=reps,
+    meta = dict(schema=5,serial=SERIAL,modes=[list(m) for m in modes],phases=phases,reps=reps,
                 prompts=PROMPTS,indexes=indexes,max_tokens=args.max_tokens,window=args.window,
                 oracle=args.oracle,build=args.build,endpoint="auto")
     path = Path(args.out) if args.out else None

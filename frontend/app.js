@@ -1,4 +1,5 @@
 import { setupProfiler } from './hx60.mjs';
+import { LiveTextBuffer, latestRequest } from './critical-path.mjs';
 const $ = (s) => document.querySelector(s);
 
 // Jeton d'installation (injecté dans l'URL au chargement par MainActivity, mémorisé localement).
@@ -176,19 +177,18 @@ async function streamPost(path, body, onEvent, signal) {
 
 // ---------- rendu chat ----------
 const messagesEl = $('#messages');
-let live = null; // {turn, textEl, bubbleEl, toolsEl, text, cards:Map}
+let live = null; // {turn, textEl, bubbleEl, toolsEl, buffer, cards:Map}
 let liveFrame = null;
-function flushLiveText() {
+function flushLiveText(final = true) {
   if (liveFrame !== null) cancelAnimationFrame(liveFrame);
   liveFrame = null;
-  if (!live || !live.textDirty) return;
-  live.textDirty = false;
-  live.textEl.innerHTML = mdToHtml(live.text);
-  scrollBottom();
+  if (!live) return;
+  const changed = final ? live.buffer.finish() : live.buffer.flush();
+  if (changed) scrollBottom();
 }
 function scheduleLiveText() {
   if (liveFrame !== null) return;
-  liveFrame = requestAnimationFrame(() => { liveFrame = null; flushLiveText(); });
+  liveFrame = requestAnimationFrame(() => { liveFrame = null; flushLiveText(false); });
 }
 let sessionEpoch = 0;
 let refreshEpoch = 0;
@@ -372,7 +372,7 @@ function ensureLive() {
     bubbleEl: turn.querySelector('.msg.assistant'),
     textEl: turn.querySelector('.md'),
     toolsEl: turn.querySelector('.tools-slot'),
-    text: '',
+    buffer: new LiveTextBuffer(turn.querySelector('.md'), mdToHtml),
     cards: new Map(),
   };
   return live;
@@ -382,7 +382,6 @@ function handleEvent(e) {
   if (e.type === 'session') {
     state.sessionId = e.id;
     $('#session-title').textContent = e.title || '';
-    loadSessions().catch(() => {});
     return;
   }
   if (e.type === 'status') {
@@ -393,9 +392,8 @@ function handleEvent(e) {
   }
   if (e.type === 'text') {
     const l = ensureLive();
-    l.text += e.text;
+    l.buffer.append(e.text);
     l.bubbleEl.style.display = '';
-    l.textDirty = true;
     scheduleLiveText();
     return;
   }
@@ -432,7 +430,6 @@ function handleEvent(e) {
     }
     live = null;
     if (e.message) speakText(e.message);
-    loadSessions().catch(() => {});
     return;
   }
   if (e.type === 'error') {
@@ -538,6 +535,7 @@ async function runStream(path, body) {
   const ac = new AbortController();
   state.abort = ac;
   state.streaming = true;
+  if (state.view === 'chat') enginePoll.cancel();
   state.streamError = '';
   updateComposer();
   live = null;
@@ -856,6 +854,8 @@ async function openSession(id) {
   }
   $('#session-title').textContent = session.title || '';
   switchView('chat');
+  updateEnginePill();
+  loadEngines().catch(() => {});
   renderSessionMessages(session);
   loadSessions().catch(() => {});
 }
@@ -886,6 +886,7 @@ function openDrawer() {
 }
 
 function switchView(view) {
+  if (state.view !== view) enginePoll.cancel();
   state.view = view;
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.view === view));
   const mainTabs = ['chat', 'automations', 'screen'];
@@ -1563,9 +1564,26 @@ function startMirror() {
   mirrorTimer = setInterval(() => refreshMirror(false), 1200);
 }
 
-async function loadEngines() {
-  const data = await api('/api/engines');
-  state.engines = data.engines || [];
+const enginePoll = latestRequest();
+function loadEngines() {
+  const full = state.view === 'engines';
+  const provider = state.provider;
+  if (!full && (state.streaming || document.hidden)) return Promise.resolve();
+  const path = full ? '/api/engines' : '/api/engines?scope=chat&provider=' + encodeURIComponent(provider);
+  return enginePoll.run(full ? 'full' : 'chat:' + provider,
+    signal => api(path, { signal }), data => {
+      if (full && state.view !== 'engines') return;
+      if (!full && (state.view === 'engines' || state.provider !== provider || state.streaming)) return;
+      if (full) {
+        state.engines = data.engines || [];
+        renderEngines();
+      } else {
+        state.engines = (state.engines || []).filter(e => e.key !== provider).concat(data.engines || []);
+        updateEnginePill();
+      }
+    }, full ? 45000 : 5000);
+}
+function renderEngines() {
   const list = $('#engines-list');
   if (list) {
     list.innerHTML = '';
@@ -1786,6 +1804,7 @@ function updateEnginePill() {
   if (!label || !dot) return;
   if (!sel) {
     label.textContent = state.provider ? 'moteur…' : 'moteur';
+    dot.className = 'dot';
     return;
   }
   const short = sel.key === 'qwen4' ? 'Qwen4' : sel.key === 'hexora' ? 'Hexora Q40'
@@ -2036,7 +2055,9 @@ async function testProvider() {
 
 async function onProviderChange() {
   const value = $('#provider-select').value;
+  enginePoll.cancel();
   state.provider = value;
+  updateEnginePill();
   localStorage.setItem('hexora.provider', value);
   if (state.sessionId) {
     try { await api(`/api/sessions/${state.sessionId}/model`, { method: 'POST', body: JSON.stringify({ provider: value }) }); } catch {}
@@ -2719,7 +2740,11 @@ $('#models-refresh').onclick = () => loadModelsView().catch((e) => alert(e.messa
   hideEmpty(); // s'assure que l'état vide initial est reconstruit proprement
   renderEmptyState();
   Promise.all([loadHealth(), loadProviders(), loadSessions()]).then(() => loadEngines()).catch(() => {});
-  setInterval(() => { loadHealth(); if (state.view === 'chat') loadEngines().catch(() => {}); }, 20000);
+  setInterval(() => {
+    if (document.hidden || state.streaming) return;
+    loadHealth();
+    if (state.view === 'chat') loadEngines().catch(() => {});
+  }, 20000);
   setupProfiler();
   const startView = new URLSearchParams(location.search).get('view');
   if (startView && ['performance', 'chat', 'op15', 'tools', 'memory', 'automations', 'engines', 'connectors', 'agents', 'screen', 'notes', 'photo'].includes(startView)) switchView(startView);

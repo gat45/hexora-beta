@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { LiveTextBuffer, latestRequest } from '../../frontend/critical-path.mjs';
 import { Agent } from '../src/agent.mjs';
 import { JsonStore } from '../src/store.mjs';
 import { complete } from '../src/providers.mjs';
@@ -23,6 +24,7 @@ function ui() {
   let timer = 0; const frames = new Map();
   const active = new Map();
   const c = vm.createContext({
+    LiveTextBuffer,latestRequest,setTimeout,clearTimeout,
     localStorage:{getItem:()=>null,setItem(){}},
     location:{hash:'',search:''},URLSearchParams,URL,TextDecoder,AbortController,AbortSignal,
     document:{querySelector:()=>el,querySelectorAll:()=>[],hidden:false},
@@ -30,7 +32,7 @@ function ui() {
     clearInterval(id){active.delete(id)},requestAnimationFrame(fn){const id=++timer;frames.set(id,fn);return id},cancelAnimationFrame(id){frames.delete(id)},console,active
   });
   const src = fs.readFileSync(path.join(root,'frontend/app.js'),'utf8')
-    .replace(/^import .*\n/m,'').replace(/\binit\(\);\s*$/,'');
+    .replace(/^import .*\n/gm,'').replace(/\binit\(\);\s*$/,'');
   vm.runInContext(src,c);
   return {c, active, frames, run:s=>vm.runInContext(s,c)};
 }
@@ -149,10 +151,13 @@ test('P01: provider rejects extraBody before strict request',async()=>{
 
 test('U06: 100 fragments are coalesced into one frame',()=>{
   const {run,frames}=ui();
-  run("let cost=0; const fakeLive={text:'',bubbleEl:{style:{}},textEl:{}}; ensureLive=()=>{live=fakeLive;return fakeLive}; scrollBottom=()=>{}; mdToHtml=x=>{cost+=x.length;return x};");
+  run("let cost=0; const node={style:{},ownerDocument:{createTextNode:()=>({data:'',appendData(s){this.data+=s}})},replaceChildren(n){this.child=n}}; const fakeLive={bubbleEl:{style:{}},buffer:new LiveTextBuffer(node,x=>{cost+=x.length;return x})}; ensureLive=()=>{live=fakeLive;return fakeLive}; scrollBottom=()=>{};");
   run("for(let i=0;i<100;i++)handleEvent({type:'text',text:'x'.repeat(100)})");
-  assert.equal(run("fakeLive.text.length"),10000);
+  assert.equal(run("fakeLive.buffer.chunks.join('').length"),10000);
   assert.equal(frames.size,1);
+  run("flushLiveText(false)");
+  assert.equal(run("cost"),0);
+  assert.equal(run("node.child.data.length"),10000);
   run("flushLiveText()");
   assert.equal(run("cost"),10000);
 });
