@@ -2,6 +2,8 @@
 
 Date 2027-01-02. Branches dédiées : `codex/hx86-todo-20270102` (Hexora-Beta), `codex/hx86-oppoll-official-20270102` (Mobiinfer-Fix).
 
+> **Mise à jour HX87 (voir docs/158)** : la validation du contrat DMA-BUF HX84 (`FdLease` qui ferme après `clReleaseMemObject`) est **RETIRÉE** : l'import OpenCL réussi transfère la propriété du fd à OpenCL, l'application ne doit plus le fermer ni l'utiliser. Correctif P0 à reprendre (Mobiinfer-Fix #2).
+
 ## 1. OPPOLL — A/B/B/A réel CPH2747
 
 Protocole : OPPOLL A=1 (poll) vs B=2 (auto), K3 / p_min=0.70 / W=76, 10 prompts, 128 jetons, T=0, seed=42, `cache_prompt=false`, 15 s de repos entre passes, APK `I:\temps\app-debug-hx84-oppoll.apk`.
