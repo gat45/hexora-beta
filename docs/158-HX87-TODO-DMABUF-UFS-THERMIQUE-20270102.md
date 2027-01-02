@@ -67,7 +67,78 @@ prédiction/routage    inférence/vérif.   experts prêts, repacking
 - [ ] Comparer H-Quant et formats HX84 ; préserver Q4_0/Q4_K/Q6_K d'origine.
 - [ ] Réactiver les expériences Adreno (mix62/serial62) en mesures thermiques longues.
 
-## 4. Issues de référence
+## 4. HX87 — OPPOLL prédictif, attente GPU et thermique
+
+### 4.1 Lecture Simpleperf confirmée (parts d'échantillonnage CPU, pas durées DSP)
+
+| Fonction feuille | OPPOLL 1 | OPPOLL 2 | Réduction relative de la part |
+|---|---:|---:|---:|
+| `flush_pending` | 28,76 % | 22,16 % | −22,95 % |
+| `dspqueue_read_noblock` | 16,26 % | 9,98 % | −38,62 % |
+| `synchronize_checked` | 9,02 % | 8,51 % | −5,65 % |
+| **Ensemble des 3** | **54,04 %** | **40,65 %** | **−24,78 %** |
+| Autres | 45,96 % | 59,35 % | — |
+
+Il reste **40,65 %** des échantillons CPU dans ces trois fonctions en mode Auto. Le GPU peut exploiter une partie des fenêtres d'attente pour du travail indépendant, à condition de terminer avant la synchronisation HTP et de ne pas ajouter de contention DDR.
+
+### 4.2 Contrôleur prédictif OPPOLL + GPU
+
+```text
+OPBATCH HTP
+    |
+Durée DSP estimée (historique)
+    |
+ +--+-----------------+------------------+
+ |                    |                  |
+Courte             Moyenne             Longue
+ |                    |                  |
+Spin               Spin borné         Événement
+ |                    |                  |
+ +--------------------+------------------+
+                      |
+            Travail GPU disponible ?
+              /                 \
+            OUI                 NON
+             |                   |
+       Adreno 840             Repos CPU
+```
+
+Entrées du prédicteur à mesurer : durée réelle des derniers OPBATCH, fréquences CPU/GPU/HTP, pression thermique, attente UFS exposée, disponibilité des experts en RAM, coût des fences GPU/NPU, débit validé glissant.
+
+- [ ] Collecter un historique réel des durées OPBATCH (par couche/type) sans ajouter de synchronisation sur le chemin critique.
+- [ ] Définir des seuils court/moyen/long avec hystérésis ; replier sur OPPOLL=0/1/2 si historique insuffisant.
+- [ ] Déclencher le travail Adreno uniquement si une fenêtre HTP est assez longue et si le GPU finit avant la fence ; sinon repos CPU.
+- [ ] Vérifier que le GPU ne réduit ni le débit HTP ni la bande passante DDR disponible ; mesurer joules/token.
+- [ ] Conserver la possibilité de désactiver chaque famille d'opérations GPU (repli CPU/NPU).
+
+### 4.3 Ordre de développement retenu
+
+| Priorité | Chantier | Objectif |
+|---|---|---|
+| P0 | Propriété DMA-BUF #2 | Supprimer le risque de double fermeture |
+| P0 | Watchdog événementiel officiel | Fiabiliser les attentes |
+| P0 | 100 cycles load/unload | Valider les ressources |
+| P1 | Historique OPBATCH | Prédire les attentes |
+| P1 | OPPOLL adaptatif | Réduire le CPU sans perdre de débit |
+| P1 | Fences GPU/NPU | Valider le transfert de propriété |
+| P2 | Experts entiers Adreno | Soulager le HTP |
+| P2 | Régulation thermique | Maintenir le débit sur 20 minutes |
+| P2 | DFlashSpine/KV partagé | Accélérer la spéculation |
+
+### 4.4 État des preuves
+
+| Objectif | État |
+|---|---|
+| Comprendre la charge CPU | Progression confirmée (Simpleperf 1 vs 2) |
+| Réduire les attentes actives | Mesuré (−24,78 % relatif sur les 3 fonctions) |
+| Préserver les tokens | Confirmé sur campagnes rapportées (hashes identiques) |
+| Réduire la consommation électrique | À mesurer (joules/token) |
+| Maintenir le débit à chaud | À tester (20 min, thermique) |
+| Accélérer avec Adreno | À démontrer |
+
+Les données HX86 fournissent une base expérimentale ; elles ne démontrent pas encore que les fenêtres d'attente HTP sont exploitables de façon rentable par le GPU.
+
+## 5. Issues de référence
 
 - https://github.com/gat45/Mobiinfer-Fix/issues/2
 - https://github.com/gat45/op15-adaptive-harness/issues/4
