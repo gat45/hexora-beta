@@ -1,0 +1,38 @@
+{
+  "method": "CPH2747, APK hx86 (classificateur officiel) OPPOLL 1/2, K3 p_min=0.70 W=76, 10 prompts, 128 tokens, T=0 seed=42, cache_prompt=false",
+  "modes": [
+    {
+      "mode": 1,
+      "oem_prop": "1",
+      "log_lines": [
+        "HTP response wait: poll (GGML_HEXAGON_OPPOLL=1)"
+      ],
+      "pid": "8612",
+      "validated_tps_median": 14.26225681073402,
+      "native_tps_median": 14.374558045464209,
+      "wall_decode_s": 97.531,
+      "qwen_cpu_ticks_delta": 9020,
+      "qwen_cpu_seconds": 90.2,
+      "qwen_cpu_cores_avg": 0.925,
+      "thermal_zone0_before": "56600",
+      "thermal_zone0_after": "72500"
+    },
+    {
+      "mode": 2,
+      "oem_prop": "2",
+      "log_lines": [
+        "HTP response wait: auto (GGML_HEXAGON_OPPOLL=2)"
+      ],
+      "pid": "12461",
+      "validated_tps_median": 13.919243870817978,
+      "native_tps_median": 14.02884421625749,
+      "wall_decode_s": 97.898,
+      "qwen_cpu_ticks_delta": 8238,
+      "qwen_cpu_seconds": 82.38,
+      "qwen_cpu_cores_avg": 0.841,
+      "thermal_zone0_before": "63600",
+      "thermal_zone0_after": "74000"
+    }
+  ],
+  "tokens_hashes_identical_all_modes": true
+}
